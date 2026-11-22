@@ -33,7 +33,16 @@ async function runSandboxRunnerE2ETests() {
 }
 
 async function runAgainstTestImage() {
-  const { buildDockerArgs } = require('../../src/sandbox/index.js');
+  const { buildDockerArgs, SAFE_SANDBOX_CMDS } = require('../../src/sandbox/index.js');
+  const { SANDBOX_IMAGE_PROCESS_PATHS } = require('../../src/sandbox/gvisor-parser.js');
+
+  // The programs exempted from process findings are matched on their exact path in the image.
+  // An image update that moves one of them would turn it into a finding on every package.
+  await asyncTest('SANDBOX-E2E: every exempted program path exists and is executable in the image', async () => {
+    const paths = [...new Set([...SANDBOX_IMAGE_PROCESS_PATHS, ...SAFE_SANDBOX_CMDS])];
+    const r = spawnSync('docker', ['run', '--rm', '--entrypoint', 'sh', TEST_IMAGE, '-c', 'for p in "$@"; do [ -x "$p" ] || echo "missing $p"; done', 'sh', ...paths], { encoding: 'utf8', timeout: 60000 });
+    assert(r.status === 0 && !/missing/.test(r.stdout || ''), 'exempted paths missing from the image: ' + (r.stdout || r.stderr));
+  });
   const { generateCanaryTokens } = require('../../src/integrations/canary-tokens.js');
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'muaddib-runner-e2e-'));
   fs.writeFileSync(path.join(fixture, 'package.json'), JSON.stringify({

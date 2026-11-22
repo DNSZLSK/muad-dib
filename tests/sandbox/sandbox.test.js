@@ -310,12 +310,13 @@ async function runSandboxTests() {
   });
 
   test('SANDBOX-COV: scoreFindings skips safe sandbox commands (timeout, node, npm)', () => {
+    // Exact paths of these programs in the sandbox image (node:24-alpine).
     const report = { processes: { spawned: [
       { command: '/usr/bin/timeout' },
       { command: '/usr/local/bin/node' },
       { command: '/usr/local/bin/npm' },
-      { command: '/usr/bin/npx' },
-      { command: '/usr/bin/su' },
+      { command: '/usr/local/bin/npx' },
+      { command: '/bin/su' },
       { command: '/usr/bin/env' }
     ] } };
     const { score, findings } = scoreFindings(report);

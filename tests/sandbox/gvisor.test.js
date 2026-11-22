@@ -24,6 +24,9 @@ async function runGvisorTests() {
   // ── Real runsc format (release-20260323.0, tests/samples/gvisor/runsc-20260323-*.log) ──
 
   const FIXTURE_DIR = path.join(__dirname, '..', 'samples', 'gvisor');
+  // The fixtures were captured with `runsc do` on an Ubuntu host, not in the sandbox image:
+  // its node, npm and shell live at these paths (the image's are /usr/local/bin/*, /bin/sh).
+  const HOST_CAPTURE_PATHS = ['/usr/bin/node', '/usr/bin/npm', '/usr/bin/npx', '/usr/bin/sh', '/bin/sh'];
   const BEHAV = fs.readFileSync(path.join(FIXTURE_DIR, 'runsc-20260323-behav.log'), 'utf8');
   const behavLine = (re) => BEHAV.split('\n').find(l => re.test(l));
 
@@ -199,7 +202,7 @@ async function runGvisorTests() {
     // The registry IP the sandbox resolver would have answered: the run.sh argument in the trace.
     const regIp = (trace) => (trace.match(/FX_REG_IP=(\d+\.\d+\.\d+\.\d+)/) || trace.match(/\/usr\/bin\/npm (\d+\.\d+\.\d+\.\d+)/))[1];
     const score = (trace, withSafe) => {
-      const r = parseGvisorStrace(trace);
+      const r = parseGvisorStrace(trace, { safeProcessPaths: HOST_CAPTURE_PATHS });
       const network = { http_connections: r.network.http_connections };
       if (withSafe) network.safe_dns_resolutions = [{ domain: 'registry.npmjs.org', ip: regIp(trace) }];
       return { parsed: r, scored: scoreFindings({ sensitive_files: r.sensitive_files, network, processes: r.processes }) };
@@ -252,6 +255,32 @@ async function runGvisorTests() {
       const { parsed, scored } = score(t, true);
       assert(parsed.sensitive_files.read.some(f => /\/\.npmrc$/.test(f)), 'npm started below the root (npm config get in a script reads the token) must be reported, got ' + JSON.stringify(parsed.sensitive_files));
       assert(scored.findings.some(f => f.type === 'sensitive_file_read' && f.severity === 'CRITICAL'), 'got ' + JSON.stringify(scored.findings));
+    });
+  }
+
+  // ── Image programs are exempt by their exact path, never by their name ──
+  {
+    const { scoreFindings } = require('../../src/sandbox/index.js');
+    // Real line of the fixture (cat run by the program's sh), its program path replaced.
+    const catLine = behavLine(/X execve\(.*\/usr\/bin\/cat/);
+    const withExec = (p) => BEHAV.replace(catLine, catLine.replace(/(execve\(0x[0-9a-f]+ )\/usr\/bin\/cat,/, `$1${p},`));
+    const spawned = (p) => parseGvisorStrace(withExec(p)).processes.spawned.map(x => x.command);
+
+    test('GVISOR: a program named like an image program but at another path is reported', () => {
+      for (const p of ['/tmp/x/node', '/home/sandboxuser/.cache/sh', '/sandbox/install/node_modules/.bin/npm', '/tmp/git']) {
+        assert(spawned(p).includes(p), `${p} must be reported (name alone is not an exemption), got ` + JSON.stringify(spawned(p)));
+      }
+      const s = scoreFindings({ processes: { spawned: [{ command: '/home/sandboxuser/.cache/sh' }, { command: '/tmp/x/timeout' }] } });
+      assert(s.findings.some(f => f.type === 'suspicious_process' && f.evidence === '/home/sandboxuser/.cache/sh'), 'a dropped sh is a dangerous command, got ' + JSON.stringify(s.findings));
+      assert(s.findings.some(f => f.type === 'unknown_process' && f.evidence === '/tmp/x/timeout'), 'a dropped timeout is not infrastructure, got ' + JSON.stringify(s.findings));
+    });
+
+    test('GVISOR: the image programs at their exact paths are not reported', () => {
+      for (const p of ['/usr/local/bin/node', '/usr/local/bin/npm', '/usr/local/bin/npx', '/bin/sh']) {
+        assert(!spawned(p).includes(p), `${p} is the image's own program, got ` + JSON.stringify(spawned(p)));
+      }
+      const s = scoreFindings({ processes: { spawned: [{ command: '/usr/bin/timeout' }, { command: '/usr/bin/env' }, { command: '/bin/su' }] } });
+      assert(s.score === 0 && s.findings.length === 0, 'runner infrastructure at its image path scores 0, got ' + JSON.stringify(s));
     });
   }
 

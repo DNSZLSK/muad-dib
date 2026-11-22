@@ -61,7 +61,10 @@ function gvisorLogDir() {
 const SENSITIVE_PATTERN = /\.npmrc|\.ssh\/|\.aws\/|\.env(?:$|[^a-zA-Z])|\/etc\/passwd|\/etc\/shadow|\.gitconfig|\.bash_history/;
 
 // Processes that are sandbox infrastructure — not spawned by the package
-const SAFE_PROCESSES = new Set(['node', 'npm', 'npx', 'sh', 'git']);
+// Programs of the sandbox image that run the package (node, npm, npx, the lifecycle shell),
+// matched on their exact path in the image (docker/Dockerfile, node:24-alpine). A program
+// with the same name at any other path is reported like any other process.
+const SANDBOX_IMAGE_PROCESS_PATHS = new Set(['/usr/local/bin/node', '/usr/local/bin/npm', '/usr/local/bin/npx', '/bin/sh']);
 
 const TRACED_SYSCALLS = new Set(['openat', 'open', 'connect', 'execve', 'execveat', 'clone', 'clone3', 'fork', 'vfork']);
 const CLONE_SYSCALLS = new Set(['clone', 'clone3', 'fork', 'vfork']);
@@ -274,8 +277,11 @@ function emptySupplement() {
  * Returns the report supplement consumed by scoreFindings() plus:
  *   straceLines: syscall lines recognized (0 on a non-empty log = unknown format);
  *   scoped: true when at least one package subtree (child of su) was found.
+ * opts.safeProcessPaths: exact program paths not reported as spawned processes (default:
+ * the sandbox image's; a trace captured on another system passes that system's paths).
  */
-function parseGvisorStrace(content) {
+function parseGvisorStrace(content, opts = {}) {
+  const safeProcessPaths = opts.safeProcessPaths ? new Set(opts.safeProcessPaths) : SANDBOX_IMAGE_PROCESS_PATHS;
   const out = emptySupplement();
   const events = [];
   const children = new Map();   // tgid -> [{ child, index }] (successful clone/fork exits)
@@ -383,7 +389,7 @@ function parseGvisorStrace(content) {
       case 'execveat': {
         if (superseded.has(index)) break; // exec attempt that did not take effect
         const cmd = extractExecveCommand(ev.args, ev.syscall);
-        if (!cmd || SAFE_PROCESSES.has(path.basename(cmd.path))) break;
+        if (!cmd || safeProcessPaths.has(cmd.path)) break;
         const key = `${ev.tgid}:${cmd.path}`;
         if (!procs.has(key)) procs.set(key, { command: cmd.path, pid: ev.tgid });
         break;
@@ -586,6 +592,7 @@ module.exports = {
   gvisorLogDir,
   DEFAULT_GVISOR_LOG_DIR,
   TRACED_SYSCALLS,
+  SANDBOX_IMAGE_PROCESS_PATHS,
   // Exported for unit tests
   parseStraceLine,
   extractOpenatPath,
