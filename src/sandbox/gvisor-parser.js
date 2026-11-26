@@ -58,7 +58,30 @@ function gvisorLogDir() {
 // without them the scope is unknown and the run is reported as unusable, not clean.
 // ══════════════════════════════════════════════════════════════
 
-const SENSITIVE_PATTERN = /\.npmrc|\.ssh\/|\.aws\/|\.env(?:$|[^a-zA-Z])|\/etc\/passwd|\/etc\/shadow|\.gitconfig|\.bash_history/;
+// `.env` must start a path component (.env, .env.local): process.env.js is a module, not
+// a dotenv file.
+const SENSITIVE_PATTERN = /\.npmrc|\.ssh\/|\.aws\/|(?:^|\/)\.env(?:$|[^a-zA-Z])|\/etc\/passwd|\/etc\/shadow|\.gitconfig|\.bash_history/;
+
+// The root npm writes every file of every package it installs (tarball extraction, in its
+// own process). A sensitive-looking name it writes under node_modules is a published file,
+// not package behavior; package code writes from install-script processes, and an npm an
+// install script starts is not the root npm. The path is normalized first, so a
+// node_modules/../ path does not get the exemption.
+const isRootNpmExtraction = (p) => path.posix.normalize(p).includes('/node_modules/');
+
+// What ran a process, for review: the image that ran just before its exec (the process
+// itself before an in-place exec, else its parent), with the script for an interpreter,
+// and its first arguments. Both are chosen by the package: bounded here, neutralized
+// where they are printed.
+const ARGV_KEPT = 4;
+const ARG_KEPT_LEN = 60;
+const INTERPRETER_RE = /^(?:node|nodejs|python[0-9.]*)$/;
+function describeLauncher(e) {
+  if (!e) return null;
+  const image = path.basename(e.path);
+  const script = INTERPRETER_RE.test(image) && e.argv && e.argv[1] ? path.basename(String(e.argv[1])).slice(0, ARG_KEPT_LEN) : '';
+  return script ? `${image} ${script}` : image;
+}
 
 // Processes that are sandbox infrastructure — not spawned by the package
 // Programs of the sandbox image that run the package (node, npm, npx, the lifecycle shell),
@@ -329,11 +352,15 @@ function parseGvisorStrace(content, opts = {}) {
 
   // Program image of a process just before event `index`: its last exec before it, else
   // the parent's image when it was cloned (independent of the order lines were written).
-  const imageAt = (tgid, index, depth = 0) => {
+  const execAt = (tgid, index, depth = 0) => {
     const list = execs.get(tgid) || [];
-    for (let i = list.length - 1; i >= 0; i--) if (list[i].index < index) return path.basename(list[i].path);
+    for (let i = list.length - 1; i >= 0; i--) if (list[i].index < index) return list[i];
     if (depth > 64 || !parentOf.has(tgid)) return null;
-    return imageAt(parentOf.get(tgid), cloneIndex.get(tgid), depth + 1);
+    return execAt(parentOf.get(tgid), cloneIndex.get(tgid), depth + 1);
+  };
+  const imageAt = (tgid, index) => {
+    const e = execAt(tgid, index);
+    return e ? path.basename(e.path) : null;
   };
 
   // Roots: a shell exec'd by a process whose image is su - the su child (util-linux su
@@ -381,7 +408,9 @@ function parseGvisorStrace(content, opts = {}) {
       case 'open': {
         const info = extractOpenatPath(ev.args, ev.syscall);
         if (!info || !SENSITIVE_PATTERN.test(info.path)) break;
-        if (/O_WRONLY|O_RDWR|O_CREAT/.test(info.flags)) writes.add(info.path);
+        if (/O_WRONLY|O_RDWR|O_CREAT/.test(info.flags)) {
+          if (!(rootNpm.has(ev.tgid) && isRootNpmExtraction(info.path))) writes.add(info.path);
+        }
         else if (!(rootNpm.has(ev.tgid) && /(?:^|\/)(?:\.?npmrc|\.gitconfig)$/.test(info.path))) reads.add(info.path);
         break;
       }
@@ -391,7 +420,13 @@ function parseGvisorStrace(content, opts = {}) {
         const cmd = extractExecveCommand(ev.args, ev.syscall);
         if (!cmd || safeProcessPaths.has(cmd.path)) break;
         const key = `${ev.tgid}:${cmd.path}`;
-        if (!procs.has(key)) procs.set(key, { command: cmd.path, pid: ev.tgid });
+        if (!procs.has(key)) {
+          procs.set(key, {
+            command: cmd.path, pid: ev.tgid,
+            launcher: describeLauncher(execAt(ev.tgid, index)),
+            argv: (cmd.argv || []).slice(0, ARGV_KEPT).map(a => String(a).slice(0, ARG_KEPT_LEN))
+          });
+        }
         break;
       }
     }

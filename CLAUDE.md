@@ -19,7 +19,7 @@ Priorites :
 ## Commands
 
 ```bash
-npm test          # Run all tests (custom framework, 4545 tests across 176 files)
+npm test          # Run all tests (custom framework, 4545 tests across 179 files)
 npm run lint      # ESLint with security plugin (0 errors, warning ratchet)
 npm run test:coverage  # c8 + coverage floors (.c8rc.json)
 npm run scan      # Self-scan: node bin/muaddib.js scan .
@@ -91,6 +91,17 @@ For full technical details on each scanner, scoring system, sandbox, IOC system,
 
 6. **CLI vs daemon** — Les commandes CLI sont des one-shots independants. Elles ne partagent pas les ressources du daemon (semaphores, slots, connexions). Elles verifient leurs prerequis dans les 5 premieres secondes et echouent bruyamment si manquant.
 
+## Methode de developpement
+
+Complete les regles ci-dessus (test positif ET negatif : Security mindset ; ecriture au fil de l'eau : Crash resilience).
+
+1. **TDD strict** : ecrire la liste des cas de test avant le code. Avant chaque rouge, annoncer quel test va echouer et avec quel message ; puis le vert ; puis le sabotage : retirer la garde, constater l'echec du test qui la couvre, la remettre.
+2. **Caracterisation avant refactoring** : avant de refactorer du code legacy (scoring, caps, queue), ecrire des tests de caracterisation qui figent le comportement actuel, bizarreries comprises (methode Gilded Rose, Emily Bache).
+3. **Petites etapes** : refactorer par petites etapes, tests relances a chaque etape. Jamais un changement de comportement et un refactoring dans le meme commit.
+4. **Golden master** : un jeu fixe de paquets aux scores approuves, rapide (moins d'une minute), lance en CI ; toute difference doit etre approuvee explicitement. A CREER : il n'existe pas encore (seuls existent le replay du ground truth et des mesures A/B lourdes, hors CI).
+5. **Pas de nouvelle logique dans les fichiers deja trop gros** (`src/monitor/queue.js`, `src/scoring.js`, `src/monitor/ingestion.js`, plus de 1 700 lignes chacun) : l'extraire dans un module dedie.
+6. **Mesurer avant de corriger**, sur des donnees reelles (vraies traces, vrai flux, vrais paquets), jamais sur un format reconstruit depuis le code.
+
 ## Post-Release Documentation Checklist
 
 After every version bump / npm publish, update these files:
@@ -129,7 +140,7 @@ The `coverage` CI job is blocking: `npm run test:coverage` runs c8 (locked devDe
 | Metric | Value |
 |--------|-------|
 | Version | **<!--stat:version-->2.12.4<!--/stat:version-->** |
-| Tests | <!--stat:tests-->4545<!--/stat:tests--> non-skipped, across **<!--stat:testFiles-->176<!--/stat:testFiles-->** files. CI (Linux) is the reference: 0 failed. Local Windows runs on D: worktrees show environment-only failures (Defender quarantining `tests/samples/package/package.json`, git hooks, preload), never in CI. |
+| Tests | <!--stat:tests-->4545<!--/stat:tests--> non-skipped, across **<!--stat:testFiles-->179<!--/stat:testFiles-->** files. CI (Linux) is the reference: 0 failed. Local Windows runs on D: worktrees show environment-only failures (Defender quarantining `tests/samples/package/package.json`, git hooks, preload), never in CI. |
 | Rules | **<!--stat:rulesTotal-->277<!--/stat:rulesTotal-->** (<!--stat:rulesCore-->272<!--/stat:rulesCore--> RULES + <!--stat:rulesParanoid-->5<!--/stat:rulesParanoid--> PARANOID). IDs: SECURITY.md; history: CHANGELOG.md. |
 | Scanners | **<!--stat:scanners-->22<!--/stat:scanners--> isolated** (Promise.allSettled, run in sequence) + **2 pre-analysis** (module-graph/, deobfuscate) + **1 async parser bootstrap** (python-ast WASM init, no analysis emitted) + **7 conditional/post-processing** (paranoid, 3× temporal-*, reachability, phantom-gyp, native-drop-exec) + **1 metadata** (npm-registry). <!--stat:scannerFiles-->36<!--/stat:scannerFiles--> fichiers `src/scanner/*.js` + 3 dirs : `ast-detectors/` (<!--stat:astDetectors-->16<!--/stat:astDetectors-->), `module-graph/` (<!--stat:moduleGraph-->9<!--/stat:moduleGraph-->), `python-ast-detectors/` (<!--stat:pythonAstDetectors-->7<!--/stat:pythonAstDetectors--> fichiers). Détails : ARCHITECTURE.md. |
 | Ground Truth size | **99 samples** in `tests/ground-truth/attacks.json` (npm + PyPI; 96 at the v2.11.48 measurement below). |
