@@ -539,7 +539,7 @@ async function runGvisorTests() {
     const content = fs.readFileSync(scriptPath, 'utf8');
     assertIncludes(content, '#!/bin/bash', 'Should have bash shebang');
     assertIncludes(content, 'runsc', 'Should reference runsc');
-    assertIncludes(content, 'sha512sum', 'Should verify checksum');
+    assertIncludes(content, 'gvisor-fetch-runsc.sh', 'Should download runsc through the checksum-verified fetch script');
     assertIncludes(content, '--strace', 'Should configure --strace');
     assertIncludes(content, '--log-packets', 'Should configure --log-packets');
     assertIncludes(content, '--runtime=runsc', 'Should verify with docker run');
