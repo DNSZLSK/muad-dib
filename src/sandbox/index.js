@@ -166,6 +166,23 @@ function inconclusiveResult(detail, evidence) {
   };
 }
 
+/**
+ * INCONCLUSIVE result for a run that ended without a usable report (container exit without
+ * a report, unreadable report, docker launch error): nothing was observed, so the run is not
+ * CLEAN. One journal line per run, in the same format as the other incomplete runs.
+ */
+function unusableRunResult(kind, reason, evidence, label) {
+  console.log(`[SANDBOX] INCONCLUSIVE run: ${kind} - ${reason} | package: ${label} | evidence: ${oneLine(evidence, 200)}`);
+  return {
+    score: -1,
+    severity: 'INCONCLUSIVE',
+    findings: [{ type: 'sandbox_incomplete', severity: 'MEDIUM', detail: `${reason} - behavioral analysis incomplete`, evidence: oneLine(evidence, 300) }],
+    raw_report: null,
+    suspicious: false,
+    inconclusive: true
+  };
+}
+
 // ── Journal lines for sandbox results ──
 // Finding details and evidence carry strings the analyzed package chose (paths, hosts,
 // request bodies): control characters become spaces so one result is one journal line.
@@ -601,8 +618,6 @@ function generateFakeHostname() {
 // ── Run single sandbox execution ──
 
 async function runSingleSandbox(packageName, options = {}) {
-  const cleanResult = { score: 0, severity: 'CLEAN', findings: [], raw_report: null, suspicious: false };
-
   const strict = options.strict || false;
   const canaryTokens = options.canaryTokens || null;
   const local = options.local || false;
@@ -613,6 +628,8 @@ async function runSingleSandbox(packageName, options = {}) {
   if (version && !isSafeVersion(version)) {
     return inconclusiveResult(`Invalid version string, sandbox not run: ${String(version).slice(0, 40)}`);
   }
+  // Several sandboxes run in parallel: each result line names its package.
+  const runLabel = oneLine(version ? `${displayName}@${version}` : displayName, 120);
   const timeOffset = options.timeOffset || 0;
   const runTimeout = options.runTimeout || CONTAINER_TIMEOUT;
   const gvisorMode = options.gvisor || false;
@@ -738,7 +755,7 @@ async function runSingleSandbox(packageName, options = {}) {
         return;
       }
 
-      // Docker-level failure (non-timeout): log error and return clean result
+      // Docker-level failure (non-timeout): the container exited without a report.
       if (code !== 0 && !stdout.includes('---MUADDIB-REPORT-START---')) {
         const errLines = stderr.split(/\r?\n/).filter(l => l && !l.includes('[SANDBOX]'));
         if (errLines.length > 0) {
@@ -746,7 +763,7 @@ async function runSingleSandbox(packageName, options = {}) {
         } else {
           console.log(`[SANDBOX] Container exited with code ${code} (no output)`);
         }
-        resolve(cleanResult);
+        resolve(unusableRunResult('container_exit', `Container exited with code ${code} without a report`, errLines[0] || 'no output', runLabel));
         return;
       }
 
@@ -800,7 +817,7 @@ async function runSingleSandbox(packageName, options = {}) {
           // No delimiter at all — show what's in stdout
           console.log('[SANDBOX] DEBUG no delimiter found, stdout preview:', stdout.substring(0, 500));
         }
-        resolve(cleanResult);
+        resolve(unusableRunResult('report_unreadable', `Sandbox report unreadable (exit ${code})`, e.message, runLabel));
         return;
       }
 
@@ -928,7 +945,7 @@ async function runSingleSandbox(packageName, options = {}) {
         const incomplete = incompleteRunReasons(report, { telemetryMissing: gvisorTelemetryMissing, telemetryUnusable: gvisorTelemetryUnusable });
         if (incomplete) {
           // One line per run (the warnings above are printed once per process).
-          console.log(`[SANDBOX] INCONCLUSIVE run: ${incomplete.kinds.join(',')} - ${incomplete.reasons.join('; ')} | evidence: ${oneLine(incomplete.evidence, 200)}`);
+          console.log(`[SANDBOX] INCONCLUSIVE run: ${incomplete.kinds.join(',')} - ${incomplete.reasons.join('; ')} | package: ${runLabel} | evidence: ${oneLine(incomplete.evidence, 200)}`);
           findings.push({
             type: 'sandbox_incomplete',
             severity: 'MEDIUM',
@@ -947,7 +964,7 @@ async function runSingleSandbox(packageName, options = {}) {
       const result = { score: finalScore, severity, findings, raw_report: report, suspicious: finalScore > 0 };
       // One line per run with a positive score: the findings were kept nowhere but in the
       // follow-up webhook (top 5), so a sandbox-driven alert could not be reviewed from the host.
-      if (finalScore > 0) console.log(`[SANDBOX] Run result: score=${finalScore} severity=${severity} findings: ${formatSandboxFindings(findings)}`);
+      if (finalScore > 0) console.log(`[SANDBOX] Run result: package=${runLabel} score=${finalScore} severity=${severity} findings: ${formatSandboxFindings(findings)}`);
 
       resolve(result);
     });
@@ -959,7 +976,7 @@ async function runSingleSandbox(packageName, options = {}) {
       } else {
         console.log(`[SANDBOX] Error: ${err.message}`);
       }
-      resolve(cleanResult);
+      resolve(unusableRunResult('docker_error', `Docker launch error (${err.code || 'error'})`, err.message, runLabel));
     });
   });
 }

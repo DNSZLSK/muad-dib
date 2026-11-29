@@ -62,16 +62,16 @@ const ALLOWLIST = new Set([
   'tests/sandbox/gvisor.test.js:518',
   'tests/sandbox/gvisor.test.js:525',
   'tests/sandbox/gvisor.test.js:526',
-  'tests/integration/monitor-memory.test.js:487',
-  'tests/integration/monitor-memory.test.js:488',
-  'tests/integration/monitor-memory.test.js:490',
-  'tests/integration/monitor-memory.test.js:491',
-  'tests/integration/monitor-memory.test.js:492',
+  'tests/integration/monitor-memory.test.js:499',
+  'tests/integration/monitor-memory.test.js:500',
+  'tests/integration/monitor-memory.test.js:502',
+  'tests/integration/monitor-memory.test.js:503',
+  'tests/integration/monitor-memory.test.js:504',
 
   // ── Docker container teardown / timeout control-flow: the sandbox kill-ladder (docker kill/rm,
   // force-resolve INCONCLUSIVE) and the timeout branch only execute against a live container.
-  'tests/integration/monitor-memory.test.js:631',
-  'tests/integration/monitor-memory.test.js:632',
+  'tests/integration/monitor-memory.test.js:643',
+  'tests/integration/monitor-memory.test.js:644',
   'tests/sandbox/sandbox.test.js:1033',
   'tests/sandbox/sandbox.test.js:1034',
 
@@ -97,8 +97,8 @@ const ALLOWLIST = new Set([
   // ── Cross-module metadata-cache reuse: npm-registry reuses temporal-analysis's _metadataCache to
   // avoid duplicate registry fetches (perf). A behavioral test is network-coupled/flaky because
   // getPackageMetadata still fetches downloads/author; the cache lifecycle is tested via clearMetadataCache.
-  'tests/integration/monitor.test.js:9250',
-  'tests/integration/monitor.test.js:9251',
+  'tests/integration/monitor.test.js:9288',
+  'tests/integration/monitor.test.js:9289',
 
   // ── "Must-not-contain" security/cleanup absence guards: no behavioral way to observe the absence
   // of a never-taken code path. Complements eslint-plugin-security. (No shell exec in the version
