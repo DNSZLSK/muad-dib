@@ -120,6 +120,27 @@ async function runAgainstTestImage() {
       assert(!/\[ENTRY_ERROR\]/.test(esmReport.entrypoint_output || ''), 'the entry point must load: ' + String(esmReport.entrypoint_output).slice(0, 300));
     });
 
+    // A package that declares another platform ("os": ["darwin"]) is refused by npm
+    // (EBADPLATFORM) and its install scripts never ran. The runner reinstalls it from its
+    // tarball without its own platform fields, without --force for the dependencies.
+    const platArgs = buildDockerArgs({
+      canaryTokens: generateCanaryTokens().tokens, containerName: 'runner-e2e-plat-' + Date.now(), fakeHostname: 'dev-laptop-0000',
+      packageName: 'fsevents', version: '2.3.3', mode: 'permissive', upstreamDns: '8.8.8.8'
+    });
+    platArgs[platArgs.indexOf('muaddib-sandbox')] = TEST_IMAGE;
+    const plat = spawnSync('docker', platArgs, { encoding: 'utf8', timeout: 240000 });
+    const pOut = plat.stdout || '';
+    let platReport = null;
+    try { platReport = JSON.parse(pOut.slice(pOut.lastIndexOf('---MUADDIB-REPORT-START---') + '---MUADDIB-REPORT-START---'.length).trim()); } catch { /* asserted below */ }
+
+    await asyncTest('SANDBOX-E2E: a package declaring another platform is installed without its platform fields', async () => {
+      assert(platReport, 'the runner must print a parsable report, stderr tail: ' + String(plat.stderr).slice(-300));
+      assert(/declares another platform/.test(plat.stderr || ''), 'the runner must reinstall from the tarball, stderr tail: ' + String(plat.stderr).slice(-400));
+      assert(platReport.exit_code === 0, `the reinstall must succeed, exit_code=${platReport.exit_code}, install_output=${String(platReport.install_output).slice(-300)}`);
+      assert(!/EBADPLATFORM/.test(platReport.install_output || ''), 'no platform refusal left: ' + String(platReport.install_output).slice(-300));
+      assert(!/using --force/.test(platReport.install_output || ''), 'dependencies keep their platform checks (no --force)');
+    });
+
     await asyncTest('SANDBOX-E2E: DNS goes through the mock network and safe-domain lookups are reported', async () => {
       assert(report && report.mock_network && report.mock_network.dns_in_path === true,
         'mock_network.dns_in_path must be true, got ' + JSON.stringify(report && report.mock_network));

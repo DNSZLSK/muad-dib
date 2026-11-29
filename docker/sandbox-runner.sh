@@ -292,6 +292,26 @@ echo "[SANDBOX] Honey environment deployed." >&2
 # Enabling it during npm install causes timeouts (hundreds of wrapped network calls).
 # tcpdump already captures install-phase network; preload targets runtime behavior.
 
+# ── 3a. Platform fields of the analysed package ── (functions run by bash in tests/sandbox/platform-fields.test.js)
+# npm refuses to install a package whose own package.json declares another os, cpu or libc
+# (EBADPLATFORM), so a package could keep its install scripts from ever running here by
+# declaring a platform the sandbox does not run. When the install fails on the analysed
+# package's own platform fields (not on a dependency's), the package is fetched with
+# `npm pack`, its os/cpu/libc fields are removed, and it is installed from that local
+# tarball (step 3a bis). Dependencies keep their platform checks: no --force, which would
+# also install the binaries of every other platform. A package that checks process.platform
+# at run time is not covered.
+PLATFORM_STRIP_JS='const fs=require("fs");const f=process.argv[1];const p=JSON.parse(fs.readFileSync(f,"utf8"));let c=false;for(const k of ["os","cpu","libc"]){if(Object.prototype.hasOwnProperty.call(p,k)){delete p[k];c=true;}}if(c)fs.writeFileSync(f,JSON.stringify(p,null,2)+"\n");'
+platform_refused_for_target() {
+  # $1: npm install log, $2: package name
+  grep -q 'EBADPLATFORM' "$1" && grep -qF "Unsupported platform for $2@" "$1"
+}
+strip_platform_fields() {
+  # $1: package.json; rewritten only when a field is present
+  node -e "$PLATFORM_STRIP_JS" "$1"
+}
+# ── 3a end ──
+
 # ── 3. npm install with strace — as sandboxuser ──
 echo "[SANDBOX] Installing $INSTALL_SPEC as sandboxuser..." >&2
 cd /sandbox/install
@@ -321,6 +341,41 @@ else
   "
 fi
 EXIT_CODE=$?
+
+# ── 3a bis. Reinstall without the analysed package's platform fields (see 3a) ──
+# Registry mode only. Everything that touches the package's files runs as sandboxuser (the
+# tarball is the package author's: a package.json symlink must not be followed by root).
+case "$PACKAGE" in
+  /*) ;;
+  *)
+    if [ "$EXIT_CODE" -ne 0 ] && platform_refused_for_target /tmp/install.log "$PACKAGE"; then
+      echo "[SANDBOX] $INSTALL_SPEC declares another platform: installing its tarball without its os/cpu/libc fields" >&2
+      su sandboxuser -s /bin/sh -c "
+        rm -rf /sandbox/install/.platform && mkdir /sandbox/install/.platform &&
+        cd /sandbox/install/.platform && npm pack \"$INSTALL_SPEC\" --cache /sandbox/install/.npm-cache --fetch-timeout=120000 > /tmp/pack.log 2>&1 &&
+        tar xzf ./*.tgz && rm -f ./*.tgz &&
+        node -e '$PLATFORM_STRIP_JS' package/package.json &&
+        tar czf target.tgz package
+      "
+      if [ -f /sandbox/install/.platform/target.tgz ]; then
+        if [ -z "$MUADDIB_GVISOR" ] && [ "$MODE" = "strict" ]; then
+          su sandboxuser -s /bin/sh -c "
+            cd /sandbox/install && strace -f -e trace=network,process,open,openat,connect,execve,sendto,recvfrom \
+              -o /tmp/strace-platform.log \
+              npm install ./.platform/target.tgz --ignore-scripts=false --dangerously-allow-all-scripts --fetch-timeout=120000 --cache /sandbox/install/.npm-cache > /tmp/install.log 2>&1
+          "
+          EXIT_CODE=$?
+          cat /tmp/strace-platform.log >> /tmp/strace.log 2>/dev/null
+        else
+          su sandboxuser -s /bin/sh -c "
+            cd /sandbox/install && npm install ./.platform/target.tgz --ignore-scripts=false --dangerously-allow-all-scripts --fetch-timeout=120000 --cache /sandbox/install/.npm-cache > /tmp/install.log 2>&1
+          "
+          EXIT_CODE=$?
+        fi
+      fi
+    fi
+    ;;
+esac
 
 # ── 3b. Entry point execution — trigger runtime malware ──
 # Malware that puts code in index.js without lifecycle scripts is only
