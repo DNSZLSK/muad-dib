@@ -45,11 +45,23 @@ async function atoFlags(name, version, latest) {
 async function runAtoSignalTests() {
   console.log('\n=== ATO SIGNAL TESTS ===\n');
 
-  for (const cls of ['prerelease', 'canary', 'sameMajorNewer', 'majorNewer', 'backport', 'buildMetadata']) {
+  // A prerelease or canary is not installed by `npm install` or a ^x.y.z range, so it does
+  // not carry the ATO protection (same definition as ingestion.js evaluateBurstAtoTrigger).
+  // It is still scanned as the parent version.
+  for (const cls of ['prerelease', 'canary']) {
     for (const [name, version, latest] of CASES[cls]) {
-      await asyncTest(`ATO CHAR: ${cls} ${name}@${version} (latest ${latest}) is flagged, and its extra too`, async () => {
+      await asyncTest(`ATO: ${cls} ${name}@${version} (latest ${latest}) is no longer flagged, nor its extra`, async () => {
         const f = await atoFlags(name, version, latest);
-        assert(f.item && f.extra, `${cls}: item and extra flagged today, got ${JSON.stringify(f)}`);
+        assert(!f.item && !f.extra, `${cls} is no longer ATO, got ${JSON.stringify(f)}`);
+      });
+    }
+  }
+
+  for (const cls of ['sameMajorNewer', 'majorNewer', 'backport', 'buildMetadata']) {
+    for (const [name, version, latest] of CASES[cls]) {
+      await asyncTest(`ATO: ${cls} ${name}@${version} (latest ${latest}) is still flagged, and its extra too`, async () => {
+        const f = await atoFlags(name, version, latest);
+        assert(f.item && f.extra, `${cls} stays ATO, got ${JSON.stringify(f)}`);
       });
     }
   }

@@ -110,7 +110,7 @@ const {
 } = require('./temporal.js');
 
 // From ./ingestion.js
-const { getNpmLatestTarball, getPyPITarballUrl } = require('./ingestion.js');
+const { getNpmLatestTarball, getPyPITarballUrl, isPrereleaseVersion } = require('./ingestion.js');
 const { enqueueScan, dequeueScan, shouldPullNewest } = require('./scan-queue.js');
 const { admitBurstExtra, isEstablishedPackage } = require('./burst-extras.js');
 
@@ -2137,8 +2137,11 @@ async function resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, 
         // attacker publishes 1-2 versions per package but does NOT bump the latest
         // tag. semver resolution on `npm install <pkg>@^x.y` still pulls the
         // malicious version. The mismatch is a strong ATO signal — legitimate
-        // maintainers almost always move latest when publishing.
-        if (npmInfo.latestTagVersion && item.version && item.version !== npmInfo.latestTagVersion) {
+        // maintainers almost always move latest when publishing. A prerelease is excluded,
+        // as in ingestion.js evaluateBurstAtoTrigger: `npm install` and ^x.y.z ranges do not
+        // pull it (it is still scanned as this version).
+        if (npmInfo.latestTagVersion && item.version && item.version !== npmInfo.latestTagVersion &&
+            !isPrereleaseVersion(item.version)) {
           item.atoSignal = true;
           console.log(`[MONITOR] ATO SIGNAL: ${item.name}@${item.version} published but dist-tags.latest=${npmInfo.latestTagVersion}`);
         }
