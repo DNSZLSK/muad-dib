@@ -27,17 +27,9 @@ if ! command -v docker >/dev/null 2>&1; then
 fi
 
 # ── Download runsc ──
-ARCH=$(uname -m)
-URL="https://storage.googleapis.com/gvisor/releases/release/latest/${ARCH}"
-
-echo "[gVisor] Downloading runsc for ${ARCH}..."
-wget -q "${URL}/runsc" -O /usr/local/bin/runsc
-wget -q "${URL}/runsc.sha512" -O /tmp/runsc.sha512
-
-echo "[gVisor] Verifying SHA-512 checksum..."
-cd /usr/local/bin && sha512sum -c /tmp/runsc.sha512
-chmod +x /usr/local/bin/runsc
-rm -f /tmp/runsc.sha512
+# gVisor publishes runsc inside <release>/<arch>/gvisor.tar.bz2 (+ .sha512); the former
+# latest/<arch>/runsc URL answers 404. MUADDIB_GVISOR_RELEASE pins a release (default latest).
+bash "$(dirname "$0")/gvisor-fetch-runsc.sh" /usr/local/bin
 
 echo "[gVisor] runsc version: $(runsc --version 2>&1 | head -1)"
 
