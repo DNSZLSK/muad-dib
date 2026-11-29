@@ -112,7 +112,16 @@ function runRefreshSandboxImageTests() {
   // label always set. The deploy runs against a clone of a temporary origin, with fake sudo,
   // systemctl and docker on PATH.
   const DEPLOY = path.join(__dirname, '..', '..', 'scripts', 'deploy.sh');
-  const FAKE_SUDO = '#!/usr/bin/env bash\nexec "$@"\n';
+  // Fake sudo: records `-u <user>`, and models fs.protected_regular (Ubuntu default): the
+  // elevated process cannot write a file the deploy user created in the shared temp directory.
+  const FAKE_SUDO = [
+    '#!/usr/bin/env bash',
+    'if [ "$1" = "-u" ]; then echo "sudo -u $2 ${*:3}" >> "$FAKE_DOCKER_STATE/calls"; shift 2; fi',
+    'for a in "$@"; do case "$a" in /tmp/*|"${TMPDIR:-/nonexistent}"/*) [ -f "$a" ] && chmod a-w "$a" ;; esac; done',
+    'exec "$@"',
+    '',
+  ].join('\n');
+  const FAKE_CHOWN = '#!/usr/bin/env bash\necho "chown $*" >> "$FAKE_DOCKER_STATE/calls"\nexit 0\n';
   const FAKE_SYSTEMCTL = '#!/usr/bin/env bash\necho "systemctl $*" >> "$FAKE_DOCKER_STATE/calls"\nexit 0\n';
 
   function setupDeploy() {
@@ -133,6 +142,7 @@ function runRefreshSandboxImageTests() {
     fs.writeFileSync(path.join(bin, 'docker'), FAKE_DOCKER, { mode: 0o755 });
     fs.writeFileSync(path.join(bin, 'sudo'), FAKE_SUDO, { mode: 0o755 });
     fs.writeFileSync(path.join(bin, 'systemctl'), FAKE_SYSTEMCTL, { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, 'chown'), FAKE_CHOWN, { mode: 0o755 });
     const commit = (file, content) => {
       fs.writeFileSync(path.join(origin, file), content);
       git(origin, 'add', '-A');
@@ -181,6 +191,7 @@ function runRefreshSandboxImageTests() {
     const r = deploy(env);
     assert(r.status === 0, `deploy exit 0 expected, got ${r.status}: ${r.out.slice(-1200)}`);
     assert(!/(^|\n)build /.test(r.calls), 'no build when the label matches, calls=' + r.calls);
+    assert(/\[deploy\].*up to date/.test(r.out), 'the image check must be in the deploy output, out=' + r.out.slice(-800));
   }));
 
   test('SANDBOX-IMAGE: deploy whose image build fails stops before restarting the monitor', withDeploy(env => {
@@ -192,6 +203,20 @@ function runRefreshSandboxImageTests() {
     assert(r.status !== 0, 'deploy must fail when the image build fails');
     assert(!/systemctl restart/.test(r.calls), 'the monitor must not be restarted on new code with the old image, calls=' + r.calls);
     assert(r.label === env.v1Tree, 'the current image stays, label ' + r.label);
+    assert(/\[deploy\].*build FAILED/.test(r.out), 'the build failure must be in the deploy output, out=' + r.out.slice(-800));
+  }));
+
+  // fix-permissions.sh checks that the service owner, not the deploy user, can write.
+  test('DEPLOY: fix-permissions checks writability as the data owner', withDeploy(env => {
+    fs.mkdirSync(path.join(env.origin, 'scripts'), { recursive: true });
+    fs.copyFileSync(path.join(__dirname, '..', '..', 'scripts', 'fix-permissions.sh'), path.join(env.origin, 'scripts', 'fix-permissions.sh'));
+    fs.writeFileSync(path.join(env.state, 'exists'), '');
+    fs.writeFileSync(path.join(env.state, 'label'), env.v1Tree + '\n');
+    env.commit('README.md', 'x\n');
+    const r = deploy(env);
+    assert(r.status === 0, `deploy exit 0 expected, got ${r.status}: ${r.out.slice(-1200)}`);
+    assert(/sudo -u muaddib touch \S*\/data\/\.write-test/.test(r.calls), 'the data write check must run as the owner, calls=' + r.calls);
+    assert(/data: write OK/.test(r.out) && !/not writable/.test(r.out), 'no false write error, out=' + r.out.slice(-800));
   }));
 
   for (const d of cases) { try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* ignore */ } }

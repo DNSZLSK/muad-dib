@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Deploy: the sandbox image log goes through a pipe (`scripts/deploy.sh`).** `deploy.sh` gave `refresh-sandbox-image.sh`, run with sudo, a log file created by the deploy user in `/tmp`. With `fs.protected_regular` (Ubuntu default) root cannot write that file: the image log was lost and every rebuild failed on the build output redirect, stopping the deploy. The log is now piped into the deploy output and the exit code read from `PIPESTATUS`. Tests: the fake sudo models `protected_regular`; a rebuild, an unlabelled image, an up-to-date image and a failed build all show their log in the deploy output; going back to the temp file fails 4 tests.
+- **Deploy: `fix-permissions.sh` checks writability as the data owner.** The check ran as the deploy user, who cannot write the service directories by design, and printed `not writable` on every deploy. It now runs `touch` as the owner (`sudo -u`). Test: the check is made as `muaddib`; running it as the caller fails it.
+
 ## [2.12.5] - 2026-11-29
 
 ### Added
