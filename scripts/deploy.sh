@@ -42,11 +42,13 @@ fi
 # label (or the image has no label); the replaced image is kept as muaddib-sandbox:previous.
 # A failed build stops the deploy before the restart, so new host code never runs with an
 # image built from an older docker/.
-IMAGE_LOG=$(mktemp)
-IMAGE_RC=0
-sudo bash deploy/refresh-sandbox-image.sh "$MUADDIB_DIR" "$IMAGE_LOG" || IMAGE_RC=$?
-sed 's/^/[deploy] /' "$IMAGE_LOG"
-rm -f "$IMAGE_LOG"
+# The log goes through a pipe, not a temp file: with fs.protected_regular (Ubuntu default)
+# root cannot write a /tmp file created by the deploy user, which lost the log and failed
+# every rebuild (the build output redirect failed).
+set +e
+sudo bash deploy/refresh-sandbox-image.sh "$MUADDIB_DIR" /dev/stdout 2>&1 | sed 's/^/[deploy] /'
+IMAGE_RC=${PIPESTATUS[0]}
+set -e
 if [ "$IMAGE_RC" -ne 0 ]; then
   echo "[deploy] ERROR: sandbox image build failed - current image kept, monitor not restarted"
   exit 1

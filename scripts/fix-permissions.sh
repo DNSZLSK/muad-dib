@@ -26,8 +26,8 @@ echo "[fix-permissions] Done. Verifying..."
 ls -la "$DATA_DIR/"
 ls -la "$LOG_DIR/"
 
-# Verify writability
+# Verify writability as the service owner (the deploy user cannot write there, by design)
 for DIR in "$DATA_DIR" "$LOG_DIR/alerts"; do
   PROBE="$DIR/.write-test"
-  touch "$PROBE" && rm "$PROBE" && echo "[fix-permissions] $DIR: write OK" || echo "[fix-permissions] ERROR: $DIR not writable!"
+  sudo -u "$OWNER" touch "$PROBE" && sudo -u "$OWNER" rm "$PROBE" && echo "[fix-permissions] $DIR: write OK" || echo "[fix-permissions] ERROR: $DIR not writable by $OWNER!"
 done
