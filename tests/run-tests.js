@@ -119,6 +119,7 @@ const { runWebhookTests } = require('./report/webhook.test');
 // Sandbox tests
 const { runSandboxTests } = require('./sandbox/sandbox.test');
 const { runGvisorTests } = require('./sandbox/gvisor.test');
+const { runPlatformFieldsTests } = require('./sandbox/platform-fields.test');
 const { runPreloadTests } = require('./unit/preload.test');
 const { runSandboxSafeDomainsTests } = require('./unit/sandbox-safe-domains.test');
 const { runRegistryFixturesTests } = require('./unit/registry-fixtures.test');
@@ -299,6 +300,7 @@ async function timed(name, fn) {
   await timed('pypi-release-zero', runPyPIReleaseZeroTests);
   await timed('sandbox', runSandboxTests);
   await timed('gvisor', runGvisorTests);
+  await timed('platform-fields', runPlatformFieldsTests);
   await timed('preload', runPreloadTests);
   await timed('sandbox-safe-domains', runSandboxSafeDomainsTests);
   await timed('registry-fixtures', runRegistryFixturesTests);

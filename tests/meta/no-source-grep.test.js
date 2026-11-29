@@ -79,6 +79,10 @@ const ALLOWLIST = new Set([
   // located by its section markers and executed by bash on a real strace trace (behavior, not text).
   'tests/sandbox/sandbox.test.js:334',
   'tests/sandbox/sandbox.test.js:335',
+  // Same for section 3a (platform fields of the analysed package): its functions are run by bash
+  // on real npm output.
+  'tests/sandbox/platform-fields.test.js:22',
+  'tests/sandbox/platform-fields.test.js:23',
 
   // ── Sandbox report parsing: sandbox/index.js parses real container stdout (lastIndexOf the report
   // delimiter); the report only exists from a Docker run. (Docker-args side is buildDockerArgs-tested.)
