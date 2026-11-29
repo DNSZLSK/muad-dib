@@ -418,15 +418,16 @@ grep -E 'openat\(' /tmp/strace.log 2>/dev/null | \
   sed 's/.*openat([^,]*, "\([^"]*\)".*/\1/' | \
   sort -u > /tmp/sensitive-written.txt
 
-# 6c. Suspicious execve
+# 6c. Suspicious execve (programs of the image that run the package are matched on their
+# exact path, as in src/sandbox/gvisor-parser.js; the same name elsewhere is reported)
 grep 'execve(' /tmp/strace.log 2>/dev/null | \
   grep '= 0' | \
-  grep -vE 'execve\("[^"]*/(node|npm|npx|sh|git)"' | \
+  grep -vE 'execve\("(/usr/local/bin/(node|npm|npx)|/bin/sh)"' | \
   sed -n 's/.*\[pid \([0-9]*\)\].*execve("\([^"]*\)".*/\1\t\2/p' > /tmp/suspicious-cmds.txt
 
 grep 'execve(' /tmp/strace.log 2>/dev/null | \
   grep '= 0' | \
-  grep -vE 'execve\("[^"]*/(node|npm|npx|sh|git)"' | \
+  grep -vE 'execve\("(/usr/local/bin/(node|npm|npx)|/bin/sh)"' | \
   grep -v '\[pid' | \
   sed -n 's/.*execve("\([^"]*\)".*/0\t\1/p' >> /tmp/suspicious-cmds.txt
 

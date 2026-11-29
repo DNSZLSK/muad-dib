@@ -57,11 +57,11 @@ const ALLOWLIST = new Set([
   'tests/integration/sandbox-improvements.test.js:377',
   'tests/integration/sandbox-improvements.test.js:379',
   'tests/integration/sandbox-improvements.test.js:381',
-  'tests/sandbox/gvisor.test.js:486',
-  'tests/sandbox/gvisor.test.js:487',
-  'tests/sandbox/gvisor.test.js:489',
-  'tests/sandbox/gvisor.test.js:496',
-  'tests/sandbox/gvisor.test.js:497',
+  'tests/sandbox/gvisor.test.js:515',
+  'tests/sandbox/gvisor.test.js:516',
+  'tests/sandbox/gvisor.test.js:518',
+  'tests/sandbox/gvisor.test.js:525',
+  'tests/sandbox/gvisor.test.js:526',
   'tests/integration/monitor-memory.test.js:499',
   'tests/integration/monitor-memory.test.js:500',
   'tests/integration/monitor-memory.test.js:502',
@@ -72,8 +72,13 @@ const ALLOWLIST = new Set([
   // force-resolve INCONCLUSIVE) and the timeout branch only execute against a live container.
   'tests/integration/monitor-memory.test.js:643',
   'tests/integration/monitor-memory.test.js:644',
-  'tests/sandbox/sandbox.test.js:999',
-  'tests/sandbox/sandbox.test.js:1000',
+  'tests/sandbox/sandbox.test.js:1033',
+  'tests/sandbox/sandbox.test.js:1034',
+
+  // ── Container script section run outside Docker: the runc execve filter of sandbox-runner.sh is
+  // located by its section markers and executed by bash on a real strace trace (behavior, not text).
+  'tests/sandbox/sandbox.test.js:334',
+  'tests/sandbox/sandbox.test.js:335',
 
   // ── Sandbox report parsing: sandbox/index.js parses real container stdout (lastIndexOf the report
   // delimiter); the report only exists from a Docker run. (Docker-args side is buildDockerArgs-tested.)

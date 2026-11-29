@@ -264,8 +264,9 @@ const PROBE_PORTS = [65535]; // Node.js internal connectivity checks
 // Commands that are always suspicious in a sandbox
 const DANGEROUS_CMDS = ['curl', 'wget', 'nc', 'netcat', 'python', 'python3', 'bash', 'sh'];
 
-// Commands that are sandbox infrastructure — not spawned by the package
-const SAFE_SANDBOX_CMDS = new Set(['timeout', 'node', 'npm', 'npx', 'su', 'env']);
+// Commands that are sandbox infrastructure — not spawned by the package. Exact paths in the
+// sandbox image (docker/Dockerfile): the same name at any other path is the package's.
+const SAFE_SANDBOX_CMDS = new Set(['/usr/bin/timeout', '/usr/bin/env', '/bin/su', '/usr/local/bin/node', '/usr/local/bin/npm', '/usr/local/bin/npx']);
 
 // Static canary tokens injected by sandbox-runner.sh (fallback honeypots).
 // These are searched in the sandbox report as a complement to the dynamic
@@ -1350,7 +1351,7 @@ function scoreFindings(report) {
   for (const p of (report.processes?.spawned || [])) {
     const cmd = p.command || '';
     const basename = path.basename(cmd);
-    if (SAFE_SANDBOX_CMDS.has(basename)) continue; // Skip sandbox infrastructure
+    if (SAFE_SANDBOX_CMDS.has(cmd)) continue; // Skip sandbox infrastructure (exact image path)
     const context = processContext(p);
     const extra = context ? { context } : {};
     if (DANGEROUS_CMDS.some(d => basename === d)) {

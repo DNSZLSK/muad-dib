@@ -1,0 +1,14 @@
+11    execve("/usr/local/bin/npm", ["npm", "install", "--ignore-scripts=false", "--dangerously-allow-all-scripts", "--offline"], 0x7ffef8962198 /* 8 vars */) = 0
+11    execve("/usr/local/sbin/node", ["node", "/usr/local/bin/npm", "install", "--ignore-scripts=false", "--dangerously-allow-all-scripts", "--offline"], 0x7ffeb9b44db8 /* 8 vars */) = -1 ENOENT (No such file or directory)
+11    execve("/usr/local/bin/node", ["node", "/usr/local/bin/npm", "install", "--ignore-scripts=false", "--dangerously-allow-all-scripts", "--offline"], 0x7ffeb9b44db8 /* 8 vars */) = 0
+23    execve("/tmp/w/node_modules/.bin/sh", ["sh", "-c", "/tmp/w/node -e 1"], 0x7738ad9f38d0 /* 34 vars */) = -1 ENOENT (No such file or directory)
+23    execve("/tmp/node_modules/.bin/sh", ["sh", "-c", "/tmp/w/node -e 1"], 0x7738ad9f38d0 /* 34 vars */) = -1 ENOENT (No such file or directory)
+23    execve("/node_modules/.bin/sh", ["sh", "-c", "/tmp/w/node -e 1"], 0x7738ad9f38d0 /* 34 vars */) = -1 ENOENT (No such file or directory)
+23    execve("/usr/local/lib/node_modules/npm/node_modules/@npmcli/run-script/lib/node-gyp-bin/sh", ["sh", "-c", "/tmp/w/node -e 1"], 0x7738ad9f38d0 /* 34 vars */) = -1 ENOENT (No such file or directory)
+23    execve("/usr/local/sbin/sh", ["sh", "-c", "/tmp/w/node -e 1"], 0x7738ad9f38d0 /* 34 vars */) = -1 ENOENT (No such file or directory)
+23    execve("/usr/local/bin/sh", ["sh", "-c", "/tmp/w/node -e 1"], 0x7738ad9f38d0 /* 34 vars */) = -1 ENOENT (No such file or directory)
+23    execve("/usr/sbin/sh", ["sh", "-c", "/tmp/w/node -e 1"], 0x7738ad9f38d0 /* 34 vars */) = -1 ENOENT (No such file or directory)
+23    execve("/usr/bin/sh", ["sh", "-c", "/tmp/w/node -e 1"], 0x7738ad9f38d0 /* 34 vars */) = -1 ENOENT (No such file or directory)
+23    execve("/sbin/sh", ["sh", "-c", "/tmp/w/node -e 1"], 0x7738ad9f38d0 /* 34 vars */) = -1 ENOENT (No such file or directory)
+23    execve("/bin/sh", ["sh", "-c", "/tmp/w/node -e 1"], 0x7738ad9f38d0 /* 34 vars */) = 0
+23    execve("/tmp/w/node", ["/tmp/w/node", "-e", "1"], 0x72ffc33f5388 /* 34 vars */) = 0

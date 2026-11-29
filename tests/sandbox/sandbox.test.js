@@ -310,17 +310,51 @@ async function runSandboxTests() {
   });
 
   test('SANDBOX-COV: scoreFindings skips safe sandbox commands (timeout, node, npm)', () => {
+    // Exact paths of these programs in the sandbox image (node:24-alpine).
     const report = { processes: { spawned: [
       { command: '/usr/bin/timeout' },
       { command: '/usr/local/bin/node' },
       { command: '/usr/local/bin/npm' },
-      { command: '/usr/bin/npx' },
-      { command: '/usr/bin/su' },
+      { command: '/usr/local/bin/npx' },
+      { command: '/bin/su' },
       { command: '/usr/bin/env' }
     ] } };
     const { score, findings } = scoreFindings(report);
     assert(score === 0, 'Safe sandbox cmds should score 0, got ' + score);
     assert(findings.length === 0, 'Should have no findings for safe sandbox cmds');
+  });
+
+  // runc mode: the container script selects executed programs from strace itself. The
+  // trace (tests/samples/sandbox-runc/) was captured in the sandbox image: npm install
+  // whose postinstall runs a copy of node at /tmp/w/node.
+  test('SANDBOX-RUNC: the execve filter keeps a program named like an image program at another path', () => {
+    const { spawnSync } = require('child_process');
+    const os = require('os');
+    const script = fs.readFileSync(path.join(__dirname, '..', '..', 'docker', 'sandbox-runner.sh'), 'utf8');
+    const start = script.indexOf('# 6c. Suspicious execve');
+    const end = script.indexOf('# 6d.', start);
+    assert(start >= 0 && end > start, 'execve filter section not found in sandbox-runner.sh');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runc-filter-'));
+    try {
+      fs.copyFileSync(path.join(__dirname, '..', 'samples', 'sandbox-runc', 'strace-renamed-node.txt'), path.join(dir, 'strace.log'));
+      const block = script.slice(start, end).split('/tmp/').join(dir.replace(/\\/g, '/') + '/');
+      const r = spawnSync('bash', ['-c', block], { encoding: 'utf8' });
+      assert(r.status === 0, 'filter failed: ' + r.stderr);
+      const cmds = fs.readFileSync(path.join(dir, 'suspicious-cmds.txt'), 'utf8').split('\n').filter(Boolean).map(l => l.split('\t')[1]).sort();
+      assert(JSON.stringify(cmds) === JSON.stringify(['/tmp/w/node']), 'suspicious-cmds: ' + JSON.stringify(cmds));
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('SANDBOX-COV: scoreFindings reports a program named like a sandbox command at another path', () => {
+    const report = { processes: { spawned: [
+      { command: '/tmp/x/node' },
+      { command: '/sandbox/install/node_modules/.bin/timeout' }
+    ] } };
+    const { findings } = scoreFindings(report);
+    const reported = findings.filter(f => f.type === 'unknown_process').map(f => f.evidence).sort();
+    assert(JSON.stringify(reported) === JSON.stringify(['/sandbox/install/node_modules/.bin/timeout', '/tmp/x/node']), 'reported: ' + JSON.stringify(reported));
   });
 
   test('SANDBOX-COV: scoreFindings skips safe IPs in connections', () => {
