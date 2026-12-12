@@ -312,6 +312,27 @@ strip_platform_fields() {
 }
 # ── 3a end ──
 
+# ── Install from a local tarball of the analysed package (used by step 3a bis) ──
+# $1: tarball path, relative to /sandbox/install or absolute: a fixed path chosen by this
+# script (never package data), readable by sandboxuser. Replaces /tmp/install.log and sets
+# EXIT_CODE. Same npm flags and tracing as step 3.
+install_from_tarball() {
+  if [ -z "$MUADDIB_GVISOR" ] && [ "$MODE" = "strict" ]; then
+    su sandboxuser -s /bin/sh -c "
+      cd /sandbox/install && strace -f -e trace=network,process,open,openat,connect,execve,sendto,recvfrom \
+        -o /tmp/strace-retry.log \
+        npm install '$1' --ignore-scripts=false --dangerously-allow-all-scripts --fetch-timeout=120000 --cache /sandbox/install/.npm-cache > /tmp/install.log 2>&1
+    "
+    EXIT_CODE=$?
+    cat /tmp/strace-retry.log >> /tmp/strace.log 2>/dev/null
+  else
+    su sandboxuser -s /bin/sh -c "
+      cd /sandbox/install && npm install '$1' --ignore-scripts=false --dangerously-allow-all-scripts --fetch-timeout=120000 --cache /sandbox/install/.npm-cache > /tmp/install.log 2>&1
+    "
+    EXIT_CODE=$?
+  fi
+}
+
 # ── 3. npm install with strace — as sandboxuser ──
 echo "[SANDBOX] Installing $INSTALL_SPEC as sandboxuser..." >&2
 cd /sandbox/install
@@ -358,20 +379,7 @@ case "$PACKAGE" in
         tar czf target.tgz package
       "
       if [ -f /sandbox/install/.platform/target.tgz ]; then
-        if [ -z "$MUADDIB_GVISOR" ] && [ "$MODE" = "strict" ]; then
-          su sandboxuser -s /bin/sh -c "
-            cd /sandbox/install && strace -f -e trace=network,process,open,openat,connect,execve,sendto,recvfrom \
-              -o /tmp/strace-platform.log \
-              npm install ./.platform/target.tgz --ignore-scripts=false --dangerously-allow-all-scripts --fetch-timeout=120000 --cache /sandbox/install/.npm-cache > /tmp/install.log 2>&1
-          "
-          EXIT_CODE=$?
-          cat /tmp/strace-platform.log >> /tmp/strace.log 2>/dev/null
-        else
-          su sandboxuser -s /bin/sh -c "
-            cd /sandbox/install && npm install ./.platform/target.tgz --ignore-scripts=false --dangerously-allow-all-scripts --fetch-timeout=120000 --cache /sandbox/install/.npm-cache > /tmp/install.log 2>&1
-          "
-          EXIT_CODE=$?
-        fi
+        install_from_tarball ./.platform/target.tgz
       fi
     fi
     ;;
