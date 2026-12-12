@@ -83,6 +83,9 @@ const ALLOWLIST = new Set([
   // on real npm output.
   'tests/sandbox/platform-fields.test.js:22',
   'tests/sandbox/platform-fields.test.js:23',
+  // Same for section 3c (analysed version no longer in the registry).
+  'tests/sandbox/removed-version.test.js:34',
+  'tests/sandbox/removed-version.test.js:35',
 
   // ── Sandbox report parsing: sandbox/index.js parses real container stdout (lastIndexOf the report
   // delimiter); the report only exists from a Docker run. (Docker-args side is buildDockerArgs-tested.)

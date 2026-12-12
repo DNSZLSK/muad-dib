@@ -312,7 +312,27 @@ strip_platform_fields() {
 }
 # ── 3a end ──
 
-# ── Install from a local tarball of the analysed package (used by step 3a bis) ──
+# ── 3c. Analysed version no longer in the registry ── (functions run by bash in tests/sandbox/removed-version.test.js)
+# A version removed from the registry (unpublished, or replaced by a security holding
+# package) can no longer be installed by name: npm fails with E404 or ETARGET on the
+# analysed package and its install scripts never ran here. When the host mounted the
+# tarball it scanned at /sandbox/target.tgz (read-only, path checked on the host), the
+# runner checks that the tarball's package.json declares the analysed name and version,
+# then installs that tarball (step 3c bis). Registry mode with an exact version only. A
+# dependency that is gone as well still fails the install (INCONCLUSIVE, as before).
+SCANNED_TARBALL_CHECK_JS='const fs=require("fs");const a=process.argv.slice(1);let p=null;try{if(fs.lstatSync(a[0]).isFile())p=JSON.parse(fs.readFileSync(a[0],"utf8"));}catch(e){p=null;}process.exit(p&&p.name===a[1]&&p.version===a[2]?0:1);'
+missing_from_registry_for_target() {
+  # $1: npm install log, $2: package name
+  { grep -q 'code E404' "$1" && grep -qF "'$2@" "$1"; } ||
+    { grep -q 'code ETARGET' "$1" && grep -qF "No matching version found for $2@" "$1"; }
+}
+scanned_tarball_declares() {
+  # $1: package.json read from the tarball, $2: name, $3: version
+  node -e "$SCANNED_TARBALL_CHECK_JS" "$1" "$2" "$3"
+}
+# ── 3c end ──
+
+# ── Install from a local tarball of the analysed package (used by steps 3a bis and 3c bis) ──
 # $1: tarball path, relative to /sandbox/install or absolute: a fixed path chosen by this
 # script (never package data), readable by sandboxuser. Replaces /tmp/install.log and sets
 # EXIT_CODE. Same npm flags and tracing as step 3.
@@ -381,6 +401,29 @@ case "$PACKAGE" in
       if [ -f /sandbox/install/.platform/target.tgz ]; then
         install_from_tarball ./.platform/target.tgz
       fi
+    fi
+    ;;
+esac
+
+# ── 3c bis. Install the scanned tarball of a version the registry no longer serves (see 3c) ──
+# The tarball is the package author's: it is read as sandboxuser, and only its
+# package/package.json is extracted before the check (no full extraction as root).
+case "$PACKAGE" in
+  /*|*[!a-z0-9@/._~-]*) ;;
+  *)
+    if [ "$EXIT_CODE" -ne 0 ] && [ -n "$VERSION" ] && [ -f /sandbox/target.tgz ] &&
+      missing_from_registry_for_target /tmp/install.log "$PACKAGE"; then
+      if su sandboxuser -s /bin/sh -c "
+        rm -rf /sandbox/install/.scanned && mkdir /sandbox/install/.scanned &&
+        tar xzf /sandbox/target.tgz -C /sandbox/install/.scanned package/package.json 2>/dev/null &&
+        node -e '$SCANNED_TARBALL_CHECK_JS' /sandbox/install/.scanned/package/package.json '$PACKAGE' '$VERSION'
+      "; then
+        echo "[SANDBOX] $INSTALL_SPEC is not in the registry: installing the scanned tarball" >&2
+        install_from_tarball /sandbox/target.tgz
+      else
+        echo "[SANDBOX] $INSTALL_SPEC is not in the registry and the scanned tarball does not declare it: not installed" >&2
+      fi
+      rm -rf /sandbox/install/.scanned
     fi
     ;;
 esac
