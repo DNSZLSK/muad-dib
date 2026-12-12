@@ -91,16 +91,15 @@ function hasEnoughSpace(targetDir, minFreeBytes = getMinFreeBytes()) {
  * Get the date string in YYYY-MM-DD format (Paris timezone, consistent with monitor).
  * Falls back to UTC if Intl is unavailable.
  */
-function getArchiveDateString() {
+function getArchiveDateString(now = new Date()) {
   try {
-    const now = new Date();
     const parts = new Intl.DateTimeFormat('fr-CA', { timeZone: 'Europe/Paris', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now);
     const y = parts.find(p => p.type === 'year').value;
     const m = parts.find(p => p.type === 'month').value;
     const d = parts.find(p => p.type === 'day').value;
     return `${y}-${m}-${d}`;
   } catch {
-    return new Date().toISOString().slice(0, 10);
+    return now.toISOString().slice(0, 10);
   }
 }
 
@@ -230,6 +229,33 @@ async function archiveSuspectTarball(packageName, version, tarballUrl, scanResul
   };
   fs.writeFileSync(jsonPath, JSON.stringify(metadata, null, 2));
   return true;
+}
+
+/**
+ * Path of the archived tarball of name@version, or null. Looks in the day directories of
+ * the given times (archive days are Europe/Paris dates: a package archived before midnight
+ * and sandboxed after it is in the previous day's directory). Used to offer the scanned
+ * tarball to a deferred sandbox run (sandbox/scanned-tarball.js checks the path again).
+ * @param {string} name
+ * @param {string} version
+ * @param {Array<number|Date>} times
+ * @param {string} [archiveDir]
+ * @returns {string|null}
+ */
+function findArchivedTarball(name, version, times, archiveDir = ARCHIVE_DIR) {
+  if (!name || !version) return null;
+  const basename = `${sanitizeForFilename(name)}-${sanitizeForFilename(String(version))}.tgz`;
+  const days = [...new Set((times || []).map((t) => getArchiveDateString(new Date(t))))];
+  for (const day of days) {
+    const dayDir = path.join(archiveDir, day);
+    const p = path.join(dayDir, basename);
+    if (path.dirname(p) !== dayDir) continue;
+    try {
+      const st = fs.lstatSync(p); // eslint-disable-line security/detect-non-literal-fs-filename -- ARCHIVE_DIR/<day>/<sanitized name>, checked to stay in the day dir above
+      if (st.isFile()) return p;
+    } catch { /* not archived on that day */ }
+  }
+  return null;
 }
 
 // --- Evaluation capture (architecture lot 7) ---------------------------------
@@ -572,6 +598,7 @@ module.exports = {
   sanitizeForFilename,
   sha256File,
   getArchiveDateString,
+  findArchivedTarball,
   getRetentionDays,
   getMaxRetentionDays,
   getMinFreeBytes,
