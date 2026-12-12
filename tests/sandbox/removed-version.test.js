@@ -7,7 +7,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
-const { test, assert, addSkipped } = require('../test-utils');
+const { test, assert, addSkipped, skipTest } = require('../test-utils');
 
 // Real npm 11.14 output.
 const E404_LOG = (spec, urlName) => [
@@ -102,9 +102,9 @@ function runRemovedVersionTests() {
 
     test('REMOVED-VERSION: a package.json that is a symbolic link is refused', () => {
       fs.writeFileSync(file('real.json'), JSON.stringify({ name: 'gone-pkg', version: '1.0.0' }));
-      try { fs.rmSync(file('package.json'), { force: true }); fs.symlinkSync(file('real.json'), file('package.json')); } catch {
-        console.log('  [SKIP] symlink creation not permitted');
-        return;
+      try { fs.rmSync(file('package.json'), { force: true }); fs.symlinkSync(file('real.json'), file('package.json')); } catch (e) {
+        if (e.code === 'EPERM' || e.code === 'EACCES' || e.code === 'ENOSYS') skipTest('symlink creation not permitted');
+        throw e;
       }
       assert(declares(null, 'gone-pkg', '1.0.0') === false, 'must be refused');
     });

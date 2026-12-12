@@ -56,6 +56,8 @@ function validateScannedTarball(p, opts = {}) {
   // so a linked directory cannot lead outside the allowed roots.
   let real;
   try { real = fs.realpathSync(p); } catch { return { ok: false, reason: 'not found' }; }
+  // Docker receives the resolved path: a parent link can introduce mount separators.
+  if (/[,"\n\r\0]/.test(real)) return { ok: false, reason: 'unsupported character in path' };
   const inRoot = roots.some((r) => {
     let rr;
     try { rr = fs.realpathSync(r); } catch { return false; }

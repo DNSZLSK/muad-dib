@@ -4,7 +4,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { test, assert } = require('../test-utils');
+const { test, assert, skipTest } = require('../test-utils');
 const { validateScannedTarball, allowedTarballRoots } = require('../../src/sandbox/scanned-tarball.js');
 const { buildDockerArgs } = require('../../src/sandbox/index.js');
 
@@ -48,7 +48,10 @@ function runScannedTarballTests() {
     test('SCANNED-TGZ: a symbolic link to a file outside is refused', () => {
       const target = write(path.join(outside, 'secret.tgz'));
       const link = path.join(root, 'link.tgz');
-      try { fs.symlinkSync(target, link); } catch { console.log('  [SKIP] symlink creation not permitted'); return; }
+      try { fs.symlinkSync(target, link); } catch (e) {
+        if (e.code === 'EPERM' || e.code === 'EACCES' || e.code === 'ENOSYS') skipTest('symlink creation not permitted');
+        throw e;
+      }
       const r = validateScannedTarball(link, { roots });
       assert(r.ok === false && r.reason === 'symbolic link', JSON.stringify(r));
     });
@@ -59,6 +62,34 @@ function runScannedTarballTests() {
       assert(validateScannedTarball(empty, { roots }).reason === 'empty file', 'empty file');
       assert(validateScannedTarball(big, { roots, maxBytes: 100 }).reason === 'too large', 'over the limit');
       assert(validateScannedTarball(write(path.join(root, 'max.tgz'), 100), { roots, maxBytes: 100 }).ok === true, 'at the limit');
+    });
+
+    const linkDirectory = (target, link) => {
+      try { fs.symlinkSync(target, link, process.platform === 'win32' ? 'junction' : 'dir'); } catch (e) {
+        if (e.code === 'EPERM' || e.code === 'EACCES' || e.code === 'ENOSYS') skipTest('directory links not permitted');
+        throw e;
+      }
+    };
+
+    test('SCANNED-TGZ: a linked parent inside the root is accepted, an escape is refused', () => {
+      const inner = path.join(root, 'inner');
+      fs.mkdirSync(inner);
+      const p = write(path.join(inner, 'linked.tgz'));
+      linkDirectory(inner, path.join(root, 'inside-link'));
+      const accepted = validateScannedTarball(path.join(root, 'inside-link', 'linked.tgz'), { roots });
+      assert(accepted.ok && accepted.path === fs.realpathSync(p), JSON.stringify(accepted));
+      write(path.join(outside, 'linked.tgz'));
+      linkDirectory(outside, path.join(root, 'outside-link'));
+      assert(validateScannedTarball(path.join(root, 'outside-link', 'linked.tgz'), { roots }).reason === 'outside the tarball directories', 'parent link must not escape the allowed root');
+    });
+
+    test('SCANNED-TGZ: mount separators in the resolved path are refused', () => {
+      const target = path.join(root, 'comma,dir');
+      fs.mkdirSync(target);
+      write(path.join(target, 'pkg.tgz'));
+      linkDirectory(target, path.join(root, 'plain-alias'));
+      const r = validateScannedTarball(path.join(root, 'plain-alias', 'pkg.tgz'), { roots });
+      assert(r.ok === false && r.reason === 'unsupported character in path', 'resolved mount path must be refused: ' + JSON.stringify(r));
     });
 
     test('SCANNED-TGZ: a path with a comma (a --mount separator) is refused', () => {
@@ -163,50 +194,80 @@ function runScannedTarballTests() {
       assert(miss.t === null, 'null when nothing is archived, got ' + JSON.stringify(miss));
     });
 
-    test('SCANNED-TGZ: scanPackage passes the tarball it scanned (still on disk) to the first-publish sandbox', () => {
-      const work = path.join(base, 'queue');
-      const pkgDir = path.join(work, 'package');
-      fs.mkdirSync(pkgDir, { recursive: true });
-      fs.writeFileSync(path.join(pkgDir, 'package.json'), '{"name":"fp-clean","version":"1.0.0"}');
-      fs.writeFileSync(path.join(pkgDir, 'index.js'), 'module.exports = function add(a, b) { return a + b; };\n');
-      // Relative paths: GNU tar reads "C:\..." as a remote host (host:path) on Windows.
-      execFileSync('tar', ['czf', 'fixture.tgz', 'package'], { cwd: work });
-      const driver = `
-        const fs = require('fs'), path = require('path');
-        const sb = require(${src('sandbox/index.js')});
-        sb.runSandbox = async (n, o) => {
-          console.log('OPTS ' + JSON.stringify({ n, v: o.version, t: o.tarballPath, onDisk: !!o.tarballPath && fs.existsSync(o.tarballPath) }));
-          return { score: 0, severity: 'CLEAN', findings: [], raw_report: null, suspicious: false };
-        };
-        const state = require(${src('monitor/state.js')});
-        const queue = require(${src('monitor/queue.js')});
-        const cache = state.tarballCachePath(state.tarballCacheKey('fp-clean', '1.0.0'));
-        fs.mkdirSync(path.dirname(cache), { recursive: true });
-        fs.copyFileSync(process.argv[1], cache);
-        const stats = { scanned: 0, clean: 0, suspect: 0, errors: 0,
-          suspectByTier: { t1: 0, t1a: 0, t1b: 0, t2: 0, t3: 0 },
-          errorsByType: { too_large: 0, tar_failed: 0, archive_failed: 0, unsupported_format: 0, http_error: 0, timeout: 0, static_timeout: 0, other: 0 },
-          totalTimeMs: 0, mlFiltered: 0, lastReportTime: Date.now() };
-        const meta = { _cacheTrigger: { shouldCache: true, reason: 'first_publish', retentionDays: 7 } };
-        queue.scanPackage('fp-clean', '1.0.0', 'npm', 'http://127.0.0.1:1/fp-clean-1.0.0.tgz', meta, stats, [], new Set(), new Map(), [], true)
-          .then(() => process.exit(0), (e) => { console.log('FAIL ' + e.message); process.exit(1); });`;
-      const env = { ...process.env,
-        MUADDIB_ARCHIVE_DIR: path.join(work, 'archive'),
-        MUADDIB_DATA_DIR: path.join(work, 'data'),
-        MUADDIB_TARBALL_CACHE_DIR: path.join(work, 'cache'),
-        MUADDIB_SCAN_LEDGER_FILE: path.join(work, 'ledger.jsonl'),
-        MUADDIB_EVAL_SAMPLE_RATE: '0',
-        MUADDIB_NO_REGISTRY_FETCH: '1' };
-      delete env.MUADDIB_MONITOR_SANDBOX;
-      delete env.MUADDIB_FIRST_PUBLISH_SANDBOX;
-      const out = spawnSync(process.execPath, ['-e', driver, path.join(work, 'fixture.tgz')], { encoding: 'utf8', env, timeout: 90000 });
-      const line = (out.stdout || '').split('\n').find(l => l.startsWith('OPTS '));
-      assert(line, `the first-publish sandbox must run; stdout=${String(out.stdout).slice(-400)} stderr=${String(out.stderr).slice(-400)}`);
-      const o = JSON.parse(line.slice(5));
-      assert(o.n === 'fp-clean' && o.v === '1.0.0', 'name and version, got ' + line);
-      assert(typeof o.t === 'string' && path.isAbsolute(o.t) && o.onDisk === true, 'the scanned tarball, on disk during the run, got ' + line);
-      assert(o.t.startsWith(path.join(require('os').tmpdir(), 'muaddib-monitor')), 'from the scan temporary directory, got ' + o.t);
-    });
+    for (const scenario of [
+      { tier: 'first-publish', sandbox: true },
+      { tier: '1b', score: 40, sandbox: true },
+      { tier: 2, score: 40, sandbox: true },
+      { tier: '1b', score: 39, sandbox: false },
+      { tier: 2, score: 39, sandbox: false }
+    ]) {
+      test(`SCANNED-TGZ: scanPackage ${scenario.tier} score=${scenario.score || 0} ${scenario.sandbox ? 'passes its on-disk tarball' : 'does not launch below the sandbox threshold'}`, () => {
+        const work = path.join(base, `queue-${scenario.tier}-${scenario.score || 0}`);
+        const pkgDir = path.join(work, 'package');
+        fs.mkdirSync(pkgDir, { recursive: true });
+        fs.writeFileSync(path.join(pkgDir, 'package.json'), '{"name":"fp-clean","version":"1.0.0"}');
+        fs.writeFileSync(path.join(pkgDir, 'index.js'), 'module.exports = function add(a, b) { return a + b; };\n');
+        // Relative paths: GNU tar reads "C:\..." as a remote host (host:path) on Windows.
+        execFileSync('tar', ['czf', 'fixture.tgz', 'package'], { cwd: work });
+        const workerPath = path.join(work, 'scan-worker.cjs');
+        if (scenario.tier !== 'first-publish') {
+          // Exercise real queue classification and routing, with a deterministic worker result.
+          const threats = scenario.tier === '1b'
+            ? [{ type: 'prototype_pollution', severity: 'HIGH', file: 'index.js', message: 'fixture' }]
+            : ['dangerous_call_eval', 'suspicious_domain'].map(type => ({ type, severity: 'MEDIUM', file: 'index.js', message: 'fixture' }));
+          const data = { threats, summary: { total: threats.length, critical: 0, high: scenario.tier === '1b' ? 1 : 0,
+            medium: scenario.tier === 2 ? 2 : 0, low: 0, riskScore: scenario.score } };
+          fs.writeFileSync(workerPath, `require('worker_threads').parentPort.postMessage({type:'result',data:${JSON.stringify(data)}});`);
+        }
+        const driver = `
+          const fs = require('fs'), path = require('path');
+          require(${src('monitor/tarball-archive.js')}).archiveSuspectTarball = async () => false;
+          const sb = require(${src('sandbox/index.js')});
+          sb.tryAcquireSandboxSlot = () => true;
+          sb.runSandbox = async (n, o) => {
+            console.log('OPTS ' + JSON.stringify({ n, v: o.version, t: o.tarballPath, onDisk: !!o.tarballPath && fs.existsSync(o.tarballPath), sameBytes: !!o.tarballPath && fs.readFileSync(o.tarballPath).equals(fs.readFileSync(process.argv[1])), maxRuns: o.maxRuns, skipSemaphore: o.skipSemaphore }));
+            return { score: 0, severity: 'CLEAN', findings: [], raw_report: null, suspicious: false };
+          };
+          const state = require(${src('monitor/state.js')});
+          const queue = require(${src('monitor/queue.js')});
+          const cache = state.tarballCachePath(state.tarballCacheKey('fp-clean', '1.0.0'));
+          fs.mkdirSync(path.dirname(cache), { recursive: true });
+          fs.copyFileSync(process.argv[1], cache);
+          const stats = { scanned: 0, clean: 0, suspect: 0, errors: 0,
+            suspectByTier: { t1: 0, t1a: 0, t1b: 0, t2: 0, t3: 0 },
+            errorsByType: { too_large: 0, tar_failed: 0, archive_failed: 0, unsupported_format: 0, http_error: 0, timeout: 0, static_timeout: 0, other: 0 },
+            totalTimeMs: 0, mlFiltered: 0, lastReportTime: Date.now() };
+          const meta = ${scenario.tier === 'first-publish' ? "{ _cacheTrigger: { shouldCache: true, reason: 'first_publish', retentionDays: 7 } }" : '{}'};
+          queue.scanPackage('fp-clean', '1.0.0', 'npm', 'http://127.0.0.1:1/fp-clean-1.0.0.tgz', meta, stats, [], new Set(), new Map(), [], true)
+            .then(() => { console.log('STATS ' + JSON.stringify(stats)); process.exit(stats.errors ? 1 : 0); }, (e) => { console.log('FAIL ' + e.message); process.exit(1); });`;
+        const env = { ...process.env,
+          MUADDIB_ARCHIVE_DIR: path.join(work, 'archive'),
+          MUADDIB_DATA_DIR: path.join(work, 'data'),
+          MUADDIB_TARBALL_CACHE_DIR: path.join(work, 'cache'),
+          MUADDIB_SCAN_LEDGER_FILE: path.join(work, 'ledger.jsonl'),
+          MUADDIB_EVAL_SAMPLE_RATE: '0',
+          MUADDIB_SANDBOX_SCORE_THRESHOLD: '40',
+          MUADDIB_NO_REGISTRY_FETCH: '1' };
+        if (scenario.tier !== 'first-publish') env.MUADDIB_SCAN_WORKER_PATH = workerPath;
+        else delete env.MUADDIB_SCAN_WORKER_PATH;
+        delete env.MUADDIB_MONITOR_SANDBOX;
+        delete env.MUADDIB_FIRST_PUBLISH_SANDBOX;
+        const out = spawnSync(process.execPath, ['-e', driver, path.join(work, 'fixture.tgz')], { encoding: 'utf8', env, timeout: 90000 });
+        assert(out.status === 0, `scanPackage must finish without error: ${out.stdout} ${out.stderr} ${out.error || ''}`);
+        if (scenario.tier !== 'first-publish') assert(out.stdout.includes(`SUSPECT T${scenario.tier}:`), 'must exercise the requested tier: ' + out.stdout);
+        const line = (out.stdout || '').split('\n').find(l => l.startsWith('OPTS '));
+        if (!scenario.sandbox) {
+          assert(!line, 'no immediate sandbox below threshold: ' + line);
+          return;
+        }
+        assert(line, `the sandbox must run; stdout=${String(out.stdout).slice(-400)} stderr=${String(out.stderr).slice(-400)}`);
+        const o = JSON.parse(line.slice(5));
+        assert(o.n === 'fp-clean' && o.v === '1.0.0', 'name and version, got ' + line);
+        assert(typeof o.t === 'string' && path.isAbsolute(o.t) && o.onDisk === true && o.sameBytes === true, 'the scanned tarball, unchanged and on disk during the run, got ' + line);
+        assert(o.t.startsWith(path.join(require('os').tmpdir(), 'muaddib-monitor')), 'from the scan temporary directory, got ' + o.t);
+        if (scenario.tier !== 'first-publish') assert(o.maxRuns === 1 && o.skipSemaphore === true, 'must use the acquired immediate sandbox slot');
+      });
+    }
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }
