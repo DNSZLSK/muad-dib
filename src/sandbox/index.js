@@ -35,6 +35,7 @@ const {
 const { NPM_PACKAGE_REGEX } = require('../shared/constants.js');
 const { analyzePreloadLog } = require('./analyzer.js');
 const { classifyDomain } = require('./network-allowlist.js');
+const { validateScannedTarball } = require('./scanned-tarball.js');
 const { parseGvisorLogs, cleanupGvisorLogs, gvisorLogDir: resolveGvisorLogDir, TRACED_SYSCALLS } = require('./gvisor-parser.js');
 
 // ── Event-loop stall attribution for the sandbox's SYNCHRONOUS docker CLI calls ──
@@ -493,7 +494,7 @@ function buildDockerArgs(opts = {}) {
   const {
     strict = false, canaryTokens = null, timeOffset = 0, gvisorMode = false,
     containerName, fakeHostname, local = false, localAbsPath = null, packageName, mode,
-    version = null, upstreamDns = null
+    version = null, upstreamDns = null, scannedTarball = null
   } = opts;
 
   const dockerArgs = [
@@ -598,6 +599,11 @@ function buildDockerArgs(opts = {}) {
   if (local && localAbsPath) {
     dockerArgs.push('-v', `${localAbsPath}:/sandbox/local-pkg:ro`);
   }
+  // Registry mode: the tarball the monitor scanned, installed only when the registry no
+  // longer serves the version (runner step 3c). Path checked by validateScannedTarball.
+  if (!local && version && scannedTarball) {
+    dockerArgs.push('--mount', `type=bind,src=${scannedTarball},dst=/sandbox/target.tgz,readonly`);
+  }
 
   dockerArgs.push(DOCKER_IMAGE);
   dockerArgs.push(local ? '/sandbox/local-pkg' : packageName);
@@ -634,6 +640,7 @@ async function runSingleSandbox(packageName, options = {}) {
   const runTimeout = options.runTimeout || CONTAINER_TIMEOUT;
   const gvisorMode = options.gvisor || false;
   const signal = options.signal || null;
+  const scannedTarball = version ? (options.scannedTarball || null) : null;
 
   return new Promise((_resolve) => {
     let stdout = '';
@@ -694,7 +701,7 @@ async function runSingleSandbox(packageName, options = {}) {
 
     const dockerArgs = buildDockerArgs({
       strict, canaryTokens, timeOffset, gvisorMode,
-      containerName, fakeHostname, local, localAbsPath, packageName, mode, version,
+      containerName, fakeHostname, local, localAbsPath, packageName, mode, version, scannedTarball,
       upstreamDns: resolveSandboxUpstreamDns()
     });
 
@@ -1017,6 +1024,16 @@ async function runSandbox(packageName, options = {}) {
     }
   }
 
+  // Tarball the monitor scanned, offered for a version the registry no longer serves.
+  // Registry mode with an exact version only: the runner checks the tarball's name and
+  // version against them. A path that fails the host check is dropped (the run goes on).
+  let scannedTarball = null;
+  if (!local && options.version && options.tarballPath) {
+    const check = validateScannedTarball(options.tarballPath);
+    if (check.ok) scannedTarball = check.path;
+    else console.log(`[SANDBOX] Scanned tarball not offered for ${packageName}@${options.version}: ${check.reason}`);
+  }
+
   if (!isDockerAvailable()) {
     console.log('[SANDBOX] Docker is not installed or not running. Skipping.');
     return cleanResult;
@@ -1101,6 +1118,7 @@ async function runSandbox(packageName, options = {}) {
         localAbsPath,
         displayName,
         version: local ? null : (options.version || null),
+        scannedTarball,
         timeOffset: offset,
         runTimeout: SINGLE_RUN_TIMEOUT,
         gvisor: useGvisor,
