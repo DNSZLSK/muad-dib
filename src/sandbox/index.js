@@ -187,6 +187,25 @@ function unusableRunResult(kind, reason, evidence, label) {
 // ── Journal lines for sandbox results ──
 // Finding details and evidence carry strings the analyzed package chose (paths, hosts,
 // request bodies): control characters become spaces so one result is one journal line.
+function missingPackageFields(report, target) {
+  const fields = [];
+  for (const key of ['missing_dependency', 'missing_target']) {
+    if (!Array.isArray(report[key])) continue;
+    for (const value of report[key].slice(0, 8)) {
+      if (typeof value !== 'string' || value.length > 599) continue;
+      const at = value.lastIndexOf('@');
+      if (at < 1 || at > 214) continue;
+      const name = value.slice(0, at);
+      if (!/^(?:[\w-][\w.-]*|@[\w.-]+\/[\w-][\w.-]*)$/.test(name)) continue;
+      if ((name === target) !== (key === 'missing_target')) continue;
+      const spec = value.slice(at + 1).replace(/%20|%7C/g, '_');
+      if (spec !== '?' && !/^[\w.*^~+<>=-]{1,128}$/.test(spec)) continue;
+      fields.push(' | ' + key + '=' + value);
+    }
+  }
+  return fields.join('');
+}
+
 function oneLine(s, max) {
   const str = String(s === null || s === undefined ? '' : s).slice(0, max);
   let out = '';
@@ -958,7 +977,8 @@ async function runSingleSandbox(packageName, options = {}) {
         const incomplete = incompleteRunReasons(report, { telemetryMissing: gvisorTelemetryMissing, telemetryUnusable: gvisorTelemetryUnusable });
         if (incomplete) {
           // One line per run (the warnings above are printed once per process).
-          console.log(`[SANDBOX] INCONCLUSIVE run: ${incomplete.kinds.join(',')} - ${incomplete.reasons.join('; ')} | package: ${runLabel} | evidence: ${oneLine(incomplete.evidence, 200)}`);
+          const missing = incomplete.kinds.includes('install_failed') ? missingPackageFields(report, packageName) : '';
+          console.log(`[SANDBOX] INCONCLUSIVE run: ${incomplete.kinds.join(',')} - ${incomplete.reasons.join('; ')} | package: ${runLabel}${missing} | evidence: ${oneLine(incomplete.evidence, 200)}`);
           findings.push({
             type: 'sandbox_incomplete',
             severity: 'MEDIUM',

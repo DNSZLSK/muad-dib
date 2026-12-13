@@ -180,6 +180,8 @@ async function runAgainstTestImage() {
         const fb = rep.tarball_fallback;
         assert(fb && fb.reason === 'E404' && fb.outcome === outcome && fb.exit_code === rep.exit_code, 'missing fallback outcome');
         assert(/code E404/.test(rep.initial_install_output) && !/code E404/.test(rep.install_output), 'keep registry and retry output separate');
+        assert(rep.initial_missing?.missing_target?.includes(absentName + '@1.0.0'), 'missing initial target');
+        assert(!rep.missing_dependency?.length, 'initial target leaked into final dependencies');
         assert(rep.install_output.length > 0, 'missing retry output');
       };
       const good = runRemoved(packFixture(absentName));
