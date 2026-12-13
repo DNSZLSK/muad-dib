@@ -35,6 +35,7 @@
 const fs = require('fs');
 const path = require('path');
 const { runSandbox } = require('../sandbox/index.js');
+const { findArchivedTarball } = require('./tarball-archive.js');
 const { isCanaryEnabled, TIER1_TYPES } = require('./classify.js');
 const { getWebhookUrl, alertedPackageRules, persistAlert, buildAlertData } = require('./webhook.js');
 const { sendWebhook } = require('../webhook.js');
@@ -278,7 +279,10 @@ async function processDeferredItem(stats) {
     // single-run (maxRuns=1, ~90s vs ~270s) for fast deferred-queue drain.
     const maxRuns = item.tier === '1a' ? undefined : 1;
     markSandboxed(item.name); // stamp for sandbox-revalidation cadence (matches the synchronous path)
-    sandboxResult = await _runSandboxFn(item.name, { canary, skipSemaphore: true, maxRuns, signal: ac.signal, version: item.version });
+    // The archived scanned tarball, if any: installed only if the registry no longer serves
+    // the version by the time this deferred run starts (runner step 3c).
+    const tarballPath = findArchivedTarball(item.name, item.version, [item.enqueuedAt || Date.now(), Date.now()]);
+    sandboxResult = await _runSandboxFn(item.name, { canary, skipSemaphore: true, maxRuns, signal: ac.signal, version: item.version, tarballPath });
     console.log(`[DEFERRED] SANDBOX COMPLETE: ${key} -> score=${sandboxResult.score}, severity=${sandboxResult.severity}`);
   } catch (err) {
     console.error(`[DEFERRED] SANDBOX ERROR: ${key} — ${err.message}`);

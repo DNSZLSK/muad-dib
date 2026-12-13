@@ -35,6 +35,7 @@ const {
 const { NPM_PACKAGE_REGEX } = require('../shared/constants.js');
 const { analyzePreloadLog } = require('./analyzer.js');
 const { classifyDomain } = require('./network-allowlist.js');
+const { prepareScannedTarball } = require('./tarball-staging.js');
 const { parseGvisorLogs, cleanupGvisorLogs, gvisorLogDir: resolveGvisorLogDir, TRACED_SYSCALLS } = require('./gvisor-parser.js');
 
 // ── Event-loop stall attribution for the sandbox's SYNCHRONOUS docker CLI calls ──
@@ -493,7 +494,7 @@ function buildDockerArgs(opts = {}) {
   const {
     strict = false, canaryTokens = null, timeOffset = 0, gvisorMode = false,
     containerName, fakeHostname, local = false, localAbsPath = null, packageName, mode,
-    version = null, upstreamDns = null
+    version = null, upstreamDns = null, scannedTarball = null
   } = opts;
 
   const dockerArgs = [
@@ -598,6 +599,11 @@ function buildDockerArgs(opts = {}) {
   if (local && localAbsPath) {
     dockerArgs.push('-v', `${localAbsPath}:/sandbox/local-pkg:ro`);
   }
+  // Registry mode: the tarball the monitor scanned, installed only when the registry no
+  // longer serves the version (runner step 3c). Path checked by validateScannedTarball.
+  if (!local && version && scannedTarball) {
+    dockerArgs.push('--mount', `type=bind,src=${scannedTarball},dst=/sandbox/target.tgz,readonly`);
+  }
 
   dockerArgs.push(DOCKER_IMAGE);
   dockerArgs.push(local ? '/sandbox/local-pkg' : packageName);
@@ -634,6 +640,7 @@ async function runSingleSandbox(packageName, options = {}) {
   const runTimeout = options.runTimeout || CONTAINER_TIMEOUT;
   const gvisorMode = options.gvisor || false;
   const signal = options.signal || null;
+  const scannedTarball = version ? (options.scannedTarball || null) : null;
 
   return new Promise((_resolve) => {
     let stdout = '';
@@ -694,7 +701,7 @@ async function runSingleSandbox(packageName, options = {}) {
 
     const dockerArgs = buildDockerArgs({
       strict, canaryTokens, timeOffset, gvisorMode,
-      containerName, fakeHostname, local, localAbsPath, packageName, mode, version,
+      containerName, fakeHostname, local, localAbsPath, packageName, mode, version, scannedTarball,
       upstreamDns: resolveSandboxUpstreamDns()
     });
 
@@ -1075,7 +1082,12 @@ async function runSandbox(packageName, options = {}) {
     await acquireSandboxSlot();
   }
 
+  let preparedTarball = null;
   try {
+    if (!local && options.version && options.tarballPath) {
+      preparedTarball = await prepareScannedTarball(options.tarballPath);
+      if (!preparedTarball.path) console.log(`[SANDBOX] Scanned tarball not offered for ${packageName}@${options.version}: ${preparedTarball.reason}`);
+    }
     const runtimeLabel = useGvisor ? 'gvisor' : 'docker';
     const slotInfo = skipSem ? 'deferred-slot' : `${_sandboxSemaphore.active}/${SANDBOX_CONCURRENCY_MAX}`;
     // maxRuns: cap number of time-offset runs. Default: all TIME_OFFSETS (3 runs).
@@ -1101,6 +1113,7 @@ async function runSandbox(packageName, options = {}) {
         localAbsPath,
         displayName,
         version: local ? null : (options.version || null),
+        scannedTarball: preparedTarball ? preparedTarball.path : null,
         timeOffset: offset,
         runTimeout: SINGLE_RUN_TIMEOUT,
         gvisor: useGvisor,
@@ -1155,6 +1168,7 @@ async function runSandbox(packageName, options = {}) {
     displayResults(bestResult);
     return bestResult;
   } finally {
+    if (preparedTarball) preparedTarball.cleanup();
     if (!skipSem) releaseSandboxSlot();
   }
 }

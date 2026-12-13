@@ -21,6 +21,7 @@ const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const { cleanupStagedTarballs } = require('../sandbox/tarball-staging.js');
 const v8 = require('v8');
 const { isDockerAvailable, SANDBOX_CONCURRENCY_MAX, killAllSandboxContainers } = require('../sandbox/index.js');
 const { banner } = require('../utils.js');
@@ -358,6 +359,7 @@ function restoreQueue(scanQueue) {
 }
 
 function cleanupOrphanTmpDirs() {
+  cleanupStagedTarballs();
   const tmpBase = path.join(os.tmpdir(), 'muaddib-monitor');
   try {
     if (!fs.existsSync(tmpBase)) return;

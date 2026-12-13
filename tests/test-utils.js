@@ -12,6 +12,13 @@ let failed = 0;
 let skipped = 0;
 const failures = [];
 
+class SkippedTest extends Error {}
+
+// Stop the current test without reporting success or hiding assertion failures.
+function skipTest(reason) {
+  throw new SkippedTest(reason);
+}
+
 function test(name, fn) {
   const t0 = Date.now();
   try {
@@ -32,6 +39,10 @@ function test(name, fn) {
     console.log(`[PASS] ${name}${tag}`);
     passed++;
   } catch (e) {
+    if (e instanceof SkippedTest) {
+      addSkipped(1, `${name}: ${e.message}`);
+      return;
+    }
     const ms = Date.now() - t0;
     console.log(`[FAIL] ${name} [${ms}ms]`);
     console.log(`       ${e.message}`);
@@ -83,6 +94,10 @@ async function _asyncTestBody(name, fn) {
     console.log(`[PASS] ${name}${tag}`);
     passed++;
   } catch (e) {
+    if (e instanceof SkippedTest) {
+      addSkipped(1, `${name}: ${e.message}`);
+      return;
+    }
     const ms = Date.now() - t0;
     console.log(`[FAIL] ${name} [${ms}ms]`);
     console.log(`       ${e.message}`);
@@ -307,5 +322,6 @@ module.exports = {
   clearScanCache,
   getCounters,
   addSkipped,
+  skipTest,
   spyOn
 };
