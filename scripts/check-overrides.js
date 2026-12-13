@@ -35,12 +35,19 @@ const path = require('path');
 
 // Each entry: why the override exists and when it can go. Reviewed like code.
 const REGISTRY = {
+  glob: {
+    spec: '14.0.7',
+    advisory: 'GHSA-qxr8-q827-836c, GHSA-c6wh-w8c3-cv3g (ignore patterns)',
+    reason: 'Dev-only. test-exclude 8 requires glob 13 for c8 coverage. Keep c8 12 and pin a patched glob past the 7-day cooldown.',
+    firstPatched: '14.0.6',
+    parents: ['test-exclude']
+  },
   minimatch: {
-    spec: '11.0.5',
-    advisory: 'GHSA-g3hv-75wg-m249 (minimatch >=7.0.0 <11.0.1, globparts DoS)',
-    reason: 'dev-only, via eslint and @eslint/config-array, which still declare ^10. 11.0.5 is the latest release older than the 7-day Dependabot cooldown at the time of the pin.',
-    firstPatched: '11.0.1',
-    parents: ['eslint', '@eslint/config-array']
+    spec: '11.0.10',
+    advisory: 'GHSA-g3hv-75wg-m249, GHSA-cf2h-pxjq-68xw, GHSA-c859-jr93-m5j4, GHSA-hqmv-qgp3-jx75 (use 11.0.8 or later)',
+    reason: 'Dev-only. test-exclude 8 still requires minimatch 10 for coverage. Pin the latest patched release past the 7-day cooldown.',
+    firstPatched: '11.0.8',
+    parents: ['eslint', '@eslint/config-array', 'glob', 'test-exclude']
   }
 };
 
