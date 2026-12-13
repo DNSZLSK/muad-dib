@@ -661,6 +661,7 @@ async function runSingleSandbox(packageName, options = {}) {
       if (forceTimer) clearTimeout(forceTimer);
       if (signal) { try { signal.removeEventListener('abort', onAbort); } catch { /* not added */ } }
       _liveContainers.delete(containerName);
+      if (result.raw_report?.tarball_fallback) result.tarball_fallback = result.raw_report.tarball_fallback;
       _resolve(result);
     };
 
@@ -717,6 +718,8 @@ async function runSingleSandbox(packageName, options = {}) {
       stdout += data.toString();
     });
 
+    // Docker can split one progress event across several chunks.
+    let pendingLine = '';
     proc.stderr.on('data', (data) => {
       stderr += data.toString();
 
@@ -732,7 +735,9 @@ async function runSingleSandbox(packageName, options = {}) {
       // Forward sandbox progress logs (sanitize ANSI escape sequences)
       // eslint-disable-next-line no-control-regex -- ESC control byte required to match ANSI sequences
       const text = data.toString().replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
-      for (const line of text.split(/\r?\n/)) {
+      const lines = (pendingLine + text).split(/\r?\n/);
+      pendingLine = lines.pop().slice(0, 4096);
+      for (const line of lines) {
         if (line.includes('[SANDBOX]')) {
           console.log(line.trim());
         }
@@ -740,6 +745,7 @@ async function runSingleSandbox(packageName, options = {}) {
     });
 
     proc.on('close', (code) => {
+      if (pendingLine.includes('[SANDBOX]')) console.log(pendingLine.trim());
       clearTimeout(timer);
 
       // TIMEOUT FIRST: docker kill causes non-zero exit (code 137/SIGKILL),
@@ -1128,6 +1134,7 @@ async function runSandbox(packageName, options = {}) {
         score: runResult.score,
         severity: runResult.severity,
         findingCount: runResult.findings.length,
+        ...(runResult.tarball_fallback && { tarball_fallback: runResult.tarball_fallback }),
         reason: inconclusiveRun ? inconclusiveRunReason(runResult) : null,
         timedOut: inconclusiveRun && (runResult.findings || []).some(f => f && f.type === 'timeout')
       });

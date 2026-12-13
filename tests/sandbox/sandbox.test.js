@@ -1477,6 +1477,8 @@ async function runSandboxTests() {
     const modPath = require.resolve('../../src/sandbox/index.js');
 
     async function runWithFakeDocker(behave, opts = {}) {
+      const realExec = cp.execSync;
+      if (opts.multi) cp.execSync = () => '';
       const realSpawn = cp.spawn;
       const realLog = console.log;
       if (opts.lines) console.log = (...a) => { opts.lines.push(a.join(' ')); };
@@ -1491,11 +1493,13 @@ async function runSandboxTests() {
       };
       delete require.cache[modPath];
       try {
-        const { runSingleSandbox } = require(modPath);
+        const { runSingleSandbox, runSandbox } = require(modPath);
+        if (opts.multi) return await runSandbox('left-pad', { version: '1.3.0', maxRuns: 2, canary: false });
         return await runSingleSandbox('left-pad', { runTimeout: 10000, version: opts.version });
       } finally {
         console.log = realLog;
         cp.spawn = realSpawn;
+        cp.execSync = realExec;
         delete require.cache[modPath];
       }
     }
@@ -1527,6 +1531,34 @@ async function runSandboxTests() {
 
     // Up to 7 sandboxes run in parallel: each result line names its package and version.
     const reportWith = (patch) => JSON.stringify(Object.assign(JSON.parse(EMPTY_REPORT), patch));
+    await asyncTest('SANDBOX-FALLBACK: failed ETARGET retry keeps its outcome on an inconclusive result', async () => {
+      const fb = { reason: 'ETARGET', outcome: 'failure', exit_code: 1, cause: 'EACCES' };
+      const report = reportWith({ exit_code: 1, install_output: 'npm error code EACCES', tarball_fallback: fb });
+      const lines = [];
+      const r = await runWithFakeDocker(p => {
+        p.stderr.emit('data', Buffer.from('[SANDBOX] tarball_fall'));
+        p.stderr.emit('data', Buffer.from('back event=attempt reason=ETARGET package=left-pad@1.3.0\n'));
+        p.stdout.emit('data', Buffer.from('---MUADDIB-REPORT-START---\n' + report + '\n'));
+        p.emit('close', 0);
+      }, { lines, version: '1.3.0' });
+      assert(r.score === -1 && JSON.stringify(r.tarball_fallback) === JSON.stringify(fb), 'missing fallback outcome');
+      assert(lines.filter(l => l.includes('tarball_fallback event=attempt')).length === 1, 'split event lost');
+    });
+
+    await asyncTest('SANDBOX-FALLBACK: aggregate keeps each attempt even without a winning report', async () => {
+      let i = 0;
+      const r = await runWithFakeDocker(p => {
+        const failed = i++ === 0;
+        const tarball_fallback = failed
+          ? { reason: 'E404', outcome: 'failure', exit_code: 1, cause: 'EACCES' }
+          : { reason: 'ETARGET', outcome: 'success', exit_code: 0 };
+        const report = reportWith({ exit_code: tarball_fallback.exit_code, tarball_fallback });
+        p.stdout.emit('data', Buffer.from('---MUADDIB-REPORT-START---\n' + report + '\n'));
+        p.emit('close', 0);
+      }, { multi: true, lines: [] });
+      assert(r.all_runs?.[0]?.tarball_fallback?.cause === 'EACCES' && r.all_runs?.[1]?.tarball_fallback?.outcome === 'success', 'missing per-run fallback');
+    });
+
     const lineOf = (lines, re) => lines.find(l => re.test(l)) || '';
 
     await asyncTest('SANDBOX-LOG: the run result line names the package and version', async () => {
