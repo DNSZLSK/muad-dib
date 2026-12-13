@@ -122,6 +122,7 @@ const { runGvisorTests } = require('./sandbox/gvisor.test');
 const { runPlatformFieldsTests } = require('./sandbox/platform-fields.test');
 const { runScannedTarballTests } = require('./sandbox/scanned-tarball.test');
 const { runScannedTarballMountTests } = require('./sandbox/scanned-tarball-mount.test');
+const { runTarballStagingTests } = require('./sandbox/tarball-staging.test');
 const { runTestHarnessTests } = require('./unit/test-harness.test');
 const { runRemovedVersionTests } = require('./sandbox/removed-version.test');
 const { runPreloadTests } = require('./unit/preload.test');
@@ -307,6 +308,7 @@ async function timed(name, fn) {
   await timed('platform-fields', runPlatformFieldsTests);
   await timed('scanned-tarball', runScannedTarballTests);
   await timed('scanned-tarball-mount', runScannedTarballMountTests);
+  await timed('tarball-staging', runTarballStagingTests);
   await timed('removed-version', runRemovedVersionTests);
   await timed('preload', runPreloadTests);
   await timed('sandbox-safe-domains', runSandboxSafeDomainsTests);

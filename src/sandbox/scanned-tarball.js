@@ -12,21 +12,25 @@
 // under a directory where the monitor keeps tarballs, within the scan size limit, and
 // without the characters that would change the meaning of the --mount value.
 const fs = require('fs');
-const os = require('os');
 const path = require('path');
 const { dataPath } = require('../shared/data-dir.js');
 const { MAX_TARBALL_SIZE } = require('../shared/constants.js');
 
-// The directories where the monitor keeps a package tarball. KEEP IN SYNC with the
-// scan temporary directory (queue.js, daemon.js cleanupOrphanTmpDirs), the tarball cache
-// (monitor/state.js TARBALL_CACHE_DIR) and the suspect archive (monitor/tarball-archive.js
-// ARCHIVE_DIR). Read from the environment at call time, as those modules do at load time.
+// Host-visible tarball directories. The service's private scan /tmp is deliberately
+// excluded: tarball-staging.js copies that source before Docker can mount it.
+// KEEP IN SYNC with state.js TARBALL_CACHE_DIR and tarball-archive.js ARCHIVE_DIR.
 function allowedTarballRoots(env = process.env) {
   return [
-    path.join(os.tmpdir(), 'muaddib-monitor'),
+    sandboxTarballRoot(),
     env.MUADDIB_TARBALL_CACHE_DIR || dataPath('tarball-cache'),
     env.MUADDIB_ARCHIVE_DIR || '/opt/muaddib/archive'
-  ];
+  ].filter(Boolean);
+}
+
+function sandboxTarballRoot() {
+  const override = (process.env.MUADDIB_DATA_DIR || '').trim();
+  if (override && !path.isAbsolute(override)) return null;
+  return dataPath('sandbox-tarballs');
 }
 
 function isInside(child, parent) {
@@ -67,4 +71,4 @@ function validateScannedTarball(p, opts = {}) {
   return { ok: true, path: real };
 }
 
-module.exports = { validateScannedTarball, allowedTarballRoots };
+module.exports = { validateScannedTarball, allowedTarballRoots, sandboxTarballRoot };

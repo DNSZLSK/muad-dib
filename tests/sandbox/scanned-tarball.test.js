@@ -111,7 +111,7 @@ function runScannedTarballTests() {
         const { TARBALL_CACHE_DIR } = require('../../src/monitor/state.js');
         const { ARCHIVE_DIR } = require('../../src/monitor/tarball-archive.js');
         const r = allowedTarballRoots();
-        assert(r.includes(path.join(os.tmpdir(), 'muaddib-monitor')), 'scan temporary directory, got ' + JSON.stringify(r));
+        assert(r.includes(require('../../src/shared/data-dir.js').dataPath('sandbox-tarballs')), 'shared sandbox tarball directory, got ' + JSON.stringify(r));
         // Both modules read their environment at load time: compare under the same env only.
         if (!saved.c) assert(r.includes(TARBALL_CACHE_DIR), 'tarball cache, got ' + JSON.stringify(r) + ' vs ' + TARBALL_CACHE_DIR);
         if (!saved.a) assert(r.includes(ARCHIVE_DIR), 'suspect archive, got ' + JSON.stringify(r) + ' vs ' + ARCHIVE_DIR);

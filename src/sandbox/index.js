@@ -35,7 +35,7 @@ const {
 const { NPM_PACKAGE_REGEX } = require('../shared/constants.js');
 const { analyzePreloadLog } = require('./analyzer.js');
 const { classifyDomain } = require('./network-allowlist.js');
-const { validateScannedTarball } = require('./scanned-tarball.js');
+const { prepareScannedTarball } = require('./tarball-staging.js');
 const { parseGvisorLogs, cleanupGvisorLogs, gvisorLogDir: resolveGvisorLogDir, TRACED_SYSCALLS } = require('./gvisor-parser.js');
 
 // ── Event-loop stall attribution for the sandbox's SYNCHRONOUS docker CLI calls ──
@@ -1024,16 +1024,6 @@ async function runSandbox(packageName, options = {}) {
     }
   }
 
-  // Tarball the monitor scanned, offered for a version the registry no longer serves.
-  // Registry mode with an exact version only: the runner checks the tarball's name and
-  // version against them. A path that fails the host check is dropped (the run goes on).
-  let scannedTarball = null;
-  if (!local && options.version && options.tarballPath) {
-    const check = validateScannedTarball(options.tarballPath);
-    if (check.ok) scannedTarball = check.path;
-    else console.log(`[SANDBOX] Scanned tarball not offered for ${packageName}@${options.version}: ${check.reason}`);
-  }
-
   if (!isDockerAvailable()) {
     console.log('[SANDBOX] Docker is not installed or not running. Skipping.');
     return cleanResult;
@@ -1092,7 +1082,12 @@ async function runSandbox(packageName, options = {}) {
     await acquireSandboxSlot();
   }
 
+  let preparedTarball = null;
   try {
+    if (!local && options.version && options.tarballPath) {
+      preparedTarball = await prepareScannedTarball(options.tarballPath);
+      if (!preparedTarball.path) console.log(`[SANDBOX] Scanned tarball not offered for ${packageName}@${options.version}: ${preparedTarball.reason}`);
+    }
     const runtimeLabel = useGvisor ? 'gvisor' : 'docker';
     const slotInfo = skipSem ? 'deferred-slot' : `${_sandboxSemaphore.active}/${SANDBOX_CONCURRENCY_MAX}`;
     // maxRuns: cap number of time-offset runs. Default: all TIME_OFFSETS (3 runs).
@@ -1118,7 +1113,7 @@ async function runSandbox(packageName, options = {}) {
         localAbsPath,
         displayName,
         version: local ? null : (options.version || null),
-        scannedTarball,
+        scannedTarball: preparedTarball ? preparedTarball.path : null,
         timeOffset: offset,
         runTimeout: SINGLE_RUN_TIMEOUT,
         gvisor: useGvisor,
@@ -1173,6 +1168,7 @@ async function runSandbox(packageName, options = {}) {
     displayResults(bestResult);
     return bestResult;
   } finally {
+    if (preparedTarball) preparedTarball.cleanup();
     if (!skipSem) releaseSandboxSlot();
   }
 }
