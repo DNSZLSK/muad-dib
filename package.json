@@ -69,6 +69,7 @@
     "globals": "17.14.0"
   },
   "overrides": {
-    "minimatch": "11.0.5"
+    "minimatch": "11.0.10",
+    "glob": "14.0.7"
   }
 }
