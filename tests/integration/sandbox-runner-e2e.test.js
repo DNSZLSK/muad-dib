@@ -69,6 +69,7 @@ async function runAgainstTestImage() {
 
     await asyncTest('SANDBOX-E2E: a local package installs and its entry point loads', async () => {
       assert(report, 'the runner must print a parsable report, stderr tail: ' + String(run.stderr).slice(-300));
+      assert(!report.tarball_fallback && !/tarball_fallback event=/.test(run.stderr), 'no fallback on a normal install');
       assert(report.exit_code === 0, `npm install must succeed, exit_code=${report.exit_code}, install_output=${String(report.install_output).slice(-300)}`);
       assert(!/\[ENTRY_ERROR\]/.test(report.entrypoint_output || ''), 'the entry point must load: ' + String(report.entrypoint_output).slice(0, 300));
     });
@@ -146,12 +147,12 @@ async function runAgainstTestImage() {
     // its install script runs. A tarball declaring another name is refused.
     const absentName = 'muaddib-e2e-absent-q7x3k';
     const packDir = fs.mkdtempSync(path.join(os.tmpdir(), 'muaddib-runner-e2e-tgz-'));
-    const packFixture = (name) => {
-      const src = path.join(packDir, name);
+    const packFixture = (name, fail = false) => {
+      const src = path.join(packDir, fail ? 'failed' : name);
       fs.mkdirSync(src);
       fs.writeFileSync(path.join(src, 'package.json'), JSON.stringify({
         name, version: '1.0.0', main: 'index.js',
-        scripts: { postinstall: "node -e \"require('fs').writeFileSync('/sandbox/install/removed-postinstall-ran','1')\"" }
+        scripts: { postinstall: fail ? "node -e \"process.exit(7)\"" : "node -e \"require('fs').writeFileSync('/sandbox/install/removed-postinstall-ran','1')\"" }
       }));
       fs.writeFileSync(path.join(src, 'index.js'), "if (require('fs').existsSync('/sandbox/install/removed-postinstall-ran')) console.log('REMOVED_POSTINSTALL_RAN');\n");
       const r = spawnSync('npm', ['pack', '--pack-destination', packDir], { cwd: src, encoding: 'utf8', shell: process.platform === 'win32', timeout: 60000 });
@@ -172,18 +173,35 @@ async function runAgainstTestImage() {
       return { r, rep };
     };
     try {
+      const checkEvents = ({ r, rep }, outcome) => {
+        const events = r.stderr.split(/\r?\n/).filter(l => l.includes('[SANDBOX] tarball_fallback event='));
+        assert(events.length === 2 && events[0].includes('event=attempt '), 'missing fallback attempt');
+        assert(events[1].includes('event=' + outcome + ' ') && events.every(l => l.includes('reason=E404 package=' + absentName + '@1.0.0')), 'unexpected events: ' + events);
+        const fb = rep.tarball_fallback;
+        assert(fb && fb.reason === 'E404' && fb.outcome === outcome && fb.exit_code === rep.exit_code, 'missing fallback outcome');
+        assert(/code E404/.test(rep.initial_install_output) && !/code E404/.test(rep.install_output), 'keep registry and retry output separate');
+        assert(rep.install_output.length > 0, 'missing retry output');
+      };
       const good = runRemoved(packFixture(absentName));
       await asyncTest('SANDBOX-E2E: a version missing from the registry is installed from the scanned tarball and its install script runs', async () => {
         assert(good.rep, 'the runner must print a parsable report, stderr tail: ' + String(good.r.stderr).slice(-300));
-        assert(/is not in the registry: installing the scanned tarball/.test(good.r.stderr || ''), 'fallback expected, stderr tail: ' + String(good.r.stderr).slice(-400));
+        checkEvents(good, 'success');
         assert(good.rep.exit_code === 0, `the install must succeed, exit_code=${good.rep.exit_code}, install_output=${String(good.rep.install_output).slice(-300)}`);
         assert(/REMOVED_POSTINSTALL_RAN/.test(good.rep.entrypoint_output || ''), 'the install script must have run: ' + String(good.rep.entrypoint_output).slice(0, 300));
+      });
+
+      const failed = runRemoved(packFixture(absentName, true));
+      await asyncTest('SANDBOX-E2E: failed tarball install reports the npm error and retains both logs', async () => {
+        checkEvents(failed, 'failure');
+        const fb = failed.rep.tarball_fallback;
+        assert(fb.exit_code !== 0 && fb.cause && failed.r.stderr.includes('cause=' + fb.cause), 'missing failure cause');
       });
 
       const bad = runRemoved(packFixture('muaddib-e2e-other-q7x3k'));
       await asyncTest('SANDBOX-E2E: a scanned tarball declaring another name is not installed', async () => {
         assert(bad.rep, 'the runner must print a parsable report, stderr tail: ' + String(bad.r.stderr).slice(-300));
         assert(/the scanned tarball does not declare it: not installed/.test(bad.r.stderr || ''), 'refusal expected, stderr tail: ' + String(bad.r.stderr).slice(-400));
+        assert(bad.rep.tarball_fallback?.outcome === 'rejected' && !/tarball_fallback event=/.test(bad.r.stderr), 'missing fallback outcome for rejected tarball');
         assert(bad.rep.exit_code !== 0, 'the install must stay failed');
         assert(!/REMOVED_POSTINSTALL_RAN/.test(bad.rep.entrypoint_output || ''), 'no install script may run');
       });

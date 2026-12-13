@@ -323,8 +323,13 @@ strip_platform_fields() {
 SCANNED_TARBALL_CHECK_JS='const fs=require("fs");const a=process.argv.slice(1);let p=null;try{if(fs.lstatSync(a[0]).isFile())p=JSON.parse(fs.readFileSync(a[0],"utf8"));}catch(e){p=null;}process.exit(p&&p.name===a[1]&&p.version===a[2]?0:1);'
 missing_from_registry_for_target() {
   # $1: npm install log, $2: package name
-  { grep -q 'code E404' "$1" && grep -qF "'$2@" "$1"; } ||
-    { grep -q 'code ETARGET' "$1" && grep -qF "No matching version found for $2@" "$1"; }
+  if grep -q 'code E404' "$1" && grep -qF "'$2@" "$1"; then
+    echo E404
+  elif grep -q 'code ETARGET' "$1" && grep -qF "No matching version found for $2@" "$1"; then
+    echo ETARGET
+  else
+    return 1
+  fi
 }
 scanned_tarball_declares() {
   # $1: package.json read from the tarball, $2: name, $3: version
@@ -334,20 +339,22 @@ scanned_tarball_declares() {
 
 # ── Install from a local tarball of the analysed package (used by steps 3a bis and 3c bis) ──
 # $1: tarball path, relative to /sandbox/install or absolute: a fixed path chosen by this
-# script (never package data), readable by sandboxuser. Replaces /tmp/install.log and sets
-# EXIT_CODE. Same npm flags and tracing as step 3.
+# script (never package data), readable by sandboxuser. Writes a separate log and sets
+# EXIT_CODE. $2 is a fixed log suffix (platform or scanned).
+INSTALL_LOG=/tmp/install.log
 install_from_tarball() {
+  INSTALL_LOG=/tmp/install-$2.log
   if [ -z "$MUADDIB_GVISOR" ] && [ "$MODE" = "strict" ]; then
     su sandboxuser -s /bin/sh -c "
       cd /sandbox/install && strace -f -e trace=network,process,open,openat,connect,execve,sendto,recvfrom \
         -o /tmp/strace-retry.log \
-        npm install '$1' --ignore-scripts=false --dangerously-allow-all-scripts --fetch-timeout=120000 --cache /sandbox/install/.npm-cache > /tmp/install.log 2>&1
+        npm install '$1' --ignore-scripts=false --dangerously-allow-all-scripts --fetch-timeout=120000 --cache /sandbox/install/.npm-cache > $INSTALL_LOG 2>&1
     "
     EXIT_CODE=$?
     cat /tmp/strace-retry.log >> /tmp/strace.log 2>/dev/null
   else
     su sandboxuser -s /bin/sh -c "
-      cd /sandbox/install && npm install '$1' --ignore-scripts=false --dangerously-allow-all-scripts --fetch-timeout=120000 --cache /sandbox/install/.npm-cache > /tmp/install.log 2>&1
+      cd /sandbox/install && npm install '$1' --ignore-scripts=false --dangerously-allow-all-scripts --fetch-timeout=120000 --cache /sandbox/install/.npm-cache > $INSTALL_LOG 2>&1
     "
     EXIT_CODE=$?
   fi
@@ -399,11 +406,15 @@ case "$PACKAGE" in
         tar czf target.tgz package
       "
       if [ -f /sandbox/install/.platform/target.tgz ]; then
-        install_from_tarball ./.platform/target.tgz
+        install_from_tarball ./.platform/target.tgz platform
       fi
     fi
     ;;
 esac
+
+REGISTRY_ERROR=''
+FALLBACK_OUTCOME=''
+FALLBACK_CAUSE=''
 
 # ── 3c bis. Install the scanned tarball of a version the registry no longer serves (see 3c) ──
 # The tarball is the package author's: it is read as sandboxuser, and only its
@@ -411,16 +422,29 @@ esac
 case "$PACKAGE" in
   /*|*[!a-z0-9@/._~-]*) ;;
   *)
-    if [ "$EXIT_CODE" -ne 0 ] && [ -n "$VERSION" ] && [ -f /sandbox/target.tgz ] &&
-      missing_from_registry_for_target /tmp/install.log "$PACKAGE"; then
-      if su sandboxuser -s /bin/sh -c "
+    if [ "$EXIT_CODE" -ne 0 ] && [ -n "$VERSION" ] &&
+      REGISTRY_ERROR=$(missing_from_registry_for_target "$INSTALL_LOG" "$PACKAGE"); then
+      if [ ! -f /sandbox/target.tgz ]; then
+        FALLBACK_OUTCOME=unavailable
+      elif su sandboxuser -s /bin/sh -c "
         rm -rf /sandbox/install/.scanned && mkdir /sandbox/install/.scanned &&
         tar xzf /sandbox/target.tgz -C /sandbox/install/.scanned package/package.json 2>/dev/null &&
         node -e '$SCANNED_TARBALL_CHECK_JS' /sandbox/install/.scanned/package/package.json '$PACKAGE' '$VERSION'
       "; then
-        echo "[SANDBOX] $INSTALL_SPEC is not in the registry: installing the scanned tarball" >&2
-        install_from_tarball /sandbox/target.tgz
+        echo "[SANDBOX] tarball_fallback event=attempt reason=$REGISTRY_ERROR package=$INSTALL_SPEC" >&2
+        install_from_tarball /sandbox/target.tgz scanned
+        if [ "$EXIT_CODE" -eq 0 ]; then
+          FALLBACK_OUTCOME=success
+          echo "[SANDBOX] tarball_fallback event=success reason=$REGISTRY_ERROR package=$INSTALL_SPEC" >&2
+        else
+          FALLBACK_OUTCOME=failure
+          # Never forward npm output to the journal. Keep only a short error code.
+          FALLBACK_CAUSE=$(head -c 5000 "$INSTALL_LOG" 2>/dev/null | awk '/^npm (error|ERR!) code / && $4 ~ /^[A-Z0-9_]+$/ && length($4) <= 32 {print $4; exit}')
+          [ -n "$FALLBACK_CAUSE" ] || FALLBACK_CAUSE=npm_exit
+          echo "[SANDBOX] tarball_fallback event=failure reason=$REGISTRY_ERROR package=$INSTALL_SPEC cause=$FALLBACK_CAUSE exit_code=$EXIT_CODE" >&2
+        fi
       else
+        FALLBACK_OUTCOME=rejected
         echo "[SANDBOX] $INSTALL_SPEC is not in the registry and the scanned tarball does not declare it: not installed" >&2
       fi
       rm -rf /sandbox/install/.scanned
@@ -708,7 +732,13 @@ jq_to_file 'split("\n") | map(select(length > 0)) | map(
 )' /tmp/blocked.txt /tmp/rpt-blocked.json
 
 # String values → JSON string files (properly escaped by jq, truncated by head)
-head -c 5000 /tmp/install.log 2>/dev/null | jq -R -s '.' > /tmp/rpt-install.json 2>/dev/null
+# Preserve the first attempt for retries. install_output always describes exit_code.
+if [ "$INSTALL_LOG" != /tmp/install.log ]; then
+  head -c 5000 /tmp/install.log 2>/dev/null | jq -R -s '.' > /tmp/rpt-initial.json
+else
+  echo null > /tmp/rpt-initial.json
+fi
+head -c 5000 "$INSTALL_LOG" 2>/dev/null | jq -R -s '.' > /tmp/rpt-install.json 2>/dev/null
 head -c 5000 /tmp/entrypoint.log 2>/dev/null | jq -R -s '.' > /tmp/rpt-entrypoint.json 2>/dev/null
 head -c 50000 /tmp/preload.log 2>/dev/null | jq -R -s '.' > /tmp/rpt-preload.json 2>/dev/null
 for _f in /tmp/rpt-install.json /tmp/rpt-entrypoint.json /tmp/rpt-preload.json; do
@@ -740,6 +770,10 @@ REPORT_JSON=$(jq -n \
   --slurpfile http_bodies /tmp/rpt-http-bodies.json \
   --slurpfile tls_connections /tmp/rpt-tls.json \
   --slurpfile blocked_connections /tmp/rpt-blocked.json \
+  --arg registry_error "$REGISTRY_ERROR" \
+  --arg outcome "$FALLBACK_OUTCOME" \
+  --arg cause "$FALLBACK_CAUSE" \
+  --slurpfile initial_output /tmp/rpt-initial.json \
   --slurpfile install_output /tmp/rpt-install.json \
   --slurpfile entrypoint_output /tmp/rpt-entrypoint.json \
   --slurpfile preload_log /tmp/rpt-preload.json \
@@ -776,7 +810,10 @@ REPORT_JSON=$(jq -n \
     preload_log: $preload_log[0],
     exit_code: $exit_code,
     mock_network: { started: $mock_started, dns_in_path: $mock_dns }
-  }' 2>/tmp/jq-final-error.log)
+  } + (if $initial_output[0] != null then {initial_install_output: $initial_output[0]} else {} end)
+    + (if $registry_error != "" then {tarball_fallback: ({
+        reason: $registry_error, outcome: $outcome, exit_code: $exit_code
+      } + (if $cause != "" then {cause: $cause} else {} end))} else {} end)' 2>/tmp/jq-final-error.log)
 
 echo "---MUADDIB-REPORT-START---"
 if [ -n "$REPORT_JSON" ]; then

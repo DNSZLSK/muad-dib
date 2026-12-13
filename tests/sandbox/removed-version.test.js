@@ -52,7 +52,9 @@ function runRemovedVersionTests() {
   const file = name => path.join(dir, name).replace(/\\/g, '/');
   const missing = (log, name) => {
     fs.writeFileSync(file('install.log'), log);
-    return bash(`missing_from_registry_for_target '${file('install.log')}' '${name}'`).status === 0;
+    const result = bash(`missing_from_registry_for_target '${file('install.log')}' '${name}'`);
+    if (result.status === 0) assert(result.stdout.trim() === (log.includes('code E404') ? 'E404' : 'ETARGET'), 'wrong registry reason');
+    return result.status === 0;
   };
   const declares = (pkg, name, version) => {
     if (pkg !== null) fs.writeFileSync(file('package.json'), typeof pkg === 'string' ? pkg : JSON.stringify(pkg));
