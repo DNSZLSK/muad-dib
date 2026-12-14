@@ -1,33 +1,52 @@
 #!/bin/bash
-# Fix EROFS/EACCES on /opt/muaddib/data/ and /opt/muaddib/logs/ directories
-# Run on VPS: sudo bash scripts/fix-permissions.sh
+# Run as root on an already trusted checkout, including after npm ci.
+set -euo pipefail
+umask 027
+fail() { echo "[permissions] $*" >&2; exit 1; }
+cd "${1:-/opt/muaddib}"
+[[ $EUID == 0 && $(pwd -P) == /opt/muaddib && -d .git ]] || fail "expected /opt/muaddib checkout"
+command -v setfacl >/dev/null || fail "install the acl package"
+id ubuntu >/dev/null
+id muaddib >/dev/null
 
-set -e
-
-MUADDIB_DIR="${MUADDIB_DIR:-/opt/muaddib}"
-DATA_DIR="$MUADDIB_DIR/data"
-LOG_DIR="$MUADDIB_DIR/logs"
-OWNER="${DEPLOY_USER:-muaddib}"
-
-echo "[fix-permissions] Fixing data + log directory permissions for $OWNER..."
-
-# Data directory (monitor state, ML training, scan memory, daily stats)
-sudo mkdir -p "$DATA_DIR/daily-stats"
-sudo chown -R "$OWNER:$OWNER" "$DATA_DIR"
-sudo chmod -R 755 "$DATA_DIR"
-
-# Log directory (alerts, daily reports)
-sudo mkdir -p "$LOG_DIR/alerts"
-sudo mkdir -p "$LOG_DIR/daily-reports"
-sudo chown -R "$OWNER:$OWNER" "$LOG_DIR"
-sudo chmod -R 755 "$LOG_DIR"
-
-echo "[fix-permissions] Done. Verifying..."
-ls -la "$DATA_DIR/"
-ls -la "$LOG_DIR/"
-
-# Verify writability as the service owner (the deploy user cannot write there, by design)
-for DIR in "$DATA_DIR" "$LOG_DIR/alerts"; do
-  PROBE="$DIR/.write-test"
-  sudo -u "$OWNER" touch "$PROBE" && sudo -u "$OWNER" rm "$PROBE" && echo "[fix-permissions] $DIR: write OK" || echo "[fix-permissions] ERROR: $DIR not writable by $OWNER!"
+runtime=(data logs archive src/ioc/data .muaddib)
+for d in .git src src/ioc "${runtime[@]}"; do
+  [[ ! -L "$d" && ( ! -e "$d" || -d "$d" ) ]] || fail "invalid directory: $d"
 done
+# Do not follow links or enter any service-writable directory, including its contents.
+checkout() {
+  find -P . -xdev \( -path ./.git -o -path ./data -o -path ./logs -o -path ./archive \
+    -o -path ./src/ioc/data -o -path ./.muaddib \) -prune -o "$@"
+}
+# A hard-linked inode could also belong to a different tree.
+links=$(checkout -type f -links +1 -print -quit)
+[[ -z "$links" ]] || fail "unexpected hard link: $links"
+links=$(find .git -xdev \( -type l -o \( -type f -links +1 \) \) -print -quit)
+[[ -z "$links" ]] || fail "unexpected link in .git"
+
+# Remove access AND inherited ACLs. Setgid keeps the read group on future pulls.
+checkout -type l -exec chown -h ubuntu:muaddib -- {} +
+checkout \( -type f -o -type d \) -exec chown ubuntu:muaddib -- {} +
+checkout \( -type f -o -type d \) -exec setfacl -b -- {} +
+checkout -type d -exec setfacl -k -- {} +
+checkout \( -type f -o -type d \) -exec chmod u+rwX,g=rX,o=,ug-s -- {} +
+checkout -type d -exec chmod g+s -- {} +
+find .git -xdev -exec chown ubuntu:ubuntu -- {} +
+find .git -xdev -exec setfacl -b -- {} +
+find .git -xdev -type d -exec setfacl -k -- {} +
+find .git -xdev -exec chmod u+rwX,go=,ug-s -- {} +
+
+# Keep ubuntu able to update tracked data files. Never recursively chmod runtime data.
+for d in "${runtime[@]}"; do
+  install -d -o muaddib -g muaddib -m 0750 "$d"
+  setfacl -b -k -- "$d"
+  chmod 0750 "$d"
+  setfacl -m u:ubuntu:rwx "$d"
+  runuser -u muaddib -- test -w "$d" || fail "not writable: $d"
+done
+runuser -u muaddib -- mkdir -p data/daily-stats logs/alerts logs/daily-reports
+if [[ -f data/eval-sample.key ]]; then
+  runuser -u muaddib -- setfacl -b data/eval-sample.key
+  runuser -u muaddib -- chmod 0600 data/eval-sample.key
+fi
+echo '[permissions] checkout and runtime directories ready'

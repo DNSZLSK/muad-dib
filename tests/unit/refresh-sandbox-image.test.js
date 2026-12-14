@@ -133,6 +133,8 @@ function runRefreshSandboxImageTests() {
     fs.writeFileSync(path.join(origin, 'docker', 'Dockerfile'), 'FROM scratch\n');
     fs.copyFileSync(SCRIPT, path.join(origin, 'deploy', 'refresh-sandbox-image.sh'));
     fs.writeFileSync(path.join(origin, 'package.json'), '{"name":"x","version":"0.0.0"}\n');
+    fs.mkdirSync(path.join(origin, 'scripts'));
+    fs.writeFileSync(path.join(origin, 'scripts', 'fix-permissions.sh'), 'echo permissions >> "$FAKE_DOCKER_STATE/calls"\n');
     const git = (cwd, ...a) => spawnSync('git', ['-C', cwd, '-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' });
     git(origin, 'init', '-q');
     git(origin, 'add', '-A');
@@ -206,17 +208,16 @@ function runRefreshSandboxImageTests() {
     assert(/\[deploy\].*build FAILED/.test(r.out), 'the build failure must be in the deploy output, out=' + r.out.slice(-800));
   }));
 
-  // fix-permissions.sh checks that the service owner, not the deploy user, can write.
-  test('DEPLOY: fix-permissions checks writability as the data owner', withDeploy(env => {
-    fs.mkdirSync(path.join(env.origin, 'scripts'), { recursive: true });
-    fs.copyFileSync(path.join(__dirname, '..', '..', 'scripts', 'fix-permissions.sh'), path.join(env.origin, 'scripts', 'fix-permissions.sh'));
-    fs.writeFileSync(path.join(env.state, 'exists'), '');
-    fs.writeFileSync(path.join(env.state, 'label'), env.v1Tree + '\n');
-    env.commit('README.md', 'x\n');
+  test('DEPLOY: reconcile permissions even without new commits', withDeploy(env => {
     const r = deploy(env);
-    assert(r.status === 0, `deploy exit 0 expected, got ${r.status}: ${r.out.slice(-1200)}`);
-    assert(/sudo -u muaddib touch \S*\/data\/\.write-test/.test(r.calls), 'the data write check must run as the owner, calls=' + r.calls);
-    assert(/data: write OK/.test(r.out) && !/not writable/.test(r.out), 'no false write error, out=' + r.out.slice(-800));
+    assert(r.status === 0, r.out);
+    assert(r.calls.includes('permissions'), 'permissions skipped on unchanged HEAD');
+    assert(!r.calls.includes('systemctl restart'), 'unchanged deploy restarted monitor');
+  }));
+  test('DEPLOY: failed reconciliation stops deployment', withDeploy(env => {
+    env.commit('scripts/fix-permissions.sh', 'exit 1\n');
+    const r = deploy(env);
+    assert(r.status !== 0 && !r.calls.includes('systemctl restart'), 'ignored permission failure');
   }));
 
   for (const d of cases) { try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* ignore */ } }

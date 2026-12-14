@@ -9,13 +9,10 @@ Type=simple
 User=muaddib
 Group=muaddib
 WorkingDirectory=/opt/muaddib
-# Self-heal ownership of the runtime dirs the daemon writes as muaddib: state (data/),
-# logs/, and the tarball archive/ (33G/94k files). The leading + runs the chown as root
-# regardless of User=muaddib, so it recovers from an external ownership drift (e.g. a
-# maintenance/test run under another user). archive/ is included after an incident where a
-# broad `chown -R ubuntu /opt/muaddib` left the daemon unable to write package snapshots.
-# chown -R over archive/ is ~0.5s (bound by inode count, not the 33G) — negligible per start.
-ExecStartPre=+/bin/chown -R muaddib:muaddib /opt/muaddib/data /opt/muaddib/logs /opt/muaddib/archive
+# Runtime roots are provisioned by scripts/fix-permissions.sh.
+ExecStartPre=/usr/bin/test -w /opt/muaddib/data
+ExecStartPre=/usr/bin/test -w /opt/muaddib/logs
+ExecStartPre=/usr/bin/test -w /opt/muaddib/archive
 ExecStart=/usr/bin/node --expose-gc --max-old-space-size=8192 src/monitor.js
 Restart=always
 RestartSec=10
@@ -49,7 +46,7 @@ EnvironmentFile=-/opt/muaddib/.env
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=/opt/muaddib/data /opt/muaddib/logs
+ReadWritePaths=/opt/muaddib/data /opt/muaddib/logs /opt/muaddib/archive
 PrivateTmp=true
 
 # ── Hardening parity with muaddib-scrape.service (M5, audit 2026-07) ──

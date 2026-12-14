@@ -3,15 +3,14 @@
 # Usage: bash scripts/deploy.sh
 #
 # Configurable via environment:
-#   MUADDIB_DIR       Base directory (default: /opt/muaddib)
+#   MUADDIB_DIR       Checkout (must resolve to /opt/muaddib on the VPS)
 #   MUADDIB_SERVICE   Systemd service name (default: muaddib-monitor)
-#   DEPLOY_USER       Owner user (default: muaddib)
 
 set -euo pipefail
 
 MUADDIB_DIR="${MUADDIB_DIR:-/opt/muaddib}"
 SERVICE="${MUADDIB_SERVICE:-muaddib-monitor}"
-OWNER="${DEPLOY_USER:-muaddib}"
+umask 027
 
 cd "$MUADDIB_DIR"
 
@@ -21,11 +20,12 @@ echo "[deploy] Deploying MUAD'DIB from $(pwd)"
 PRE_PULL_HEAD=$(git rev-parse HEAD)
 
 # Pull as owning user (NOT sudo — avoids permission clobber)
-git pull
+git pull --ff-only
 
 POST_PULL_HEAD=$(git rev-parse HEAD)
 
 if [ "$PRE_PULL_HEAD" = "$POST_PULL_HEAD" ]; then
+  sudo bash scripts/fix-permissions.sh "$PWD"
   echo "[deploy] Already up to date."
   exit 0
 fi
@@ -33,10 +33,11 @@ fi
 COMMITS=$(git log --oneline "$PRE_PULL_HEAD".."$POST_PULL_HEAD" | wc -l)
 echo "[deploy] Pulled ${COMMITS} commit(s)"
 
-# Fix data/logs permissions (in case of prior root damage)
-if [ -f scripts/fix-permissions.sh ]; then
-  bash scripts/fix-permissions.sh
+# Reconcile the complete installed tree before refreshing the image.
+if ! git diff --quiet "$PRE_PULL_HEAD" "$POST_PULL_HEAD" -- package-lock.json; then
+  npm ci --omit=dev --ignore-scripts
 fi
+sudo bash scripts/fix-permissions.sh "$PWD"
 
 # Sandbox image: same build path as auto-update. Rebuilt when docker/ differs from the image
 # label (or the image has no label); the replaced image is kept as muaddib-sandbox:previous.
@@ -52,12 +53,6 @@ set -e
 if [ "$IMAGE_RC" -ne 0 ]; then
   echo "[deploy] ERROR: sandbox image build failed - current image kept, monitor not restarted"
   exit 1
-fi
-
-# Install deps if package-lock changed
-if git diff "$PRE_PULL_HEAD" --name-only | grep -q "^package-lock.json$"; then
-  echo "[deploy] package-lock.json changed, installing deps..."
-  npm ci --production
 fi
 
 # Re-deploy the systemd unit file when its repo copy changed. setup.sh does

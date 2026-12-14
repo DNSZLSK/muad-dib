@@ -24,7 +24,11 @@ if [ -z "$INSTALL_DIR" ] || [ ! -d "$INSTALL_DIR/docker" ]; then
   exit 2
 fi
 
-TREE=$(git -C "$INSTALL_DIR" rev-parse HEAD:docker 2>/dev/null) || { log "not a git checkout: $INSTALL_DIR"; exit 2; }
+git_cmd=(git)
+if [[ $EUID == 0 && $(stat -c %U "$INSTALL_DIR") == ubuntu ]]; then
+  git_cmd=(runuser -u ubuntu -- git)
+fi
+TREE=$("${git_cmd[@]}" -C "$INSTALL_DIR" rev-parse HEAD:docker 2>/dev/null) || { log "not a git checkout: $INSTALL_DIR"; exit 2; }
 CURRENT=$("$DOCKER" image inspect --format '{{ index .Config.Labels "muaddib.docker-tree" }}' "$IMAGE" 2>/dev/null || true)
 
 if [ "$CURRENT" = "$TREE" ]; then

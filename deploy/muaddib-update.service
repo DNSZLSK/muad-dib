@@ -5,7 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/opt/muaddib/deploy/auto-update.sh
+ExecStart=/bin/bash /opt/muaddib/deploy/auto-update.sh
 User=root
 WorkingDirectory=/opt/muaddib
 StandardOutput=journal
