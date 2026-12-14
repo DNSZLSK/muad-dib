@@ -1531,6 +1531,36 @@ async function runSandboxTests() {
 
     // Up to 7 sandboxes run in parallel: each result line names its package and version.
     const reportWith = (patch) => JSON.stringify(Object.assign(JSON.parse(EMPTY_REPORT), patch));
+    await asyncTest('SANDBOX-NPM: extract registry failures before truncation and separate the target', async () => {
+      const parser = path.resolve(__dirname, '../../docker/npm-missing.js');
+      assert(fs.existsSync(parser), 'missing dependency parser absent');
+      const input = [
+        'x'.repeat(6500),
+        'npm error 404 Not Found - GET https://registry.npmjs.org/@org%2fdep - Not found',
+        "npm error 404 The requested resource '@org/dep@^2.0.0' could not be found or you do not have permission to access it.",
+        "npm ERR! 404  '@org/dep@^2.0.0' is not in this registry.",
+        'npm error notarget No matching version found for other@1.2.3.',
+        'npm error 404 Not Found - GET https://registry.npmjs.org/@org%2fonly?token=secret',
+        "npm ERR! 404  'left-pad@1.3.0' is not in this registry.",
+        "npm ERR! 404  'bad@https://user:secret@host' is not in this registry.",
+        'npm error 403 Not Found - GET https://registry.npmjs.org/private',
+        'x'.repeat(6500)
+      ].join('\n');
+      const out = await require(parser)(require('stream').Readable.from([input]), 'left-pad');
+      assert(out.missing_dependency.sort().join(',') === '@org/dep@^2.0.0,@org/only@?,other@1.2.3', JSON.stringify(out));
+      assert(out.missing_target.join() === 'left-pad@1.3.0', 'target misclassified');
+      const range = await require(parser)(require('stream').Readable.from(['npm error notarget No matching version found for pkg@>=1 <2 || 3.']), 'left-pad');
+      assert(range.missing_dependency.join() === 'pkg@>=1%20<2%20%7C%7C%203', 'range lost');
+    });
+
+    await asyncTest('SANDBOX-NPM: log validated dependencies before truncated evidence', async () => {
+      const lines = [];
+      const report = reportWith({ exit_code: 1, missing_dependency: ['@org/dep@^2', 'other@1', 'bad\nfake', 'left-pad@1.3.0', 'bad@%0A'], missing_target: ['left-pad@1.3.0'], install_output: 'x'.repeat(5000) });
+      await runWithFakeDocker((p) => { p.stdout.emit('data', Buffer.from('---MUADDIB-REPORT-START---\n' + report + '\n')); p.emit('close', 0); }, { lines, version: '1.3.0' });
+      const line = lines.find(l => l.includes('INCONCLUSIVE run:')) || '';
+      assert(line.includes(' | missing_dependency=@org/dep@^2 | missing_dependency=other@1 | missing_target=left-pad@1.3.0 | evidence:'), 'missing_dependency absent');
+      assert(!line.includes('fake') && !line.includes('missing_dependency=left-pad'), 'unsafe or incorrect field');
+    });
     await asyncTest('SANDBOX-FALLBACK: failed ETARGET retry keeps its outcome on an inconclusive result', async () => {
       const fb = { reason: 'ETARGET', outcome: 'failure', exit_code: 1, cause: 'EACCES' };
       const report = reportWith({ exit_code: 1, install_output: 'npm error code EACCES', tarball_fallback: fb });

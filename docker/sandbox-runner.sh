@@ -732,8 +732,18 @@ jq_to_file 'split("\n") | map(select(length > 0)) | map(
 )' /tmp/blocked.txt /tmp/rpt-blocked.json
 
 # String values → JSON string files (properly escaped by jq, truncated by head)
+# Read npm's error tail independently of the 5 KB report excerpt. Bound untrusted input.
+missing_packages() {
+  tail -c 262144 "$1" 2>/dev/null | NODE_OPTIONS= node /opt/npm-missing.js "$PACKAGE" || echo '{}'
+}
+MISSING='{}'
+INITIAL_MISSING='{}'
+if [ "$EXIT_CODE" -ne 0 ]; then
+  MISSING=$(missing_packages "$INSTALL_LOG")
+fi
 # Preserve the first attempt for retries. install_output always describes exit_code.
 if [ "$INSTALL_LOG" != /tmp/install.log ]; then
+  INITIAL_MISSING=$(missing_packages /tmp/install.log)
   head -c 5000 /tmp/install.log 2>/dev/null | jq -R -s '.' > /tmp/rpt-initial.json
 else
   echo null > /tmp/rpt-initial.json
@@ -773,6 +783,8 @@ REPORT_JSON=$(jq -n \
   --arg registry_error "$REGISTRY_ERROR" \
   --arg outcome "$FALLBACK_OUTCOME" \
   --arg cause "$FALLBACK_CAUSE" \
+  --argjson missing "$MISSING" \
+  --argjson initial_missing "$INITIAL_MISSING" \
   --slurpfile initial_output /tmp/rpt-initial.json \
   --slurpfile install_output /tmp/rpt-install.json \
   --slurpfile entrypoint_output /tmp/rpt-entrypoint.json \
@@ -810,7 +822,8 @@ REPORT_JSON=$(jq -n \
     preload_log: $preload_log[0],
     exit_code: $exit_code,
     mock_network: { started: $mock_started, dns_in_path: $mock_dns }
-  } + (if $initial_output[0] != null then {initial_install_output: $initial_output[0]} else {} end)
+  } + $missing
+    + (if $initial_output[0] != null then {initial_install_output: $initial_output[0], initial_missing: $initial_missing} else {} end)
     + (if $registry_error != "" then {tarball_fallback: ({
         reason: $registry_error, outcome: $outcome, exit_code: $exit_code
       } + (if $cause != "" then {cause: $cause} else {} end))} else {} end)' 2>/tmp/jq-final-error.log)
