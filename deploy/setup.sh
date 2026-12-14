@@ -92,18 +92,22 @@ fi
 usermod -aG docker "$SERVICE_USER"
 
 # --- 4. Clone repository ---
+id ubuntu >/dev/null
+apt-get install -y acl
+umask 027
 echo "[4/6] Cloning repository to ${INSTALL_DIR}..."
 if [ -d "$INSTALL_DIR/.git" ]; then
   echo "  Repository already exists, pulling latest..."
+  bash "$(dirname "$0")/../scripts/fix-permissions.sh" "$INSTALL_DIR"
   cd "$INSTALL_DIR"
-  git pull --ff-only
+  runuser -u ubuntu -- git pull --ff-only
 else
-  git clone "$REPO_URL" "$INSTALL_DIR"
+  install -d -o ubuntu -g muaddib -m 2750 "$INSTALL_DIR"
+  runuser -u ubuntu -- git clone "$REPO_URL" "$INSTALL_DIR"
   cd "$INSTALL_DIR"
 fi
-npm install --production
-mkdir -p "$INSTALL_DIR/data"
-chown -R "$SERVICE_USER":"$SERVICE_USER" "$INSTALL_DIR"
+runuser -u ubuntu -- npm ci --omit=dev --ignore-scripts
+bash scripts/fix-permissions.sh
 
 # --- 5. Build Docker sandbox image ---
 echo "[5/6] Building Docker sandbox image..."

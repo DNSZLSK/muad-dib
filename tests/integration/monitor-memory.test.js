@@ -490,28 +490,14 @@ async function runMonitorMemoryTests() {
     }
   });
 
-  // ─── Bug fix: deploy permissions ───
-
-  test('BUG3: auto-update.sh fixes ownership after git pull', () => {
-    const updateScript = fs.readFileSync(
-      path.join(__dirname, '..', '..', 'deploy', 'auto-update.sh'), 'utf8'
-    );
-    assertIncludes(updateScript, 'chown', 'auto-update.sh should fix file ownership');
-    assertIncludes(updateScript, 'muaddib:muaddib', 'auto-update.sh should chown to muaddib user');
-    // chown must come AFTER npm ci and BEFORE systemctl restart
-    const chownIdx = updateScript.indexOf('chown');
-    const npmIdx = updateScript.indexOf('npm ci');
-    const restartIdx = updateScript.indexOf('systemctl restart');
-    assert(chownIdx > npmIdx, 'chown should come after npm ci');
-    assert(chownIdx < restartIdx, 'chown should come before systemctl restart');
-  });
-
-  test('BUG3: monitor service has ExecStartPre for ownership fix', () => {
-    const serviceFile = fs.readFileSync(
-      path.join(__dirname, '..', '..', 'deploy', 'muaddib-monitor.service'), 'utf8'
-    );
-    assertIncludes(serviceFile, 'ExecStartPre', 'service should have ExecStartPre for ownership fix');
-    assertIncludes(serviceFile, 'chown', 'ExecStartPre should run chown');
+  // Real account and ACL checks run in tests/integration/checkout-permissions.sh.
+  test('BUG3: monitor checks runtime directories as the service user', () => {
+    const unit = fs.readFileSync(path.join(__dirname, '../../deploy/muaddib-monitor.service'), 'utf8');
+    const checks = unit.split(/\r?\n/).filter(line => line.startsWith('ExecStartPre='));
+    for (const dir of ['data', 'logs', 'archive']) {
+      assert(checks.includes('ExecStartPre=/usr/bin/test -w /opt/muaddib/' + dir), 'missing check for ' + dir);
+    }
+    assert(checks.every(line => !line.startsWith('ExecStartPre=+')), 'privileged pre-start hook');
   });
 
   // ════════════════════════════════════════════════════════════════════════
