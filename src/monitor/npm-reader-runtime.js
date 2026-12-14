@@ -1,0 +1,180 @@
+/*
+ * MUAD'DIB - Supply-chain threat detection for npm & PyPI
+ * Copyright (C) 2026 DNSZLSK
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License version 3,
+ * as published by the Free Software Foundation.
+ *
+ * This program is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program.  If not, see <https://www.gnu.org/licenses/>.
+ *
+ * SPDX-License-Identifier: AGPL-3.0-only
+ */
+
+'use strict';
+
+// No eager imports of ingestion or queue: both use the queue hooks below.
+const owners = new WeakMap();
+const retrying = new WeakSet();
+const { withNpmEvent } = require('../shared/npm-event-key');
+
+function snapshotItems(queue) {
+  return owners.has(queue) ? queue.filter(item => !item._decisionKey) : queue;
+}
+
+function interrupt(queue, item, interrupted = true) {
+  const owner = owners.get(queue);
+  if (!owner || !item._decisionKey) return false;
+  retrying.add(item);
+  if (interrupted || item._heavyRetries) owner.reader.retry(item, interrupted);
+  else owner.reader.release(item);
+  return true;
+}
+
+function admission(queue, item) {
+  const owner = owners.get(queue);
+  if (!owner) return null;
+  if (interrupt(queue, item, false)) return false;
+  if (queue.length >= owner.limit) return owner.reader.defer(item);
+  return null;
+}
+
+function handleInterrupt(queue, item, stats, disposition) {
+  if (interrupt(queue, item)) return;
+  const { appendScanLedger } = require('./state');
+  const { retries, giveUp } = disposition(item);
+  stats.interrupted = (stats.interrupted || 0) + 1;
+  const { name, version, ecosystem } = item;
+  if (giveUp) {
+    appendScanLedger({ name, version, ecosystem, outcome: 'dropped', source: 'interrupted_max' });
+    console.warn(`[MONITOR] INTERRUPTED_MAX: ${name}@${version || '?'} (ledgered)`);
+    return;
+  }
+  appendScanLedger({ name, version, ecosystem, outcome: 'interrupted', source: 'emergency_terminate' });
+  let spilled = false;
+  try {
+    const sp = require('./spill');
+    if (sp.isSpillEnabled()) spilled = sp.spillItems([{ ...item, interrupted: true, interruptRetries: retries }]) === 1;
+  } catch { /* the ledger entry remains */ }
+  console.warn(`[MONITOR] INTERRUPTED: ${name}@${version || '?'} ${spilled ? 'spilled' : 'ledgered only'}`);
+}
+
+async function runTask(queue, item, execute) {
+  const owner = owners.get(queue);
+  if (!owner || !item._decisionKey) return withNpmEvent(item, execute);
+  try {
+    await withNpmEvent(item, execute);
+    if (!retrying.has(item)) owner.reader.ack(item);
+  } catch (err) {
+    owner.reader.release(item);
+    throw err;
+  }
+}
+
+function attach(state, queue, stats, options = {}) {
+  const { createReader } = require('./npm-change-reader');
+  const { NPM_SEQ_FILE, appendScanLedger } = require('./state');
+  const { SOFT_BACKPRESSURE_THRESHOLD, realtimePrefetchHighRisk, pollNpmRss } = require('./ingestion');
+  const { MAX_SCAN_QUEUE } = require('./scan-queue');
+  const { spillLimit } = require('./spill');
+  const limit = options.limit || Math.min(MAX_SCAN_QUEUE, SOFT_BACKPRESSURE_THRESHOLD);
+  const timers = new Set();
+  let stopped = false, batchBusy = false, rssBusy = false;
+  const reader = createReader({
+    file: NPM_SEQ_FILE, limit, spillMax: spillLimit(), queue, stats,
+    fallback() {
+      if (rssBusy || stopped) return;
+      rssBusy = true;
+      stats.rssFallbackCount = (stats.rssFallbackCount || 0) + 1;
+      pollNpmRss(state, queue, stats)
+        .catch(err => console.warn('[MONITOR] npm_rss_error ' + err.message))
+        .finally(() => { rssBusy = false; });
+    },
+    onCursor: seq => { state.npmLastSeq = seq; },
+    project(e) {
+      if (!e.name || e.outcome === 'filtered' || e.outcome === 'duplicate') return;
+      appendScanLedger({ name: e.name, version: e.version, ecosystem: e.ecosystem || 'npm',
+        outcome: e.outcome, source: e.reason || 'npm_reader', decisionKey: e.key });
+    },
+    onAdmit(batch) {
+      if (batchBusy) return;
+      const candidates = batch.filter(i => i.ecosystem === 'npm');
+      if (!candidates.length) return;
+      batchBusy = true;
+      realtimePrefetchHighRisk(candidates, stats)
+        .then(() => require('./tarball-prefetch').schedulePrefetch(candidates, { stats }))
+        .catch(err => console.warn('[MONITOR] npm_prefetch_error ' + err.message))
+        .finally(() => { batchBusy = false; });
+    },
+    ...options
+  });
+
+  function schedule(fn, defaultMs) {
+    async function tick() {
+      if (stopped) return;
+      let delay;
+      try { delay = await fn(); }
+      catch (err) { console.error('[ALERT] npm_reader_error ' + err.message); }
+      if (!stopped) {
+        const handle = setTimeout(() => { timers.delete(handle); tick(); }, delay || defaultMs);
+        timers.add(handle);
+      }
+    }
+    tick();
+  }
+
+  const owner = {
+    reader, limit,
+    draining: !!options.draining,
+    ready: () => !!options.draining && queue.length === 0 && !batchBusy && !rssBusy && reader.drained(),
+    start() {
+      console.log('[MONITOR] npm_reader_mode=' + (owner.draining ? 'drain' : '1'));
+      schedule(() => reader.drain(), 1000);
+      if (owner.draining) {
+        schedule(() => {
+          if (owner.ready() && !require('./queue').getInFlightItems().length) {
+            console.log('[MONITOR] npm_reader_drained seq=' + state.npmLastSeq);
+          }
+        }, 5000);
+      } else schedule(reader.read, 60000);
+      schedule(reader.deliver, 1000);
+    },
+    stop() {
+      stopped = true;
+      reader.stop();
+      for (const handle of timers) clearTimeout(handle);
+      timers.clear();
+    }
+  };
+  owners.set(queue, owner);
+  // A legacy queue can be larger than the new cap on the first boot.
+  while (queue.length > limit) {
+    reader.defer(queue[queue.length - 1]);
+    require('./queue-coalesce').unregisterQueued(queue.pop());
+  }
+  return owner;
+}
+
+function enable(state, queue, stats) {
+  const flag = process.env.MUADDIB_NPM_CHANGE_READER || '0';
+  if (flag === '0') {
+    console.log('[MONITOR] npm_reader_mode=0');
+    return null;
+  }
+  if (!['1', 'drain'].includes(flag)) throw new Error('Invalid MUADDIB_NPM_CHANGE_READER');
+  try {
+    return attach(state, queue, stats, { draining: flag === 'drain',
+      blocked: () => require('./daemon').getMemoryPressureLevel() >= 3 });
+  } catch (err) {
+    console.error('[ALERT] npm_reader_start_failed ' + err.message);
+    throw err;
+  }
+}
+
+module.exports = { attach, enable, admission, interrupt, handleInterrupt, runTask, snapshotItems };

@@ -29,7 +29,8 @@ const { setVerboseMode, isSandboxEnabled, isCanaryEnabled, isLlmDetectiveEnabled
 const { loadState, saveState, loadDailyStats, saveDailyStats, purgeTarballCache, isDailyReportDue, atomicWriteFileSync, saveNpmSeq, ALERTS_FILE, runStateMigrations, loadRecentlyScanned, saveRecentlyScanned } = require('./state.js');
 const { isTemporalEnabled, isTemporalAstEnabled, isTemporalPublishEnabled, isTemporalMaintainerEnabled } = require('./temporal.js');
 const { pendingGrouped, flushScopeGroup, sendDailyReport, redeliverPendingReportOnBoot, alertedPackageRules, ALERTED_PACKAGES_MAX: MAX_ALERTED_PACKAGES } = require('./webhook.js');
-const { poll, getPollBackoffMs, SOFT_BACKPRESSURE_THRESHOLD } = require('./ingestion.js');
+const { poll, pollPyPI, getPollBackoffMs, SOFT_BACKPRESSURE_THRESHOLD } = require('./ingestion.js');
+const npmRuntime = require('./npm-reader-runtime');
 const { ensureWorkers, drainWorkers, getTargetConcurrency, setTargetConcurrency, getActiveWorkers, terminateAllWorkers, getInFlightItems, computeInterruptDisposition } = require('./queue.js');
 const { computeTarget, ADJUST_INTERVAL_MS, BASE_CONCURRENCY } = require('./adaptive-concurrency.js');
 const { startHealthcheck } = require('./healthcheck.js');
@@ -276,6 +277,7 @@ function sleep(ms) {
  * Skips if queue is empty or exceeds MAX_QUEUE_PERSIST_SIZE.
  */
 function persistQueue(scanQueue, state) {
+  scanQueue = npmRuntime.snapshotItems(scanQueue);
   try {
     if (scanQueue.length === 0) {
       // Empty queue — remove stale file if it exists
@@ -1013,6 +1015,8 @@ async function startMonitor(options, stats, dailyAlerts, recentlyScanned, downlo
 
   // Restore queue from previous run (if file exists and is < 24h old)
   const restoredCount = restoreQueue(scanQueue);
+  const npmReader = npmRuntime.enable(state, scanQueue, stats);
+  const pollRegistries = npmReader?.draining ? async () => {} : (npmReader ? pollPyPI : poll);
   if (restoredCount > 0) {
     console.log(`[MONITOR] ${restoredCount} packages pre-loaded from previous session`);
   }
@@ -1033,6 +1037,7 @@ async function startMonitor(options, stats, dailyAlerts, recentlyScanned, downlo
   async function gracefulShutdown(signal) {
     console.log(`\n[MONITOR] Received ${signal} — shutting down...`);
     running = false;
+    npmReader?.stop();
     if (pollIntervalHandle) {
       clearInterval(pollIntervalHandle);
       pollIntervalHandle = null;
@@ -1068,6 +1073,7 @@ async function startMonitor(options, stats, dailyAlerts, recentlyScanned, downlo
         const { appendScanLedger } = require('./state.js');
         let spilledN = 0;
         for (const it of leftovers) {
+          if (npmRuntime.interrupt(scanQueue, it, false)) continue;
           const { retries, giveUp } = computeInterruptDisposition(it);
           recentlyScanned.delete(`${it.ecosystem}/${it.name}@${it.version}`);
           if (giveUp) {
@@ -1132,12 +1138,13 @@ async function startMonitor(options, stats, dailyAlerts, recentlyScanned, downlo
   // via ensureWorkers (non-blocking) — NOT await processQueue (blocking).
   // A blocking processQueue here would prevent adaptive concurrency from
   // firing until the entire initial batch is drained at BASE_CONCURRENCY.
-  await poll(state, scanQueue, stats);
+  npmReader?.start();
+  await pollRegistries(state, scanQueue, stats);
   // Atomicity fix: persist queue AND seq together after each poll.
   // Previously, seq was saved inside pollNpmChanges() but queue persisted
   // every 60s — crash between the two lost queued items permanently.
   persistQueue(scanQueue, state);
-  saveNpmSeq(state.npmLastSeq);
+  if (!npmReader) saveNpmSeq(state.npmLastSeq);
   saveState(state, stats);
   console.log(`[MONITOR] Initial poll complete — ${scanQueue.length} packages queued for processing`);
 
@@ -1204,10 +1211,10 @@ async function startMonitor(options, stats, dailyAlerts, recentlyScanned, downlo
     pollInProgress = true;
     pollStartedAt = Date.now();
     try {
-      await runPollCycle(state, scanQueue, stats);
+      await runPollCycle(state, scanQueue, stats, POLL_WATCHDOG_MS, pollRegistries);
       // Atomicity: persist queue + seq together after each poll
       persistQueue(scanQueue, state);
-      saveNpmSeq(state.npmLastSeq);
+      if (!npmReader) saveNpmSeq(state.npmLastSeq);
       saveState(state, stats);
       if (scanQueue.length > QUEUE_WARNING_THRESHOLD) {
         console.log(`[MONITOR] WARNING: scan queue depth ${scanQueue.length} — processing may be lagging behind ingestion`);
@@ -1291,7 +1298,7 @@ async function startMonitor(options, stats, dailyAlerts, recentlyScanned, downlo
     // fully NONE + queue headroom, one bounded batch per SPILL_DRAIN_INTERVAL_MS.
     // Protected items (IOC/burst/first-publish/ATO) drain first — a malicious
     // package is often unpublished quickly, late drains lose the tarball.
-    if (isSpillEnabled() &&
+    if (!npmReader?.draining && isSpillEnabled() &&
         Date.now() - lastSpillDrainTime >= SPILL_DRAIN_INTERVAL_MS &&
         shouldDrain(pressureLevel, scanQueue.length, SPILL_DRAIN_THRESHOLD)) {
       lastSpillDrainTime = Date.now();

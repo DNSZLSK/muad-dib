@@ -27,6 +27,7 @@
 'use strict';
 
 const { createNpmChangesRetry } = require('./npm-changes-retry');
+const prealerts = require('./npm-prealert-reference');
 
 const https = require('https');
 const { acquireRegistrySlot, releaseRegistrySlot } = require('../shared/http-limiter.js');
@@ -37,7 +38,6 @@ const {
   saveNpmSeq, CHANGES_STREAM_URL, CHANGES_LIMIT, CHANGES_CATCHUP_MAX,
   savePypiSerial, PYPI_XMLRPC_URL, PYPI_CATCHUP_MAX, appendScanLedger
 } = require('./state.js');
-const { sendIOCPreAlert, sendCampaignPreAlert } = require('./webhook.js');
 
 // Active-campaign name patterns. Pre-alert fires on match BEFORE tarball
 // download so operators have visibility while IOC lists catch up (typical
@@ -1037,7 +1037,7 @@ async function pollNpmChanges(state, scanQueue, stats) {
           console.log(`[MONITOR] IOC PRE-ALERT: ${name} — known malicious package detected in changes stream`);
           stats.iocPreAlerts = (stats.iocPreAlerts || 0) + 1;
           // Fire-and-forget: do not block polling
-          sendIOCPreAlert(name).catch(err => {
+          prealerts.sendReference(change).catch(err => {
             console.error(`[MONITOR] IOC pre-alert webhook failed for ${name}: ${err.message}`);
           });
         }
@@ -1054,7 +1054,7 @@ async function pollNpmChanges(state, scanQueue, stats) {
         if (campaign) {
           console.log(`[MONITOR] CAMPAIGN PRE-ALERT: ${name} — matches ${campaign}`);
           stats.campaignPreAlerts = (stats.campaignPreAlerts || 0) + 1;
-          sendCampaignPreAlert(name, campaign).catch(err => {
+          prealerts.campaignAlert(name, campaign, change.seq).catch(err => {
             console.error(`[MONITOR] campaign pre-alert webhook failed for ${name}: ${err.message}`);
           });
         }
@@ -1071,6 +1071,7 @@ async function pollNpmChanges(state, scanQueue, stats) {
       // a parallel registry fetch so workers do not pay the round-trip per scan.
       newItems.push({
         name,
+        _npmSeq: change.seq,
         version: docMeta ? docMeta.version : '',
         ecosystem: 'npm',
         tarballUrl: docMeta ? docMeta.tarball : null,
@@ -1186,7 +1187,7 @@ async function pollNpmRss(state, scanQueue, stats) {
         if (isKnownIOC) {
           console.log(`[MONITOR] IOC PRE-ALERT: ${name} — known malicious package detected via RSS`);
           stats.iocPreAlerts = (stats.iocPreAlerts || 0) + 1;
-          sendIOCPreAlert(name).catch(err => {
+          prealerts.sendRss(name, state).catch(err => {
             console.error(`[MONITOR] IOC pre-alert webhook failed for ${name}: ${err.message}`);
           });
         }
@@ -1198,7 +1199,7 @@ async function pollNpmRss(state, scanQueue, stats) {
         if (campaign) {
           console.log(`[MONITOR] CAMPAIGN PRE-ALERT: ${name} — matches ${campaign} (RSS)`);
           stats.campaignPreAlerts = (stats.campaignPreAlerts || 0) + 1;
-          sendCampaignPreAlert(name, campaign).catch(err => {
+          prealerts.campaignAlert(name, campaign, state.npmLastSeq, 'npm-rss').catch(err => {
             console.error(`[MONITOR] campaign pre-alert webhook failed for ${name}: ${err.message}`);
           });
         }
@@ -1208,6 +1209,8 @@ async function pollNpmRss(state, scanQueue, stats) {
         name,
         version: '',
         ecosystem: 'npm',
+        _npmSource: 'npm-rss',
+        _npmSeq: state.npmLastSeq,
         tarballUrl: null // pre-resolved below; lazy fallback preserved on failure
       });
     }
@@ -1506,7 +1509,7 @@ async function pollPyPIChangelog(state, scanQueue, stats) {
         if (isKnownIOC) {
           console.log(`[MONITOR] IOC PRE-ALERT (pypi): ${ev.name} — known malicious package`);
           stats.iocPreAlerts = (stats.iocPreAlerts || 0) + 1;
-          sendIOCPreAlert(ev.name, ev.version, 'pypi').catch(err => {
+          prealerts.pypiAlert(ev).catch(err => {
             console.error(`[MONITOR] IOC pre-alert webhook failed for ${ev.name}: ${err.message}`);
           });
         }
@@ -1520,7 +1523,7 @@ async function pollPyPIChangelog(state, scanQueue, stats) {
         if (campaign) {
           console.log(`[MONITOR] CAMPAIGN PRE-ALERT (pypi): ${ev.name} — matches ${campaign}`);
           stats.campaignPreAlerts = (stats.campaignPreAlerts || 0) + 1;
-          sendCampaignPreAlert(ev.name, campaign, 'pypi').catch(err => {
+          prealerts.campaignAlert(ev.name, campaign, ev.serial, 'pypi', ev.version).catch(err => {
             console.error(`[MONITOR] campaign pre-alert webhook failed for ${ev.name}: ${err.message}`);
           });
         }

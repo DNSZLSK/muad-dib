@@ -299,6 +299,7 @@ function getBacklogSize() {
 }
 
 module.exports = {
+  spillLimit: _maxEntries,
   isSpillEnabled,
   spillItems,
   drainBacklog,

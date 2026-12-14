@@ -78,6 +78,7 @@ function validateWebhookUrl(url) {
 }
 
 async function sendWebhook(url, results, options = {}) {
+  const key = options.idempotencyKey || require('../shared/npm-event-key').eventKey(results);
   // Validate URL before sending
   const validation = validateWebhookUrl(url);
   if (!validation.valid) {
@@ -105,7 +106,7 @@ async function sendWebhook(url, results, options = {}) {
 
   // rawPayload: send the results object directly as the payload (for pre-built embeds)
   if (options.rawPayload) {
-    return send(url, results, resolvedAddress);
+    return send(url, results, resolvedAddress, key);
   }
 
   const isDiscord = url.includes('discord.com');
@@ -121,7 +122,7 @@ async function sendWebhook(url, results, options = {}) {
     payload = formatGeneric(results);
   }
 
-  return send(url, payload, resolvedAddress);
+  return send(url, payload, resolvedAddress, key);
 }
 
 function formatDiscord(results) {
@@ -438,7 +439,7 @@ async function resolveHostWithRetry(hostname, opts = {}) {
   throw lastErr;
 }
 
-function sendOnce(url, payload, resolvedAddress) {
+function sendOnce(url, payload, resolvedAddress, idempotencyKey) {
   return new Promise((resolve, reject) => {
     const urlObj = new URL(url);
     const protocol = urlObj.protocol === 'https:' ? https : http;
@@ -450,6 +451,7 @@ function sendOnce(url, payload, resolvedAddress) {
       path: urlObj.pathname + urlObj.search,
       method: 'POST',
       headers: {
+        ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
         'Content-Type': 'application/json',
         'Content-Length': Buffer.byteLength(body),
         'Host': urlObj.hostname
@@ -489,7 +491,7 @@ function sendOnce(url, payload, resolvedAddress) {
   });
 }
 
-async function send(url, payload, resolvedAddress) {
+async function send(url, payload, resolvedAddress, idempotencyKey) {
   // Rate limiting: wait if sending too fast
   const delay = rateLimitDelay();
   if (delay > 0) {
@@ -500,7 +502,7 @@ async function send(url, payload, resolvedAddress) {
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     try {
       lastWebhookTime = Date.now();
-      const result = await sendOnce(url, payload, resolvedAddress);
+      const result = await sendOnce(url, payload, resolvedAddress, idempotencyKey);
       return result;
     } catch (err) {
       lastError = err;

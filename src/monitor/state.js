@@ -1081,7 +1081,7 @@ const SCAN_LEDGER_OUTCOMES = new Set([
   // 'interrupted' = the scan was killed by a protective action (EMERGENCY
   // terminate / bounded-drain shutdown) and respilled for a bounded re-scan —
   // NOT scanned, NOT clean.
-  'static_timeout', 'size_skip', 'dropped', 'spilled', 'error', 'interrupted', 'unknown'
+  'static_timeout', 'size_skip', 'dropped', 'spilled', 'deferred_capacity', 'error', 'interrupted', 'unknown'
 ]);
 
 function ledgerOutcome(value) {
@@ -1126,6 +1126,7 @@ function appendScanLedger(e) {
       version: e.version || null,
       ecosystem: e.ecosystem || null,
       outcome: ledgerOutcome(e.outcome),
+      ...(e.decisionKey ? { decisionKey: e.decisionKey } : {}),
       score: (typeof e.score === 'number') ? e.score : null,
       tier: (e.tier !== undefined && e.tier !== null) ? String(e.tier) : null,
       maxSeverity: e.maxSeverity || null,
@@ -1373,7 +1374,7 @@ function computeLedgerRollup(sinceTs, opts = {}) {
     // 'spilled' (disk waiting list, not yet rescanned) counts with 'dropped' on the
     // non-scanned side — honest coverage: a spilled item only becomes "covered" when
     // its drained re-scan writes a real verdict entry. byOutcome keeps them distinct.
-    if (outcome === 'dropped' || outcome === 'spilled' || outcome === 'interrupted' || outcome === 'unknown') {
+    if (outcome === 'dropped' || outcome === 'spilled' || outcome === 'deferred_capacity' || outcome === 'interrupted' || outcome === 'unknown') {
       dropped++; ecoNode.dropped++;
       if (underCap) { droppedKeys.add(key); allNames.add(e.name); } else exactVanished = false;
     } else {

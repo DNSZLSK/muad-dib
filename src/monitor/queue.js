@@ -86,7 +86,6 @@ const {
   trySendWebhook,
   buildAlertData,
   persistAlert,
-  sendIOCPreAlert,
   sendBurstPreAlert,
   matchVersionedIOC,
   buildCanaryExfiltrationWebhookEmbed,
@@ -1844,23 +1843,7 @@ async function processQueueItem(item, stats, dailyAlerts, recentlyScanned, downl
       // a package engineered to spike RSS gets exactly 2 extra chances).
       const key = `${item.ecosystem}/${item.name}@${item.version}`;
       recentlyScanned.delete(key); // else the drain dedups the re-scan away (F-C1)
-      const { retries, giveUp } = computeInterruptDisposition(item);
-      stats.interrupted = (stats.interrupted || 0) + 1;
-      if (giveUp) {
-        appendScanLedger({ name: item.name, version: item.version, ecosystem: item.ecosystem, outcome: 'dropped', source: 'interrupted_max' });
-        console.warn(`[MONITOR] INTERRUPTED_MAX: ${item.name}@${item.version || '?'} — 3rd interruption, dropped for good (ledgered)`);
-        return;
-      }
-      appendScanLedger({ name: item.name, version: item.version, ecosystem: item.ecosystem, outcome: 'interrupted', source: 'emergency_terminate' });
-      let spilled = false;
-      try {
-        const sp = require('./spill.js');
-        if (sp.isSpillEnabled()) {
-          spilled = sp.spillItems([{ ...item, interrupted: true, interruptRetries: retries }]) === 1; // retries === item.interruptRetries (computeInterruptDisposition)
-        }
-      } catch { /* spill best-effort — the ledger entry stays the honest record */ }
-      console.warn(`[MONITOR] INTERRUPTED: ${item.name}@${item.version || '?'} — ${spilled ? `spilled for re-scan (pass ${retries}/2, protected)` : 'ledgered only (spill disabled)'}`);
-      return;
+      return require('./npm-reader-runtime').handleInterrupt(scanQueue, item, stats, computeInterruptDisposition);
     }
     if (err && (err.code === 'HEAVY_LANE_WAIT_TIMEOUT' || err.code === 'TICKET_WAIT_TIMEOUT')) {
       const decision = computeHeavyRequeue(item);
@@ -1948,7 +1931,8 @@ async function _spawnWorker(scanQueue, stats, dailyAlerts, recentlyScanned, down
       if (!item) break;
       _inFlightItems.add(item);
       try {
-        await processQueueItem(item, stats, dailyAlerts, recentlyScanned, downloadsCache, scanQueue, sandboxAvailable);
+        await require('./npm-reader-runtime').runTask(scanQueue, item, () =>
+          processQueueItem(item, stats, dailyAlerts, recentlyScanned, downloadsCache, scanQueue, sandboxAvailable));
       } finally {
         _inFlightItems.delete(item);
       }
@@ -2196,6 +2180,8 @@ async function resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, 
             queueLength: scanQueue.length,
           })) continue;
           enqueueScan(scanQueue, {
+            _npmSeq: item._npmSeq,
+            _npmSource: item._npmSource,
             name: item.name,
             version: recent.version,
             ecosystem: 'npm',
@@ -2263,7 +2249,7 @@ async function resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, 
         item.isIOCMatch = true;
         console.log(`[MONITOR] IOC PRE-ALERT: ${item.name}@${item.version} — versioned IOC match`);
         stats.iocPreAlerts = (stats.iocPreAlerts || 0) + 1;
-        sendIOCPreAlert(item.name, item.version).catch(err => {
+        require('./npm-prealert-reference').sendVersioned(item).catch(err => {
           console.error(`[MONITOR] IOC pre-alert webhook failed for ${item.name}: ${err.message}`);
         });
       }

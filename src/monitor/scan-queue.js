@@ -82,6 +82,8 @@ const PROTECTED_EVICTION_SCAN_MAX = (() => {
  * Returns true iff an item was dropped to make room.
  */
 function enqueueScan(scanQueue, item, stats, max = MAX_SCAN_QUEUE) {
+  const decision = require('./npm-reader-runtime').admission(scanQueue, item);
+  if (decision !== null) return decision;
   if (tryCoalesce(scanQueue, item, stats)) return false;
   let dropped = false;
   if (scanQueue.length >= max) {
@@ -208,17 +210,19 @@ function evictFromScanQueueBulk(scanQueue, targetKeep, source = 'bulk_evict', le
   // cleanly selects the ledger outcome for the batch. Lazy require: spill.js
   // imports isProtected from this module — a top-level import would be a cycle.
   // On spill failure (or flag off) the behavior degrades to the pre-spill drop.
+  const runtime = require('./npm-reader-runtime');
+  const legacy = evictedItems.filter(item => !runtime.interrupt(scanQueue, item, false));
   let spilled = false;
   try {
     const spillMod = require('./spill.js');
-    if (spillMod.isSpillEnabled() && evictedItems.length > 0) {
-      spilled = spillMod.spillItems(evictedItems) > 0;
+    if (spillMod.isSpillEnabled() && legacy.length > 0) {
+      spilled = spillMod.spillItems(legacy) > 0;
     }
   } catch { /* spill is best-effort */ }
 
   // Ledger each evicted item with an identity-preserving source (protected drops get
   // a distinct suffix so the rare case stays visible in the rollup).
-  for (const item of evictedItems) {
+  for (const item of legacy) {
     if (!appendLedger || !item || !item.name) continue;
     try {
       appendLedger({
@@ -234,7 +238,7 @@ function evictFromScanQueueBulk(scanQueue, targetKeep, source = 'bulk_evict', le
     } catch { /* ledger is best-effort — must never break the breaker */ }
   }
 
-  return { dropped: toDrop, droppedProtected, spilled: spilled ? evictedItems.length : 0 };
+  return { dropped: toDrop, droppedProtected, spilled: evictedItems.length - legacy.length + (spilled ? legacy.length : 0) };
 }
 
 // ── AUDIT A2: optional priority dequeue (gated OFF by default) ──────────────
