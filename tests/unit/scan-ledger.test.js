@@ -51,7 +51,7 @@ async function runScanLedgerTests() {
     } finally { try { fs.unlinkSync(f); } catch {} }
   });
 
-  test('appendScanLedger: unknown outcome normalizes to clean; missing name is a no-op', () => {
+  test('appendScanLedger: unknown or absent outcome never counts as clean; missing name is a no-op', () => {
     const f = path.join(os.tmpdir(), `ledger-${Date.now()}-b.jsonl`);
     try {
       const s = freshState(f);
@@ -59,7 +59,12 @@ async function runScanLedgerTests() {
       s.appendScanLedger({ outcome: 'clean' }); // no name → must be skipped
       const e = s.loadScanLedger();
       assert(e.length === 1, `missing-name entry must be skipped (got ${e.length})`);
-      assert(e[0].outcome === 'clean', `unknown outcome should normalize to "clean", got ${e[0].outcome}`);
+      assert(e[0].outcome === 'unknown', 'invalid outcome must become unknown');
+      s.appendScanLedger({ name: 'q' });
+      assert(s.loadScanLedger()[1].outcome === 'unknown', 'missing outcome must become unknown');
+      fs.appendFileSync(f, JSON.stringify({ ...e[0], outcome: 'legacy_typo' }) + '\n');
+      const r = s.computeLedgerRollup(null, { file: f });
+      assert(r.byOutcome.unknown === 3 && !r.byOutcome.clean && !r.scanned, 'unknown cannot establish coverage');
     } finally { try { fs.unlinkSync(f); } catch {} }
   });
 

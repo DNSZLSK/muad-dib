@@ -1070,8 +1070,7 @@ let _scanLedgerAppendedSinceCompact = 0;
 let _scanLedgerCompacting = false;
 let _scanLedgerCompactionPromise = Promise.resolve();
 
-// Terminal outcomes a dequeued package can reach. Unknown values normalize to 'clean'
-// so a typo at a call site can never crash the pipeline.
+// Missing or unrecognized outcomes cannot establish a clean verdict.
 const SCAN_LEDGER_OUTCOMES = new Set([
   'clean', 'clean_low_signal', 'clean_tooling', 'suspect', 'ml_clean', 'llm_benign',
   'sandbox_inconclusive', 'sandbox_unconfirmed', 'confirmed',
@@ -1081,10 +1080,13 @@ const SCAN_LEDGER_OUTCOMES = new Set([
   // dropped in the rollup).
   // 'interrupted' = the scan was killed by a protective action (EMERGENCY
   // terminate / bounded-drain shutdown) and respilled for a bounded re-scan —
-  // NOT scanned, NOT clean (an unknown outcome coerces to 'clean' below:
-  // registering it here is what keeps killed scans out of the clean bucket).
-  'static_timeout', 'size_skip', 'dropped', 'spilled', 'error', 'interrupted'
+  // NOT scanned, NOT clean.
+  'static_timeout', 'size_skip', 'dropped', 'spilled', 'error', 'interrupted', 'unknown'
 ]);
+
+function ledgerOutcome(value) {
+  return SCAN_LEDGER_OUTCOMES.has(value) ? value : 'unknown';
+}
 
 // Benign terminal verdicts — the ledger-headline "clean" bucket. Mirrors the
 // in-memory stats.clean semantics (every path that increments stats.clean writes
@@ -1103,7 +1105,7 @@ const CLEAN_LEDGER_OUTCOMES = new Set([
  * @param {string}  e.name        package name (required)
  * @param {string} [e.version]
  * @param {string} [e.ecosystem]  'npm' | 'pypi' | ...
- * @param {string} [e.outcome]    one of SCAN_LEDGER_OUTCOMES (default 'clean')
+ * @param {string} [e.outcome]    one of SCAN_LEDGER_OUTCOMES (default 'unknown')
  * @param {number} [e.score]      riskScore at the terminal decision
  * @param {string} [e.tier]       suspect tier ('1a'|'1b'|2|3) if applicable
  * @param {string} [e.maxSeverity]
@@ -1123,7 +1125,7 @@ function appendScanLedger(e) {
       name: e.name,
       version: e.version || null,
       ecosystem: e.ecosystem || null,
-      outcome: SCAN_LEDGER_OUTCOMES.has(e.outcome) ? e.outcome : 'clean',
+      outcome: ledgerOutcome(e.outcome),
       score: (typeof e.score === 'number') ? e.score : null,
       tier: (e.tier !== undefined && e.tier !== null) ? String(e.tier) : null,
       maxSeverity: e.maxSeverity || null,
@@ -1358,7 +1360,7 @@ function computeLedgerRollup(sinceTs, opts = {}) {
       if (latest === null || t > latest) latest = t;
     }
 
-    const outcome = (typeof e.outcome === 'string' && e.outcome) ? e.outcome : 'clean';
+    const outcome = ledgerOutcome(e.outcome);
     byOutcome[outcome] = (byOutcome[outcome] || 0) + 1;
 
     const eco = e.ecosystem || 'unknown';
@@ -1371,7 +1373,7 @@ function computeLedgerRollup(sinceTs, opts = {}) {
     // 'spilled' (disk waiting list, not yet rescanned) counts with 'dropped' on the
     // non-scanned side — honest coverage: a spilled item only becomes "covered" when
     // its drained re-scan writes a real verdict entry. byOutcome keeps them distinct.
-    if (outcome === 'dropped' || outcome === 'spilled' || outcome === 'interrupted') {
+    if (outcome === 'dropped' || outcome === 'spilled' || outcome === 'interrupted' || outcome === 'unknown') {
       dropped++; ecoNode.dropped++;
       if (underCap) { droppedKeys.add(key); allNames.add(e.name); } else exactVanished = false;
     } else {

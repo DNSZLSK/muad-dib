@@ -26,6 +26,8 @@
 
 'use strict';
 
+const { createNpmChangesRetry } = require('./npm-changes-retry');
+
 const https = require('https');
 const { acquireRegistrySlot, releaseRegistrySlot } = require('../shared/http-limiter.js');
 const { registryAuthHeaders } = require('../shared/registry-auth.js');
@@ -928,6 +930,12 @@ async function preResolvePyPIBatch(items, stats, scanQueue) {
 
 // --- npm polling ---
 
+const withNpmChangesRetry = createNpmChangesRetry(POLL_INTERVAL, POLL_MAX_BACKOFF);
+
+function validSeq(seq) {
+  return (Number.isSafeInteger(seq) && seq >= 0) || (typeof seq === 'string' && seq.trim() !== '');
+}
+
 /**
  * Poll npm changes stream (replicate.npmjs.com/registry/_changes).
  * Returns count of new packages queued, or -1 on error.
@@ -938,20 +946,15 @@ async function preResolvePyPIBatch(items, stats, scanQueue) {
  * @param {Object} stats - Mutable stats object
  */
 async function pollNpmChanges(state, scanQueue, stats) {
-  try {
-    let lastSeq = state.npmLastSeq;
-
+  return withNpmChangesRetry(state, async lastSeq => {
     // First run: initialize to current seq ("now") via root endpoint
     if (lastSeq == null) {
       const infoBody = await _deps.httpsGet('https://replicate.npmjs.com/registry/', 10000);
       const info = JSON.parse(infoBody);
       const currentSeq = info.update_seq;
-      if (currentSeq == null) {
-        console.warn('[MONITOR] Changes stream init: no update_seq in root response');
-        return -1;
-      }
-      state.npmLastSeq = currentSeq;
+      if (!validSeq(currentSeq)) throw new Error('invalid update_seq');
       saveNpmSeq(currentSeq);
+      state.npmLastSeq = currentSeq;
       console.log(`[MONITOR] Changes stream initialized at seq ${currentSeq}`);
       return 0;
     }
@@ -959,31 +962,9 @@ async function pollNpmChanges(state, scanQueue, stats) {
     // Post May 2025 npm CouchDB migration: include_docs is no longer supported.
     // Tarball URLs are resolved lazily in resolveTarballAndScan() via getNpmLatestTarball().
     const url = `${CHANGES_STREAM_URL}?since=${lastSeq}&limit=${CHANGES_LIMIT}`;
-    let body, data;
-    try {
-      body = await _deps.httpsGet(url, 60000);
-      data = JSON.parse(body);
-    } catch (fetchErr) {
-      // Invalid seq (stale from pre-migration CouchDB) or transient error — re-init to current seq
-      console.warn(`[MONITOR] Changes stream fetch failed (${fetchErr.message}) — attempting seq re-init`);
-      try {
-        const reinitBody = await _deps.httpsGet('https://replicate.npmjs.com/registry/', 10000);
-        const reinitData = JSON.parse(reinitBody);
-        if (reinitData.update_seq != null) {
-          state.npmLastSeq = reinitData.update_seq;
-          saveNpmSeq(reinitData.update_seq);
-          console.log(`[MONITOR] Changes stream re-initialized at seq ${reinitData.update_seq} (was ${lastSeq})`);
-          return 0;
-        }
-      } catch (reinitErr) {
-        console.error(`[MONITOR] Seq re-init also failed: ${reinitErr.message}`);
-      }
-      return -1;
-    }
-
-    if (!data.results || !Array.isArray(data.results)) {
-      console.warn('[MONITOR] Changes stream returned unexpected format');
-      return -1;
+    const data = JSON.parse(await _deps.httpsGet(url, 60000));
+    if (!Array.isArray(data.results) || !validSeq(data.last_seq)) {
+      throw new Error('invalid changes response');
     }
 
     // Catch-up protection: if too far behind, skip to current
@@ -991,6 +972,7 @@ async function pollNpmChanges(state, scanQueue, stats) {
       const currentSeqBody = await _deps.httpsGet('https://replicate.npmjs.com/registry/', 10000);
       const currentSeqData = JSON.parse(currentSeqBody);
       const currentSeq = currentSeqData.update_seq;
+      if (!validSeq(currentSeq)) throw new Error('invalid update_seq');
       if (typeof currentSeq === 'number' && typeof data.last_seq === 'number' &&
           (currentSeq - data.last_seq) > CHANGES_CATCHUP_MAX) {
         const gap = currentSeq - lastSeq;
@@ -1001,8 +983,8 @@ async function pollNpmChanges(state, scanQueue, stats) {
         // appear in the coverage denominator so the daily report exposes the
         // gap as low coverage (and the catch-up line explains why).
         stats.npmPublishEventsSeen = (stats.npmPublishEventsSeen || 0) + gap;
-        state.npmLastSeq = currentSeq;
         saveNpmSeq(currentSeq);
+        state.npmLastSeq = currentSeq;
         return 0;
       }
     }
@@ -1126,9 +1108,7 @@ async function pollNpmChanges(state, scanQueue, stats) {
 
     // Update seq in memory only — disk persistence is handled by daemon.js
     // after both queue and seq are saved atomically (prevents data loss on crash).
-    if (data.last_seq != null) {
-      state.npmLastSeq = data.last_seq;
-    }
+    state.npmLastSeq = data.last_seq;
 
     if (queued > 0) {
       console.log(`[MONITOR] Changes stream: ${queued} packages queued (seq ${lastSeq} → ${data.last_seq})`);
@@ -1138,10 +1118,7 @@ async function pollNpmChanges(state, scanQueue, stats) {
     stats.changesStreamPackages = (stats.changesStreamPackages || 0) + queued;
 
     return queued;
-  } catch (err) {
-    console.error(`[MONITOR] Changes stream error: ${err.message} — falling back to RSS`);
-    return -1;
-  }
+  });
 }
 
 /**
