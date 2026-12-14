@@ -8,6 +8,46 @@ async function runMonitorPreResolveTests() {
   const ingestion = require('../../src/monitor/ingestion.js');
   const { EventEmitter } = require('events');
 
+  await asyncTest('npm changes: retry the same cursor with capped backoff independent of RSS', async () => {
+    const get = ingestion._deps.httpsGet;
+    const now = Date.now;
+    const warn = console.warn;
+    const logs = [];
+    const calls = [];
+    const state = { npmLastSeq: 42 };
+    const poll = () => ingestion.pollNpmChanges(state, [], {});
+    let clock = now();
+    let response;
+    try {
+      Date.now = () => clock;
+      console.warn = msg => logs.push(msg);
+      ingestion._deps.httpsGet = async url => {
+        calls.push(url);
+        if (!url.includes('_changes?') || !response) throw new Error('ECONNRESET');
+        return response;
+      };
+      for (const [body, delay] of [[null, 60], ['{', 120], ['{}', 240],
+        ['{"results":[],"last_seq":{}}', 480], [null, 960], [null, 960]]) {
+        response = body;
+        const before = calls.length;
+        assert(await poll() === -1 && state.npmLastSeq === 42, 'retain cursor on failure');
+        assert(calls.length === before + 1 && calls[before].includes('since=42&'), 'unexpected cursor reset request');
+        assert(logs.at(-1).includes('npm_changes_retry') && logs.at(-1).includes('delay_ms=' + delay * 1000), 'missing retry event');
+        clock += delay * 1000 - 1;
+        assert(await poll() === -1 && calls.length === before + 1, 'retried too early');
+        clock++;
+      }
+      response = '{"results":[],"last_seq":43}';
+      assert(await poll() === 0 && state.npmLastSeq === 43, 'resume after cooldown');
+      response = null;
+      assert(await poll() === -1 && logs.at(-1).includes('delay_ms=60000'), 'success resets delay');
+    } finally {
+      ingestion._deps.httpsGet = get;
+      Date.now = now;
+      console.warn = warn;
+    }
+  });
+
   // ── HTTP absolute-deadline (wedge fix) ───────────────────────────────────
   // Node's `{ timeout }` option is socket-INACTIVITY only. A response whose body
   // trickles forever (heartbeats, or a feed that never sends 'end') keeps the
