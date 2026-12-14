@@ -218,7 +218,7 @@ function buildIOCPreAlertEmbed(name, version, ecosystem = 'npm') {
         { name: 'Package', value: `[${ecosystem}/${name}${versionStr}](${registryLink(ecosystem, name)})`, inline: true },
         { name: 'Source', value: 'IOC Database Match', inline: true },
         { name: 'Detection', value: 'Changes stream pre-scan', inline: true },
-        { name: 'Status', value: 'Full scan queued \u2014 this is an early warning. Package may be unpublished before scan completes.', inline: false }
+        { name: 'Status', value: 'Early warning. Scan status is tracked separately.', inline: false }
       ],
       footer: {
         text: `MUAD'DIB IOC Pre-Alert | ${new Date().toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC')}`
@@ -236,10 +236,10 @@ function buildIOCPreAlertEmbed(name, version, ecosystem = 'npm') {
  * @param {string} [version] - Version if known (from CouchDB doc)
  * @param {string} [ecosystem='npm'] - 'npm' | 'pypi'
  */
-async function sendIOCPreAlert(name, version, ecosystem = 'npm') {
+async function sendIOCPreAlert(name, version, ecosystem = 'npm', idempotencyKey) {
   const url = getWebhookUrl();
   if (!url) return;
-  await _deps.sendWebhook(url, buildIOCPreAlertEmbed(name, version, ecosystem), { rawPayload: true });
+  return _deps.sendWebhook(url, buildIOCPreAlertEmbed(name, version, ecosystem), { rawPayload: true, idempotencyKey });
 }
 
 /**
@@ -257,7 +257,7 @@ function buildCampaignPreAlertEmbed(name, campaign, ecosystem = 'npm') {
         { name: 'Package', value: `[${ecosystem}/${name}](${registryLink(ecosystem, name)})`, inline: true },
         { name: 'Source', value: `Name pattern: ${campaign}`, inline: true },
         { name: 'Detection', value: 'Changes stream pre-scan', inline: true },
-        { name: 'Status', value: 'Suspected campaign publication \u2014 not yet confirmed malicious. Full scan queued; treat as suspect until verdict lands.', inline: false }
+        { name: 'Status', value: 'Suspected campaign publication. Await independent confirmation.', inline: false }
       ],
       footer: {
         text: `MUAD'DIB Campaign Pre-Alert | ${new Date().toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC')}`
@@ -276,10 +276,10 @@ function buildCampaignPreAlertEmbed(name, campaign, ecosystem = 'npm') {
  * @param {string} campaign - Short campaign label (e.g. 'did-NNNN')
  * @param {string} [ecosystem='npm'] - 'npm' | 'pypi'
  */
-async function sendCampaignPreAlert(name, campaign, ecosystem = 'npm') {
+async function sendCampaignPreAlert(name, campaign, ecosystem = 'npm', idempotencyKey) {
   const url = getWebhookUrl();
   if (!url) return;
-  await _deps.sendWebhook(url, buildCampaignPreAlertEmbed(name, campaign, ecosystem), { rawPayload: true });
+  await _deps.sendWebhook(url, buildCampaignPreAlertEmbed(name, campaign, ecosystem), { rawPayload: true, idempotencyKey });
 }
 
 /**

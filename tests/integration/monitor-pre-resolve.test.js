@@ -3,6 +3,7 @@
 const { test, asyncTest, assert } = require('../test-utils');
 
 async function runMonitorPreResolveTests() {
+  await require('./npm-change-reader.cjs')();
   console.log('\n=== MONITOR PRE-RESOLVE TESTS ===\n');
 
   const ingestion = require('../../src/monitor/ingestion.js');
