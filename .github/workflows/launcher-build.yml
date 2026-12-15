@@ -1,0 +1,52 @@
+name: Sandbox launcher build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    env:
+      CGO_ENABLED: '0'
+      GOOS: linux
+      GOARCH: amd64
+      GOTOOLCHAIN: local
+      GOPROXY: 'off'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.27.5'
+          cache: false
+      # The parity tests load the sandbox modules with Node.js.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24.24.0'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-audit
+      - name: Test and build
+        working-directory: launcher
+        run: |
+          set -euo pipefail
+          test "$(go env GOVERSION)" = go1.27.5
+          test "$(node --version)" = v24.24.0
+          go test -count=1 ./...
+          go vet ./...
+          mkdir "$RUNNER_TEMP/out"
+          go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/out/muaddib-launcher-linux-amd64" .
+          cd "$RUNNER_TEMP/out"
+          sha256sum muaddib-launcher-linux-amd64 > muaddib-launcher-linux-amd64.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: launcher-linux-amd64
+          path: |
+            ${{ runner.temp }}/out/muaddib-launcher-linux-amd64
+            ${{ runner.temp }}/out/muaddib-launcher-linux-amd64.sha256
+          if-no-files-found: error
+          retention-days: 1
