@@ -12,6 +12,7 @@ metrics/
 # Infrastructure (internal/VPS-only modules)
 docker/
 deploy/
+/launcher/
 hooks/
 .github/
 .git/

@@ -5,13 +5,38 @@ cd /opt/muaddib
 conf=/etc/muaddib-launcher
 units=/etc/systemd/system
 bin=/usr/local/libexec/muaddib-launcher
-action=${1:?expected stage, unstage, install or update}
+action=${1:?expected activate, deactivate, stage, unstage, install or update}
 monitor=$units/muaddib-monitor.service.d/launcher.conf
+pilot=$units/muaddib-monitor.service.d/launcher-pilot.conf
 [[ $EUID == 0 ]]
 if [[ $action == update && ( ! -e $conf/profile || -e $conf/staged ) ]]; then
-  [[ ! -e $units/muaddib-monitor.service.d/launcher.conf ]] || exit 1
+  [[ ! -e $monitor && ( ! -e $pilot || -f $conf/profile ) ]] || exit 1
   exit 0
 fi
+# A pilot changes only the monitor. Never restore Docker group membership.
+if [[ -f .env ]] && grep -qE '^[[:space:]]*(export[[:space:]]+)?MUADDIB_LAUNCHER[[:space:]]*=' .env; then
+  echo 'Launcher selection belongs to systemd' >&2
+  exit 1
+fi
+activate=0
+restage=0
+if [[ $action == activate || $action == deactivate ]]; then
+  [[ ! -e $monitor ]]
+  id -nG muaddib | tr ' ' '\n' | grep -Fx docker >/dev/null
+  if [[ $action == activate ]]; then
+    if [[ -f $conf/profile ]]; then restage=1; fi
+    activate=1
+    action=stage
+  else
+    [[ -f $conf/staged ]]
+    rm -f -- "$pilot"
+    systemctl daemon-reload
+    systemctl restart muaddib-monitor
+    systemctl is-active --quiet muaddib-monitor
+    action=unstage
+  fi
+fi
+[[ ! -e $pilot ]]
 if [[ $action == unstage ]]; then
   [[ -f $conf/staged && ! -e $monitor ]]
   exec 9<>"$conf/lock"
@@ -24,7 +49,7 @@ if [[ $action == unstage ]]; then
 fi
 [[ $action == install || $action == update || $action == stage ]]
 if [[ $action == stage ]]; then
-  [[ ! -e $monitor && ! -e $conf/profile ]]
+  [[ ! -e $monitor && ( ! -e $conf/profile || ( $activate == 1 && -f $conf/staged ) ) ]]
 fi
 [[ $(uname -m) == x86_64 ]]
 # Operator-provisioned binary and independent digest, outside the checkout.
@@ -53,7 +78,6 @@ if [[ $action == install ]]; then
     if systemctl is-active --quiet "$timer"; then echo "Stop $timer first" >&2; exit 1; fi
   done
 fi
-if [[ -f .env ]] && grep -qE '^[[:space:]]*MUADDIB_LAUNCHER=' .env; then echo 'Launcher selection belongs to systemd' >&2; exit 1; fi
 if ! docker info --format '{{range $k,$v := .Runtimes}}{{println $k}}{{end}}' | grep -Fx runsc >/dev/null; then
   echo 'Register runsc before enabling the launcher. See scripts/install-gvisor.sh.' >&2
   exit 1
@@ -99,7 +123,7 @@ exec 9<>"$conf/lock"
 flock -x -w 150 9
 pin=$(docker image inspect --format '{{.Id}}' muaddib-sandbox)
 [[ $pin =~ ^sha256:[0-9a-f]{64}$ ]]
-if [[ $action == update || ( $action == install && -e $conf/staged ) ]]; then
+if [[ $action == update || ( $action == install && -e $conf/staged ) || $restage == 1 ]]; then
   [[ $(cat "$conf/image") == "$pin" ]]
 fi
 printf '%s\n' "$pin" > "$conf/image.new"
@@ -120,4 +144,10 @@ systemctl is-active --quiet muaddib-launcher.socket
 systemctl is-active --quiet muaddib-launcher.service
 if [[ $action == install ]]; then rm -f -- "$conf/staged"; fi
 flock -u 9
+if (( activate )); then
+  install -D -m 0644 deploy/launcher-monitor.conf "$pilot"
+  systemctl daemon-reload
+  systemctl restart muaddib-monitor
+  systemctl is-active --quiet muaddib-monitor
+fi
 echo "Launcher ready. Verify the monitor and scheduled jobs after startup."

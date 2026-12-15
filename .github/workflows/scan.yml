@@ -34,6 +34,11 @@ jobs:
         run: |
           go test -count=1 ./...
           go vet ./...
+      - name: Verify launcher deployment modes
+        run: |
+          docker run --rm --network none --mount "type=bind,src=$PWD,dst=/fixture,readonly" \
+            ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 \
+            bash /fixture/tests/integration/launcher-deploy.sh
       - name: Guard - no typosquat in package.json deps
         run: node scripts/check-deps-typosquats.js
       - name: Guard - npm overrides documented, plain registry versions, still needed

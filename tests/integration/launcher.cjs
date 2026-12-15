@@ -82,3 +82,40 @@ test('one framed request per run with the same session and no Docker options', a
     else process.env.MUADDIB_LAUNCHER = original;
   }
 });
+
+test('only an explicit value of 1 enables the launcher', () => {
+  const original = process.env.MUADDIB_LAUNCHER;
+  try {
+    delete process.env.MUADDIB_LAUNCHER;
+    assert.equal(client.enabled(), false);
+    for (const value of ['', '0', 'true', 'yes', '01', '1']) {
+      process.env.MUADDIB_LAUNCHER = value;
+      assert.equal(client.enabled(), value === '1');
+    }
+  } finally {
+    if (original === undefined) delete process.env.MUADDIB_LAUNCHER;
+    else process.env.MUADDIB_LAUNCHER = original;
+  }
+});
+
+test('without opt-in runSandbox probes Docker and never opens the launcher socket', async t => {
+  const net = require('node:net');
+  const cp = require('node:child_process');
+  const original = process.env.MUADDIB_LAUNCHER;
+  const file = require.resolve('../../src/sandbox/index.js');
+  const previous = require.cache[file];
+  const docker = t.mock.method(cp, 'execSync', () => { throw new Error('test probe'); });
+  const socket = t.mock.method(net, 'createConnection', () => { throw new Error('unexpected connection'); });
+  try {
+    delete require.cache[file];
+    delete process.env.MUADDIB_LAUNCHER;
+    const direct = require(file);
+    await direct.runSandbox('fixture', { version: '1.0.0', maxRuns: 1 });
+    assert.deepEqual(docker.mock.calls.map(call => call.arguments[0]), ['docker info']);
+    assert.equal(socket.mock.callCount(), 0);
+  } finally {
+    require.cache[file] = previous;
+    if (original === undefined) delete process.env.MUADDIB_LAUNCHER;
+    else process.env.MUADDIB_LAUNCHER = original;
+  }
+});
