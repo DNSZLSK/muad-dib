@@ -26,6 +26,7 @@ POST_PULL_HEAD=$(git rev-parse HEAD)
 
 if [ "$PRE_PULL_HEAD" = "$POST_PULL_HEAD" ]; then
   sudo bash scripts/fix-permissions.sh "$PWD"
+  sudo bash deploy/install-launcher.sh update
   echo "[deploy] Already up to date."
   exit 0
 fi
@@ -67,6 +68,7 @@ if git diff "$PRE_PULL_HEAD" --name-only | grep -q "^deploy/muaddib-monitor\.ser
 fi
 
 # Restart monitor
+sudo bash deploy/install-launcher.sh update
 sudo systemctl restart "$SERVICE"
 
 VERSION=$(node -e "console.log(require('./package.json').version)")

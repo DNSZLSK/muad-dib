@@ -132,6 +132,8 @@ function runRefreshSandboxImageTests() {
     for (const d of [path.join(origin, 'docker'), path.join(origin, 'deploy'), state, bin]) fs.mkdirSync(d, { recursive: true });
     fs.writeFileSync(path.join(origin, 'docker', 'Dockerfile'), 'FROM scratch\n');
     fs.copyFileSync(SCRIPT, path.join(origin, 'deploy', 'refresh-sandbox-image.sh'));
+    fs.writeFileSync(path.join(origin, 'deploy', 'install-launcher.sh'),
+      'echo "launcher $1" >> "$FAKE_DOCKER_STATE/calls"\ntest ! -f "$FAKE_DOCKER_STATE/launcher-fail"\n');
     fs.writeFileSync(path.join(origin, 'package.json'), '{"name":"x","version":"0.0.0"}\n');
     fs.mkdirSync(path.join(origin, 'scripts'));
     fs.writeFileSync(path.join(origin, 'scripts', 'fix-permissions.sh'), 'echo permissions >> "$FAKE_DOCKER_STATE/calls"\n');
@@ -212,7 +214,14 @@ function runRefreshSandboxImageTests() {
     const r = deploy(env);
     assert(r.status === 0, r.out);
     assert(r.calls.includes('permissions'), 'permissions skipped on unchanged HEAD');
+    assert(r.calls.includes('launcher update'), 'launcher check skipped on unchanged HEAD');
     assert(!r.calls.includes('systemctl restart'), 'unchanged deploy restarted monitor');
+  }));
+  test('DEPLOY: failed launcher update stops the monitor restart', withDeploy(env => {
+    env.commit('README.md', 'update\n');
+    fs.writeFileSync(path.join(env.state, 'launcher-fail'), '');
+    const r = deploy(env);
+    assert(r.status !== 0 && r.calls.includes('launcher update') && !r.calls.includes('systemctl restart'), 'ignored launcher failure');
   }));
   test('DEPLOY: failed reconciliation stops deployment', withDeploy(env => {
     env.commit('scripts/fix-permissions.sh', 'exit 1\n');
