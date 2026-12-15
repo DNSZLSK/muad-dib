@@ -21,6 +21,19 @@ jobs:
           node-version: '24'
           cache: 'npm'
       - run: npm ci
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Validate the Linux sandbox launcher
+        working-directory: launcher
+        env:
+          CGO_ENABLED: '0'
+          GOPROXY: 'off'
+          GOTOOLCHAIN: local
+        run: |
+          go test -count=1 ./...
+          go vet ./...
       - name: Guard - no typosquat in package.json deps
         run: node scripts/check-deps-typosquats.js
       - name: Guard - npm overrides documented, plain registry versions, still needed
