@@ -18,6 +18,11 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 
+if (!process.argv[2] && (!process.stdin.isTTY || !process.stdout.isTTY)) {
+  console.error('Usage: muaddib <command> [options] | muaddib --help');
+  process.exit(1);
+}
+
 // Auto-respawn with memory flags for evaluate command (OOM prevention)
 if (process.argv[2] === 'evaluate') {
   const hasMaxOld = process.execArgv.some(a => a.includes('--max-old-space-size'));

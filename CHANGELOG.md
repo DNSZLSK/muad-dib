@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **CLI: interactive prompts use Node.js readline (`src/commands/prompts.js`).** The `@inquirer/prompts` runtime dependency is removed. The interactive menu lists numbered choices and keeps the previous defaults, confirmations and Ctrl-C cancellation (exit 130); closed input stays an error (exit 1). Run without a command and without a terminal, `muaddib` prints its usage and exits 1 instead of starting the menu. Tests: the menu driven through real readline in a child process, and `isPromptCancellation` no longer treats Inquirer errors as a cancellation.
+
 ### Fixed
 
 - **Sandbox: retry unavailable npm versions from the scanned tarball.** On E404 or ETARGET for the analysed package, the runner checks the tarball's name and version before installing it. The monitor copies only the tarball from its private temporary directory so Docker can mount it read-only.

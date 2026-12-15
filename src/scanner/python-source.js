@@ -30,7 +30,7 @@
  * import time was invisible to MUAD'DIB. This scanner closes that gap.
  *
  * Pas d'AST Python (CLAUDE.md interdit les deps runtime hors acorn / js-yaml /
- * adm-zip / @inquirer/prompts). Détection par regex ciblées sur les API
+ * adm-zip). Détection par regex ciblées sur les API
  * dangereuses, avec préprocessing :
  *  - strip des full-line comments (`^\s*#.*$`)
  *  - strip des triple-quoted strings (docstrings, block strings — réduit les

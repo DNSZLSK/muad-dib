@@ -506,18 +506,17 @@ function banner(lines) {
 }
 
 /**
- * True when an error represents a user-initiated prompt cancellation — Ctrl-C
- * inside an @inquirer/prompts prompt, which throws an ExitPromptError whose
- * message contains "force closed the prompt with SIGINT". Lets the CLI exit
- * cleanly (code 130) instead of dumping an [ERROR] line or a stack trace.
+ * True when an error represents a user-initiated prompt cancellation: Ctrl-C inside
+ * a prompt of src/commands/prompts.js, which rejects with Error('SIGINT'). Lets the
+ * CLI exit cleanly (code 130) instead of dumping an [ERROR] line or a stack trace.
+ * Closed input (EOF) is not a cancellation: it stays an error (exit 1).
  *
  * @param {*} err
  * @returns {boolean}
  */
 function isPromptCancellation(err) {
   if (!err) return false;
-  if (err.name === 'ExitPromptError') return true;
-  return /SIGINT|force closed the prompt/i.test(err.message || '');
+  return /SIGINT/i.test(err.message || '');
 }
 
 /**
