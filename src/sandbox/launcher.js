@@ -1,0 +1,110 @@
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const net = require('net');
+const { EventEmitter } = require('events');
+const { sandboxTarballRoot } = require('./scanned-tarball');
+const { MAX_TARBALL_SIZE } = require('../shared/constants');
+const socket = '/run/muaddib-launcher/run.sock';
+const traces = '/run/muaddib-launcher/traces';
+const max = 1024 * 1024;
+const active = new Set();
+const staged = new Map();
+const enabled = () => process.env.MUADDIB_LAUNCHER === '1';
+
+function unpack(buf) {
+  const size = buf.readUInt32BE();
+  if (!size || size > 4096) throw new Error('FRAME');
+  const h = JSON.parse(buf.subarray(4, size + 4).toString('utf8'));
+  if (h.status !== 'completed') throw new Error('launcher ' + String(h.reason || 'incomplete').slice(0, 40));
+  const valid = s => typeof s === 'string' && /^[a-f0-9]{32}$/.test(s);
+  if (h.v !== 1 || !Number.isInteger(h.exitCode) || h.exitCode < 0 || h.exitCode > 255 || !valid(h.session) || !valid(h.runId) ||
+      !h.tokens || Object.keys(h.tokens).length !== 8 || !Object.values(h.tokens).every(v => typeof v === 'string' && v.length) ||
+      ![h.stdout, h.stderr].every(v => Number.isSafeInteger(v) && v >= 0) ||
+      h.stdout + h.stderr > max || buf.length !== 4 + size + h.stdout + h.stderr) throw new Error('FRAME');
+  const split = 4 + size + h.stdout;
+  return { ...h, stdout: buf.subarray(4 + size, split), stderr: buf.subarray(split) };
+}
+
+// The daemon opens a single digest basename. Never submit the original host path.
+async function stage(source) {
+  if (!source) return null;
+  const root = sandboxTarballRoot();
+  await fs.promises.mkdir(root, { recursive: true, mode: 0o700 });
+  const tmp = path.join(root, crypto.randomUUID() + '.tmp');
+  await fs.promises.copyFile(source, tmp, fs.constants.COPYFILE_EXCL);
+  try {
+    const hash = crypto.createHash('sha256');
+    let bytes = 0;
+    for await (const chunk of fs.createReadStream(tmp)) {
+      bytes += chunk.length;
+      if (bytes > MAX_TARBALL_SIZE) throw new Error('SOURCE');
+      hash.update(chunk);
+    }
+    const key = hash.digest('hex') + '.tgz';
+    if (!staged.has(key)) fs.renameSync(tmp, path.join(root, key));
+    staged.set(key, (staged.get(key) || 0) + 1);
+    return key;
+  } finally { await fs.promises.unlink(tmp).catch(() => {}); }
+}
+function release(key) {
+  if (!key) return;
+  if (staged.get(key) > 1) return staged.set(key, staged.get(key) - 1);
+  staged.delete(key);
+  try { fs.unlinkSync(path.join(sandboxTarballRoot(), key)); } catch { /* already removed */ }
+}
+function exchange(request, signal) {
+  return new Promise((resolve, reject) => {
+    const b = Buffer.from(JSON.stringify(request));
+    if (b.length > 4096) return reject(new Error('FRAME'));
+    const n = Buffer.alloc(4);
+    n.writeUInt32BE(b.length);
+    const conn = net.createConnection({ path: socket, signal });
+    const chunks = [];
+    let total = 0;
+    conn.on('data', chunk => {
+      total += chunk.length;
+      if (total > max + 4100) conn.destroy(new Error('OUTPUT_LIMIT'));
+      else chunks.push(chunk);
+    });
+    conn.once('error', reject);
+    conn.once('end', () => {
+      try { resolve(unpack(Buffer.concat(chunks))); } catch (e) { reject(e); }
+    });
+    conn.once('close', () => reject(new Error('DISCONNECT')));
+    conn.end(Buffer.concat([n, b]));
+  });
+}
+
+// Present the same completion events to the existing report decoder.
+function launch(opts, state) {
+  const controller = new AbortController();
+  const proc = Object.assign(new EventEmitter(), {
+    stdout: new EventEmitter(), stderr: new EventEmitter(), kill: () => controller.abort()
+  });
+  active.add(proc);
+  (async () => {
+    const key = await stage(opts.scannedTarball);
+    try {
+      if (controller.signal.aborted) throw new Error('DISCONNECT');
+      const h = await exchange({ op: 'RunSandbox', v: 1, package: opts.packageName,
+        version: opts.version, tarballPath: key, mode: opts.mode, timeoutMs: opts.runTimeout,
+        offsetHours: opts.timeOffset / 3600000, session: state.session || null }, controller.signal);
+      if (state.session && state.session !== h.session) throw new Error('SESSION');
+      state.session = h.session;
+      proc.runId = h.runId;
+      Object.assign(opts.canaryTokens, h.tokens);
+      proc.stdout.emit('data', h.stdout);
+      proc.stderr.emit('data', h.stderr);
+      proc.emit('close', h.exitCode);
+    } finally { release(key); }
+  })().catch(e => proc.emit('error', e)).finally(() => active.delete(proc));
+  return proc;
+}
+function stopAll() {
+  const count = active.size;
+  for (const p of active) p.kill();
+  return count;
+}
+module.exports = { enabled, traces, launch, stopAll, unpack };

@@ -20,6 +20,7 @@ REMOTE_SHA=$(as_owner git rev-parse "origin/$BRANCH")
 
 if [ "$LOCAL_SHA" = "$REMOTE_SHA" ]; then
   bash scripts/fix-permissions.sh >> "$LOG_FILE" 2>&1
+  bash deploy/install-launcher.sh update >> "$LOG_FILE" 2>&1
   log "No update available (SHA: ${LOCAL_SHA:0:8})"
   exit 0
 fi
@@ -56,6 +57,7 @@ bash scripts/fix-permissions.sh >> "$LOG_FILE" 2>&1
 bash "$INSTALL_DIR/deploy/refresh-sandbox-image.sh" "$INSTALL_DIR" "$LOG_FILE" \
   || log "WARNING: sandbox image refresh failed (current image kept)"
 
+bash deploy/install-launcher.sh update >> "$LOG_FILE" 2>&1
 systemctl restart muaddib-monitor
 
 log "Update complete — muaddib-monitor restarted"

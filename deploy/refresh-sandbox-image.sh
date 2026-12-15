@@ -41,9 +41,20 @@ if ! "$DOCKER" build -q --label "muaddib.docker-tree=$TREE" -t "$IMAGE:candidate
   log "WARNING: build FAILED - keeping the current image"
   exit 1
 fi
+if [[ -f /etc/muaddib-launcher/profile ]]; then
+  exec 9<>/etc/muaddib-launcher/lock
+  flock -x -w 150 9 || exit 1
+fi
 if "$DOCKER" image inspect "$IMAGE" > /dev/null 2>&1; then
   "$DOCKER" tag "$IMAGE" "$IMAGE:previous" >> "$LOG_FILE" 2>&1
 fi
-"$DOCKER" tag "$IMAGE:candidate" "$IMAGE" >> "$LOG_FILE" 2>&1
+"$DOCKER" tag "$IMAGE:candidate" "$IMAGE" >> "$LOG_FILE" 2>&1 || exit 1
+if [[ -f /etc/muaddib-launcher/profile ]]; then
+  pin=$("$DOCKER" image inspect --format '{{.Id}}' "$IMAGE") || exit 1
+  [[ $pin =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+  cp /etc/muaddib-launcher/image /etc/muaddib-launcher/image.previous || exit 1
+  printf '%s\n' "$pin" > /etc/muaddib-launcher/image.new || exit 1
+  mv -f /etc/muaddib-launcher/image.new /etc/muaddib-launcher/image || exit 1
+fi
 log "rebuilt (docker/ tree ${TREE:0:12}; previous image kept as $IMAGE:previous)"
 exit 0

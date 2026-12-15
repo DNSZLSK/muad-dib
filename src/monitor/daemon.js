@@ -24,6 +24,7 @@ const os = require('os');
 const { cleanupStagedTarballs } = require('../sandbox/tarball-staging.js');
 const v8 = require('v8');
 const { isDockerAvailable, SANDBOX_CONCURRENCY_MAX, killAllSandboxContainers } = require('../sandbox/index.js');
+const launcher = require('../sandbox/launcher');
 const { banner } = require('../utils.js');
 const { setVerboseMode, isSandboxEnabled, isCanaryEnabled, isLlmDetectiveEnabled, getLlmDetectiveMode, DOWNLOADS_CACHE_TTL } = require('./classify.js');
 const { loadState, saveState, loadDailyStats, saveDailyStats, purgeTarballCache, isDailyReportDue, atomicWriteFileSync, saveNpmSeq, ALERTS_FILE, runStateMigrations, loadRecentlyScanned, saveRecentlyScanned } = require('./state.js');
@@ -379,6 +380,7 @@ function cleanupOrphanTmpDirs() {
 }
 
 function cleanupOrphanContainers() {
+  if (launcher.enabled()) return;
   // Instrumented (2026-07-09): `docker ps` + a sequential `docker rm -f` per orphan
   // (10s timeout EACH, count unbounded) is a synchronous main-thread op. Name it so a
   // concurrent lag stall attributes here instead of op:null (event-loop-monitor.js).
@@ -411,6 +413,7 @@ function cleanupOrphanContainers() {
  * Removes directories older than maxAgeMs (default: 1h).
  */
 function cleanupRunscOrphans(maxAgeMs = 3600_000) {
+  if (launcher.enabled()) return 0;
   const runscDir = require('../sandbox/gvisor-parser.js').gvisorLogDir();
   // Instrumented (2026-07-09): readdir + per-entry statSync + recursive rmSync over
   // /tmp/runsc is a synchronous main-thread op that blocks the poll loop (RSS breaker,
@@ -784,6 +787,7 @@ const MEM_TREND_FILE = dataPath('mem-trend.jsonl');
 const MEM_TREND_MAX_BYTES = 5 * 1024 * 1024; // bounded: truncate-rotate past 5MB
 
 function countRunscDirs() {
+  if (launcher.enabled()) return 0;
   try {
     const dir = require('../sandbox/gvisor-parser.js').gvisorLogDir();
     return fs.existsSync(dir) ? fs.readdirSync(dir).length : 0;
@@ -927,9 +931,9 @@ async function startMonitor(options, stats, dailyAlerts, recentlyScanned, downlo
 
   // Check sandbox availability
   if (isSandboxEnabled()) {
-    sandboxAvailableRef.value = isDockerAvailable();
+    sandboxAvailableRef.value = launcher.enabled() || isDockerAvailable();
     if (sandboxAvailableRef.value) {
-      console.log('[MONITOR] Docker detected — sandbox enabled for HIGH/CRITICAL findings');
+      console.log(launcher.enabled() ? '[MONITOR] Sandbox launcher selected' : '[MONITOR] Docker detected — sandbox enabled for HIGH/CRITICAL findings');
     } else {
       console.log('[MONITOR] WARNING: Docker not available — running static analysis only');
     }

@@ -78,18 +78,7 @@ else
   useradd --system --shell /usr/sbin/nologin --home-dir "$INSTALL_DIR" "$SERVICE_USER"
   echo "  User '${SERVICE_USER}' created."
 fi
-# SECURITY (E2) — root-equivalence warning. Membership of the `docker` group is equivalent to
-# root: any member can `docker run -v /:/host …` and read/write the host root FS. The monitor
-# needs to launch the analysis sandbox (`docker run`), which is why this is here — but it means
-# a compromise of the muaddib process (e.g. a parser/scanner exploit on a hostile package)
-# escalates to host root. There is no safe one-line fix:
-#   - Proper remediation: run the sandbox under ROOTLESS Docker or Podman as muaddib (containers
-#     in a user namespace cannot map host root). Needs subuid/subgid, linger, DOCKER_HOST rewrite,
-#     and re-testing the sandbox (gVisor/runsc, canaries, network).
-#   - Interim: a docker authz plugin (e.g. opa-docker-authz) denying host bind-mounts.
-# Until one of those is set up and TESTED on the VPS, this line stays (removing it breaks the
-# sandbox). Tracked as infra tech debt — do NOT silently drop it.
-usermod -aG docker "$SERVICE_USER"
+# Sandbox submissions are configured separately from the service account.
 
 # --- 4. Clone repository ---
 id ubuntu >/dev/null
@@ -126,6 +115,7 @@ cp "$INSTALL_DIR/deploy/${SCRAPE_SERVICE}" /etc/systemd/system/
 cp "$INSTALL_DIR/deploy/${SCRAPE_TIMER}" /etc/systemd/system/
 cp "$INSTALL_DIR/deploy/${SCRAPE_LIGHT_SERVICE}" /etc/systemd/system/
 cp "$INSTALL_DIR/deploy/${SCRAPE_LIGHT_TIMER}" /etc/systemd/system/
+bash "$INSTALL_DIR/deploy/install-launcher.sh" install
 systemctl daemon-reload
 systemctl enable "$SERVICE_FILE"
 systemctl start "$SERVICE_FILE"
