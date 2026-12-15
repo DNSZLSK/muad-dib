@@ -33,6 +33,7 @@ const {
 } = require('../canary-tokens.js');
 
 const { NPM_PACKAGE_REGEX } = require('../shared/constants.js');
+const launcher = require('./launcher');
 const { analyzePreloadLog } = require('./analyzer.js');
 const { classifyDomain } = require('./network-allowlist.js');
 const { prepareScannedTarball } = require('./tarball-staging.js');
@@ -140,6 +141,7 @@ const _liveContainers = new Set();
  * EMERGENCY level.
  */
 function killAllSandboxContainers() {
+  if (launcher.enabled()) return launcher.stopAll();
   const names = Array.from(_liveContainers);
   for (const name of names) {
     try { dockerSync('rm', { container: name }, () => execFileSync('docker', ['rm', '-f', name], { stdio: 'pipe', timeout: 5000 })); } catch { /* already gone */ }
@@ -643,6 +645,10 @@ function generateFakeHostname() {
 // ── Run single sandbox execution ──
 
 async function runSingleSandbox(packageName, options = {}) {
+  const managed = launcher.enabled();
+  if (managed && (options.local || !options.version || options.strict || !options.canaryTokens)) {
+    return inconclusiveResult('Unsupported launcher profile');
+  }
   const strict = options.strict || false;
   const canaryTokens = options.canaryTokens || null;
   const local = options.local || false;
@@ -657,7 +663,7 @@ async function runSingleSandbox(packageName, options = {}) {
   const runLabel = oneLine(version ? `${displayName}@${version}` : displayName, 120);
   const timeOffset = options.timeOffset || 0;
   const runTimeout = options.runTimeout || CONTAINER_TIMEOUT;
-  const gvisorMode = options.gvisor || false;
+  const gvisorMode = managed || options.gvisor || false;
   const signal = options.signal || null;
   const scannedTarball = version ? (options.scannedTarball || null) : null;
 
@@ -687,6 +693,7 @@ async function runSingleSandbox(packageName, options = {}) {
     // `docker kill` alone leaves the container record, and under gVisor the runsc
     // sandbox can survive it — rm -f reaps both. --rm makes this a no-op on clean exit.
     const killContainer = () => {
+      if (managed) return proc.kill();
       try { dockerSync('kill', { container: containerName }, () => execFileSync('docker', ['kill', containerName], { stdio: 'pipe', timeout: 5000 })); } catch { /* may be gone */ }
       try { dockerSync('rm', { container: containerName }, () => execFileSync('docker', ['rm', '-f', containerName], { stdio: 'pipe', timeout: 5000 })); } catch { /* already removed */ }
     };
@@ -719,14 +726,16 @@ async function runSingleSandbox(packageName, options = {}) {
 
     const fakeHostname = generateFakeHostname();
 
-    const dockerArgs = buildDockerArgs({
+    const dockerArgs = managed ? null : buildDockerArgs({
       strict, canaryTokens, timeOffset, gvisorMode,
       containerName, fakeHostname, local, localAbsPath, packageName, mode, version, scannedTarball,
       upstreamDns: resolveSandboxUpstreamDns()
     });
 
-    const proc = spawn('docker', dockerArgs);
-    _liveContainers.add(containerName);
+    const proc = managed
+      ? launcher.launch({ packageName, version, mode, runTimeout, timeOffset, scannedTarball, canaryTokens }, options.launcherState || {})
+      : spawn('docker', dockerArgs);
+    if (!managed) _liveContainers.add(containerName);
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
     let gvisorContainerId = null;
 
@@ -743,7 +752,7 @@ async function runSingleSandbox(packageName, options = {}) {
       stderr += data.toString();
 
       // Capture container ID for gVisor log retrieval (once, while container is running)
-      if (gvisorMode && !gvisorContainerId) {
+      if (!managed && gvisorMode && !gvisorContainerId) {
         try {
           gvisorContainerId = dockerSync('inspect', { container: containerName }, () => execFileSync('docker', ['inspect', '--format={{.Id}}', containerName], {
             encoding: 'utf8', stdio: 'pipe', timeout: 5000
@@ -764,6 +773,7 @@ async function runSingleSandbox(packageName, options = {}) {
     });
 
     proc.on('close', (code) => {
+      if (managed) gvisorContainerId = proc.runId;
       if (pendingLine.includes('[SANDBOX]')) console.log(pendingLine.trim());
       clearTimeout(timer);
 
@@ -804,6 +814,7 @@ async function runSingleSandbox(packageName, options = {}) {
       try {
         const REPORT_DELIMITER = '---MUADDIB-REPORT-START---';
         const delimIdx = stdout.lastIndexOf(REPORT_DELIMITER);
+        if (managed && delimIdx < 0) throw new Error('Missing report delimiter');
         let jsonStr;
         if (delimIdx !== -1) {
           // Reliable: use delimiter to skip any package output before the report
@@ -818,6 +829,9 @@ async function runSingleSandbox(packageName, options = {}) {
           jsonStr = stdout.substring(jsonStart, jsonEnd + 1);
         }
         report = syncStep('sandbox:parse-report', { bytes: jsonStr.length }, () => JSON.parse(jsonStr));
+        if (managed && (!report || typeof report !== 'object' || Array.isArray(report) || !report.network || !report.processes)) {
+          throw new Error('Invalid launcher report');
+        }
         if (local && report) {
           report.package = displayName;
         }
@@ -866,7 +880,7 @@ async function runSingleSandbox(packageName, options = {}) {
       // sandbox-runner.sh skips strace/tcpdump in gVisor mode, so file access,
       // connections, and process data come from gVisor's kernel-level tracing.
       if (gvisorMode && gvisorContainerId) {
-        const gvisorLogDir = resolveGvisorLogDir();
+        const gvisorLogDir = managed ? launcher.traces : resolveGvisorLogDir();
         const parseStart = Date.now();
         const gvisorData = syncStep('sandbox:gvisor-parse', { container: gvisorContainerId }, () => parseGvisorLogs(gvisorContainerId, gvisorLogDir));
         const parseMs = Date.now() - parseStart; // synchronous on the main thread: logged to watch it
@@ -917,7 +931,7 @@ async function runSingleSandbox(packageName, options = {}) {
         }
 
         // Cleanup gVisor logs to prevent disk fill
-        syncStep('sandbox:gvisor-cleanup', { container: gvisorContainerId }, () => cleanupGvisorLogs(gvisorContainerId, gvisorLogDir));
+        if (!managed) syncStep('sandbox:gvisor-cleanup', { container: gvisorContainerId }, () => cleanupGvisorLogs(gvisorContainerId, gvisorLogDir));
       }
 
       const { score, findings } = scoreFindings(report);
@@ -1004,6 +1018,10 @@ async function runSingleSandbox(packageName, options = {}) {
 
     proc.on('error', (err) => {
       clearTimeout(timer);
+      if (managed) {
+        resolve(unusableRunResult('launcher_error', 'Sandbox launcher incomplete', err.message, runLabel));
+        return;
+      }
       if (err.code === 'ENOENT') {
         console.log('[SANDBOX] Docker not found. Please install Docker.');
       } else {
@@ -1017,6 +1035,11 @@ async function runSingleSandbox(packageName, options = {}) {
 // ── Multi-run sandbox orchestrator ──
 
 async function runSandbox(packageName, options = {}) {
+  const managed = launcher.enabled();
+  const launcherState = {};
+  if (managed && (options.local || options.strict || options.canary === false || !options.version || !NPM_PACKAGE_REGEX.test(packageName))) {
+    return inconclusiveResult('Unsupported launcher profile');
+  }
   const cleanResult = { score: 0, severity: 'CLEAN', findings: [], raw_report: null, suspicious: false };
 
   const strict = options.strict || false;
@@ -1050,7 +1073,7 @@ async function runSandbox(packageName, options = {}) {
     }
   }
 
-  if (!isDockerAvailable()) {
+  if (!managed && !isDockerAvailable()) {
     console.log('[SANDBOX] Docker is not installed or not running. Skipping.');
     return cleanResult;
   }
@@ -1058,7 +1081,7 @@ async function runSandbox(packageName, options = {}) {
   // Detect sandbox runtime (gVisor or default Docker/runc). The decision is a pure,
   // unit-tested function (resolveSandboxRuntime); here we act on it. isGvisorAvailable()
   // is memoized, so this is a per-process `docker info`, not a per-scan one.
-  const rt = resolveSandboxRuntime(process.env, isGvisorAvailable());
+  const rt = managed ? { useGvisor: true } : resolveSandboxRuntime(process.env, isGvisorAvailable());
   const useGvisor = rt.useGvisor;
   if (rt.refuse) {
     // Fail CLOSED: operator set MUADDIB_REQUIRE_GVISOR but runsc is unavailable. Do NOT
@@ -1091,8 +1114,7 @@ async function runSandbox(packageName, options = {}) {
   // Generate canary tokens for this sandbox session
   let canaryTokens = null;
   if (canaryEnabled) {
-    const canary = generateCanaryTokens();
-    canaryTokens = canary.tokens;
+    canaryTokens = managed ? {} : generateCanaryTokens().tokens;
   }
 
   const mode = strict ? 'strict' : 'permissive';
@@ -1133,6 +1155,7 @@ async function runSandbox(packageName, options = {}) {
       console.log(`[SANDBOX] Run ${i + 1}/${TIME_OFFSETS.length} (${label})...`);
 
       const runResult = await runSingleSandbox(packageName, {
+        launcherState,
         strict,
         canaryTokens,
         local,

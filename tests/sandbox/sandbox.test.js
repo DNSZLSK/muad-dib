@@ -1617,6 +1617,9 @@ async function runSandboxTests() {
       assert(real > 0 && real < line.indexOf('forged'), 'the real package comes first: ' + line);
     });
   }
+  test('Sandbox submission transport and unavailable launcher', () => {
+    require('node:child_process').execFileSync(process.execPath, [path.join(__dirname, '../integration/launcher.cjs')], { timeout: 30000 });
+  });
 }
 
 module.exports = { runSandboxTests };
