@@ -125,6 +125,7 @@ const { runScannedTarballMountTests } = require('./sandbox/scanned-tarball-mount
 const { runTarballStagingTests } = require('./sandbox/tarball-staging.test');
 const { runTestHarnessTests } = require('./unit/test-harness.test');
 const { runRemovedVersionTests } = require('./sandbox/removed-version.test');
+const { runReportBoundsTests } = require('./sandbox/report-bounds.test');
 const { runPreloadTests } = require('./unit/preload.test');
 const { runSandboxSafeDomainsTests } = require('./unit/sandbox-safe-domains.test');
 const { runRegistryFixturesTests } = require('./unit/registry-fixtures.test');
@@ -310,6 +311,7 @@ async function timed(name, fn) {
   await timed('scanned-tarball-mount', runScannedTarballMountTests);
   await timed('tarball-staging', runTarballStagingTests);
   await timed('removed-version', runRemovedVersionTests);
+  await timed('report-bounds', runReportBoundsTests);
   await timed('preload', runPreloadTests);
   await timed('sandbox-safe-domains', runSandboxSafeDomainsTests);
   await timed('registry-fixtures', runRegistryFixturesTests);

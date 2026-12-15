@@ -38,6 +38,7 @@ type header struct {
 	Stdout   int               `json:"stdout"`
 	Stderr   int               `json:"stderr"`
 	Tokens   map[string]string `json:"tokens"`
+	Volume   volume            `json:"-"`
 }
 
 func peer(c *net.UnixConn) int {
@@ -97,10 +98,13 @@ func serveFor(c *net.UnixConn, run executor, limit time.Duration) {
 	start := time.Now()
 	h := header{V: 1, RunID: id(16), Status: "refused", Reason: "PEER"}
 	var out, err []byte
+	var r request
+	accepted := false
 	defer func() {
 		h.Duration = time.Since(start).Milliseconds()
 		h.Stdout = len(out)
 		h.Stderr = len(err)
+		logDecision(h, r, accepted, int64(len(out)), int64(len(err)))
 		b, _ := json.Marshal(h)
 		if len(b) > 4096 {
 			return
@@ -121,6 +125,7 @@ func serveFor(c *net.UnixConn, run executor, limit time.Duration) {
 		h.Reason = reason
 		return
 	}
+	accepted = true
 	var slot string
 	select {
 	case slot = <-slots:
@@ -170,6 +175,22 @@ func serveFor(c *net.UnixConn, run executor, limit time.Duration) {
 	} else if h.Reason == "SOURCE" || h.Reason == "IMAGE" || h.Reason == "RUNTIME" {
 		h.Status = "refused"
 	}
+}
+
+// logDecision writes one journal line per request: what ran, how it ended and how many
+// bytes the container wrote per stream. Package and version only once the request passed
+// validation (their syntax is then restricted); never the output itself.
+func logDecision(h header, r request, accepted bool, out, err int64) {
+	name, ver := "-", "-"
+	if accepted {
+		name, ver = r.Package, r.Version
+	}
+	reason := h.Reason
+	if reason == "" {
+		reason = "-"
+	}
+	log.Printf("decision run=%s package=%s version=%s status=%s reason=%s duration_ms=%d stdout_bytes=%d stderr_bytes=%d rejected_frame=%d",
+		h.RunID, name, ver, h.Status, reason, h.Duration, max(out, h.Volume.Read[0]), max(err, h.Volume.Read[1]), h.Volume.Rejected)
 }
 
 // Publish syscall rows only. Never share Docker diagnostics or the global log tree.

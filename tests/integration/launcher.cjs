@@ -119,3 +119,42 @@ test('without opt-in runSandbox probes Docker and never opens the launcher socke
     else process.env.MUADDIB_LAUNCHER = original;
   }
 });
+
+// A report is about 10 KB at most on real packages (66 measured, compact report, max 10 368
+// bytes): output over the 1 MiB limit has no legitimate cause. It is a scored HIGH result
+// that alerts on its own, never a neutral INCONCLUSIVE a package could use to hide.
+async function runWith(t, respond) {
+  const net = require('node:net');
+  const { Duplex } = require('node:stream');
+  const original = process.env.MUADDIB_LAUNCHER;
+  t.mock.method(net, 'createConnection', () => new Duplex({
+    read() {},
+    write(b, enc, cb) { respond(this); cb(); }
+  }));
+  process.env.MUADDIB_LAUNCHER = '1';
+  try {
+    return await runSandbox('fixture', { version: '1.0.0', maxRuns: 1 });
+  } finally {
+    if (original === undefined) delete process.env.MUADDIB_LAUNCHER;
+    else process.env.MUADDIB_LAUNCHER = original;
+  }
+}
+const incomplete = reason => ({ ...header, status: 'incomplete', reason, exitCode: null, tokens: null, stdout: 0, stderr: 0 });
+
+test('output over the launcher limit is a HIGH finding that alerts alone', async t => {
+  const r = await runWith(t, s => { s.push(wire(incomplete('OUTPUT_LIMIT'), '')); s.push(null); });
+  assert.ok(r.score >= 20, 'must reach the alert threshold alone, got ' + r.score);
+  assert.equal(r.inconclusive, undefined);
+  assert.ok(r.findings.some(f => f.type === 'output_limit' && f.severity === 'HIGH'), JSON.stringify(r.findings));
+});
+
+test('output over the client bound is the same HIGH finding', async t => {
+  const r = await runWith(t, s => { s.push(Buffer.alloc(1024 * 1024 + 8192)); s.push(null); });
+  assert.ok(r.score >= 20 && r.findings.some(f => f.type === 'output_limit'), JSON.stringify(r.findings));
+});
+
+test('another incomplete reason stays INCONCLUSIVE', async t => {
+  const r = await runWith(t, s => { s.push(wire(incomplete('ENGINE'), '')); s.push(null); });
+  assert.equal(r.score, -1);
+  assert.ok(!r.findings.some(f => f.type === 'output_limit'));
+});

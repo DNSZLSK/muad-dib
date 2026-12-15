@@ -186,6 +186,21 @@ function unusableRunResult(kind, reason, evidence, label) {
   };
 }
 
+// Output over the launcher limit (1 MiB, launcher/engine.go maxOutput; the client bound in
+// src/sandbox/launcher.js). The report is bounded by construction (docker/sandbox-runner.sh,
+// 5a): on 66 real packages the compact report and the logs were 10 368 bytes at most. Output
+// over the limit has no legitimate cause, so it is a scored result that alerts on its own,
+// never an INCONCLUSIVE run a package could provoke to escape the analysis.
+const OUTPUT_LIMIT_SCORE = 60;
+function launcherFailureResult(err, label) {
+  if (/^(?:launcher )?OUTPUT_LIMIT$/.test(String(err && err.message))) {
+    const findings = [{ type: 'output_limit', severity: 'HIGH', detail: 'Sandbox output exceeded the launcher limit (1 MiB)', evidence: 'OUTPUT_LIMIT' }];
+    console.log(`[SANDBOX] Run result: package=${label} score=${OUTPUT_LIMIT_SCORE} severity=${getSeverity(OUTPUT_LIMIT_SCORE)} findings: ${formatSandboxFindings(findings)}`);
+    return { score: OUTPUT_LIMIT_SCORE, severity: getSeverity(OUTPUT_LIMIT_SCORE), findings, raw_report: null, suspicious: true };
+  }
+  return unusableRunResult('launcher_error', 'Sandbox launcher incomplete', err.message, label);
+}
+
 // ── Journal lines for sandbox results ──
 // Finding details and evidence carry strings the analyzed package chose (paths, hosts,
 // request bodies): control characters become spaces so one result is one journal line.
@@ -670,6 +685,8 @@ async function runSingleSandbox(packageName, options = {}) {
   return new Promise((_resolve) => {
     let stdout = '';
     let stderr = '';
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
     let timedOut = false;
     let settled = false;
     let timer = null;
@@ -743,12 +760,14 @@ async function runSingleSandbox(packageName, options = {}) {
     timer = setTimeout(() => triggerKill(`Timeout (${runTimeout / 1000}s)`), runTimeout);
 
     proc.stdout.on('data', (data) => {
+      stdoutBytes += data.length;
       stdout += data.toString();
     });
 
     // Docker can split one progress event across several chunks.
     let pendingLine = '';
     proc.stderr.on('data', (data) => {
+      stderrBytes += data.length;
       stderr += data.toString();
 
       // Capture container ID for gVisor log retrieval (once, while container is running)
@@ -776,6 +795,8 @@ async function runSingleSandbox(packageName, options = {}) {
       if (managed) gvisorContainerId = proc.runId;
       if (pendingLine.includes('[SANDBOX]')) console.log(pendingLine.trim());
       clearTimeout(timer);
+      // Every run, clean or not: the output size measured in production (OUTPUT_LIMIT).
+      console.log(`[SANDBOX] Run output: package=${runLabel} stdout_bytes=${stdoutBytes} stderr_bytes=${stderrBytes}`);
 
       // TIMEOUT FIRST: docker kill causes non-zero exit (code 137/SIGKILL),
       // must check before Docker error handler to avoid returning CLEAN on timeout
@@ -1011,7 +1032,7 @@ async function runSingleSandbox(packageName, options = {}) {
       const result = { score: finalScore, severity, findings, raw_report: report, suspicious: finalScore > 0 };
       // One line per run with a positive score: the findings were kept nowhere but in the
       // follow-up webhook (top 5), so a sandbox-driven alert could not be reviewed from the host.
-      if (finalScore > 0) console.log(`[SANDBOX] Run result: package=${runLabel} score=${finalScore} severity=${severity} findings: ${formatSandboxFindings(findings)}`);
+      if (finalScore > 0) console.log(`[SANDBOX] Run result: package=${runLabel} score=${finalScore} severity=${severity} stdout_bytes=${stdoutBytes} stderr_bytes=${stderrBytes} findings: ${formatSandboxFindings(findings)}`);
 
       resolve(result);
     });
@@ -1019,7 +1040,7 @@ async function runSingleSandbox(packageName, options = {}) {
     proc.on('error', (err) => {
       clearTimeout(timer);
       if (managed) {
-        resolve(unusableRunResult('launcher_error', 'Sandbox launcher incomplete', err.message, runLabel));
+        resolve(launcherFailureResult(err, runLabel));
         return;
       }
       if (err.code === 'ENOENT') {
@@ -1309,6 +1330,13 @@ function scoreFindings(report) {
       findings.push({ type: 'suspicious_filesystem', severity: 'HIGH', detail: `File created in /tmp: ${file}`, evidence: file });
     }
   }
+  // The runner bounds the filesystem lists (docker/sandbox-runner.sh, 5a) and keeps the
+  // paths scored above first: a truncated list cannot hide them, but it is never silent.
+  if (report.filesystem?.truncated === true) {
+    score += 10;
+    const total = Number.isSafeInteger(report.filesystem.created_total) ? report.filesystem.created_total : 'unknown';
+    findings.push({ type: 'report_truncated', severity: 'MEDIUM', detail: `Filesystem changes truncated in the report (${total} files created)`, evidence: `created_total=${total}` });
+  }
 
   // 4a. DNS queries — classify via network allowlist
   for (const domain of (report.network?.dns_queries || [])) {
@@ -1575,4 +1603,4 @@ function displayResults(result) {
   }
 }
 
-module.exports = { buildSandboxImage, runSandbox, runSingleSandbox, buildDockerArgs, incompleteRunReasons, isSafeVersion, pickUpstreamNameserver, resolveSandboxUpstreamDns, generateFakeHostname, scoreFindings, generateNetworkReport, EXFIL_PATTERNS, SAFE_DOMAINS, getSeverity, displayResults, isDockerAvailable, imageExists, isGvisorAvailable, resolveSandboxRuntime, STATIC_CANARY_TOKENS, detectStaticCanaryExfiltration, analyzePreloadLog, TIME_OFFSETS, SAFE_SANDBOX_CMDS, SANDBOX_CONCURRENCY_MAX, acquireSandboxSlot, tryAcquireSandboxSlot, releaseSandboxSlot, resetSandboxLimiter, getSandboxSemaphore, killAllSandboxContainers, formatSandboxFindings, allRunsInconclusiveFinding, inconclusiveRunReason };
+module.exports = { buildSandboxImage, runSandbox, runSingleSandbox, buildDockerArgs, incompleteRunReasons, isSafeVersion, pickUpstreamNameserver, resolveSandboxUpstreamDns, generateFakeHostname, scoreFindings, generateNetworkReport, EXFIL_PATTERNS, SAFE_DOMAINS, getSeverity, displayResults, isDockerAvailable, imageExists, isGvisorAvailable, resolveSandboxRuntime, STATIC_CANARY_TOKENS, detectStaticCanaryExfiltration, analyzePreloadLog, TIME_OFFSETS, SAFE_SANDBOX_CMDS, SANDBOX_CONCURRENCY_MAX, acquireSandboxSlot, tryAcquireSandboxSlot, releaseSandboxSlot, resetSandboxLimiter, getSandboxSemaphore, killAllSandboxContainers, formatSandboxFindings, allRunsInconclusiveFinding, inconclusiveRunReason, launcherFailureResult };

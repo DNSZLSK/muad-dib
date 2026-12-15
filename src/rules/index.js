@@ -1998,6 +1998,26 @@ const RULES = {
     ],
     mitre: 'T1041'
   },
+  sandbox_report_truncated: {
+    id: 'MUADDIB-SANDBOX-017',
+    name: 'Sandbox: Filesystem Report Truncated',
+    severity: 'MEDIUM',
+    confidence: 'medium',
+    domain: 'malware',
+    description: 'Package created more files outside its install directory than the sandbox report keeps. The paths the scoring uses are always kept; the rest is truncated.',
+    references: ['https://attack.mitre.org/techniques/T1562/'],
+    mitre: 'T1562'
+  },
+  sandbox_output_limit: {
+    id: 'MUADDIB-SANDBOX-018',
+    name: 'Sandbox: Output Over the Launcher Limit',
+    severity: 'HIGH',
+    confidence: 'medium',
+    domain: 'malware',
+    description: 'The sandbox run wrote more than the 1 MiB launcher limit. The report is bounded by construction (about 10 KB at most on 66 real packages), so this has no legitimate cause: an attempt to make the analysis fail.',
+    references: ['https://attack.mitre.org/techniques/T1562/'],
+    mitre: 'T1562'
+  },
 
   // Entropy detections
   high_entropy_string: {

@@ -18,7 +18,7 @@ func TestStreams(t *testing.T) {
 			binary.Write(&b, binary.BigEndian, uint32(n))
 			b.Write(bytes.Repeat([]byte{255}, n))
 		}
-		a, e, r := streams(&b)
+		a, e, _, r := streams(&b)
 		if size > 1<<20 {
 			if r != "OUTPUT_LIMIT" || a != nil || e != nil {
 				t.Fatal(r)
@@ -28,7 +28,7 @@ func TestStreams(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{"x", "\x01\x00\x00\x00\x00\x00\x00\x01", "\x03abcdefg"} {
-		if _, _, r := streams(strings.NewReader(bad)); r != "ENGINE" {
+		if _, _, _, r := streams(strings.NewReader(bad)); r != "ENGINE" {
 			t.Fatal(r)
 		}
 	}

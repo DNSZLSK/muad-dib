@@ -30,7 +30,9 @@ COPY mock-network.js /opt/mock-network.js
 RUN mkdir -p /sandbox/install && chown sandboxuser:sandboxuser /sandbox/install
 
 # Pre-bake filesystem baseline for diff (avoids find / at runtime)
-RUN find / -type f 2>/dev/null | sort > /opt/fs-baseline.txt
+# Same expression as the snapshot after install in sandbox-runner.sh (/proc and /sys are
+# kernel views, not files a package creates).
+RUN find / \( -path /proc -o -path /sys \) -prune -o -type f -print 2>/dev/null | sort > /opt/fs-baseline.txt
 
 # Entrypoint runs as root for iptables/tcpdump/dmesg access.
 # npm install is dropped to sandboxuser via su in sandbox-runner.sh.

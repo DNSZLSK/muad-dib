@@ -1600,6 +1600,27 @@ async function runSandboxTests() {
       assert(/\[SANDBOX\] Run result: package=left-pad@1\.3\.0 score=\d+/.test(line), 'line: ' + line);
     });
 
+    // Output size of every run, clean or not (the run result line is written only when the
+    // score is positive): the measure behind the OUTPUT_LIMIT severity, taken in production.
+    await asyncTest('SANDBOX-LOG: every run logs its output size in bytes, clean runs included', async () => {
+      const lines = [];
+      const report = reportWith({});
+      const out = '---MUADDIB-REPORT-START---\n' + report + '\n';
+      const err = '[SANDBOX] step é\n';
+      const r = await runWithFakeDocker((p) => { p.stderr.emit('data', Buffer.from(err)); p.stdout.emit('data', Buffer.from(out)); p.emit('close', 0); }, { lines, version: '1.3.0' });
+      assert(r.score === 0, 'precondition: a clean run, got ' + r.score);
+      const line = lineOf(lines, /\[SANDBOX\] Run output:/);
+      assert(line === `[SANDBOX] Run output: package=left-pad@1.3.0 stdout_bytes=${Buffer.byteLength(out)} stderr_bytes=${Buffer.byteLength(err)}`, 'missing Run output line, got ' + JSON.stringify(line));
+    });
+
+    await asyncTest('SANDBOX-LOG: the run result line carries the output size', async () => {
+      const lines = [];
+      const out = '---MUADDIB-REPORT-START---\n' + reportWith({ processes: { spawned: [{ command: '/usr/bin/curl', pid: 7 }] } }) + '\n';
+      await runWithFakeDocker((p) => { p.stdout.emit('data', Buffer.from(out)); p.emit('close', 0); }, { lines, version: '1.3.0' });
+      assert(lineOf(lines, /\[SANDBOX\] Run output:/).endsWith(`stdout_bytes=${Buffer.byteLength(out)} stderr_bytes=0`), 'missing Run output line');
+      assert(new RegExp(`\\[SANDBOX\\] Run result: package=left-pad@1\\.3\\.0 score=\\d+ severity=\\w+ stdout_bytes=${Buffer.byteLength(out)} stderr_bytes=0 findings: `).test(lineOf(lines, /Run result:/)), 'line: ' + lineOf(lines, /Run result:/));
+    });
+
     await asyncTest('SANDBOX-LOG: a container that dies without a report logs its package and exit code', async () => {
       const lines = [];
       await runWithFakeDocker((p) => p.emit('close', 137), { lines, version: '1.3.0' });
