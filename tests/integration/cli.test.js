@@ -134,18 +134,7 @@ async function runCliTests() {
     assertIncludes(output, 'PARANOID', 'Should enable paranoid mode');
   });
 
-  test('CLI-EXT: interactive mode errors without TTY', () => {
-    // Running muaddib with no command + piped stdin triggers interactiveMenu -> catch
-    let threw = false;
-    try {
-      execSync(`node "${BIN}"`, { encoding: 'utf8', timeout: 15000, input: '\n', stdio: ['pipe', 'pipe', 'pipe'] });
-    } catch (e) {
-      threw = true;
-      const output = (e.stdout || '') + (e.stderr || '');
-      assert(output.length > 0, 'Should produce error output without a TTY');
-    }
-    assert(threw, 'The interactive menu must exit non-zero when stdin is not a TTY');
-  });
+  require('./interactive.cjs').runMenuTests(test);
 
   test('CLI-EXT: diff between two refs produces a diff report', () => {
     // Build a self-contained 2-commit git repo so HEAD~1 always resolves — the

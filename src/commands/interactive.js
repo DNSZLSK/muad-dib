@@ -30,7 +30,7 @@ const { initHooks } = require('../hooks-init.js');
 const { banner } = require('../utils.js');
 
 async function interactiveMenu() {
-  const { select, input, confirm } = await import('@inquirer/prompts');
+  const { select, input, confirm } = require('./prompts.js');
 
   console.log('\n' + banner([
     "MUAD'DIB - npm & PyPI Supply Chain Hunter",

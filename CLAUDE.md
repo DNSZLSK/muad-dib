@@ -71,7 +71,7 @@ For full technical details on each scanner, scoring system, sandbox, IOC system,
 
 ## Key Constraints
 
-- **No external runtime deps** beyond what's in package.json (acorn, acorn-walk, js-yaml, adm-zip, @inquirer/prompts, web-tree-sitter). The `web-tree-sitter` dep loads the vendored `src/vendor/tree-sitter-python.wasm` (449 KB, SHA-256 audited via `src/vendor/tree-sitter-python.wasm.sha256`) for the PYAST scanner.
+- **No external runtime deps** beyond what's in package.json (acorn, acorn-walk, js-yaml, adm-zip, web-tree-sitter). The `web-tree-sitter` dep loads the vendored `src/vendor/tree-sitter-python.wasm` (449 KB, SHA-256 audited via `src/vendor/tree-sitter-python.wasm.sha256`) for the PYAST scanner.
 - **Windows paths:** Always use `path.relative()` for file references in threats; never shell `!` in scripts
 - **Symlink protection:** `findFiles` uses `lstatSync` + inode tracking (maxDepth fallback on Windows where ino=0)
 - **Python typosquat false positives:** Typosquat check must skip packages that ARE in the popular list to avoid false positives (flask<->black)

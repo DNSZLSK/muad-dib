@@ -268,10 +268,16 @@ async function runUtilsTests() {
 
   // --- isPromptCancellation ---
 
-  test('UTILS: isPromptCancellation detects inquirer Ctrl-C', () => {
+  test('UTILS: isPromptCancellation detects the prompt Ctrl-C error', () => {
     const { isPromptCancellation } = require('../src/utils.js');
-    assert(isPromptCancellation({ name: 'ExitPromptError' }) === true, 'ExitPromptError by name');
-    assert(isPromptCancellation(new Error('User force closed the prompt with SIGINT')) === true, 'SIGINT message');
+    assert(isPromptCancellation(new Error('SIGINT')) === true, 'Ctrl-C in a prompt is a cancellation');
+  });
+
+  test('UTILS: isPromptCancellation ignores Inquirer errors and closed input', () => {
+    const { isPromptCancellation } = require('../src/utils.js');
+    assert(isPromptCancellation({ name: 'ExitPromptError', message: '' }) === false, 'ExitPromptError is no longer a cancellation');
+    assert(isPromptCancellation(new Error('User force closed the prompt')) === false, 'force closed without SIGINT is not a cancellation');
+    assert(isPromptCancellation(new Error('Input closed')) === false, 'EOF stays an error');
   });
 
   test('UTILS: isPromptCancellation is false for ordinary errors', () => {
