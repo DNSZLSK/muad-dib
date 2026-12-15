@@ -32,7 +32,7 @@ function bash(cmd) {
 function runPlatformFieldsTests() {
   console.log('\n=== SANDBOX PLATFORM FIELDS (runner section 3a) TESTS ===\n');
   if (spawnSync('bash', ['-c', 'command -v node'], { encoding: 'utf8' }).status !== 0) {
-    addSkipped(7);
+    addSkipped(8);
     console.log('  [SKIP] bash or node not available');
     return;
   }
@@ -79,6 +79,27 @@ function runPlatformFieldsTests() {
 
     test('PLATFORM: a name that is the prefix of the refused package does not match', () => {
       assert(refused(EBADPLATFORM_LOG('fsevents@2.3.3'), 'fse') === false, 'must be false');
+    });
+
+    // Step 3a bis prepares the tarball (npm pack, tar, the field strip, rm and mkdir): runner
+    // code, not package code. It goes through the runner step launcher, so su execs that
+    // program and not a shell, and the gVisor parser does not attribute it to the package
+    // (src/sandbox/gvisor-parser.js). npm is faked by a script on PATH that "packs" a fixture.
+    test('PLATFORM: the reinstall tarball is prepared through the runner step launcher, without platform fields', () => {
+      const STEP = fwd(path.join(__dirname, '..', '..', 'docker', 'runner-step.sh'));
+      const FAKE_SU = 'su() { [ "$1" = sandboxuser ] && [ "$2" = -s ] && [ "$4" = -c ] && [ $# -eq 5 ] || return 99; printf "%s\\n" "$3" >> su.rec; "$3" -c "$5"; }';
+      fs.mkdirSync(path.join(dir, 'src', 'package'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'src', 'package', 'package.json'), JSON.stringify({ name: 'darwin-only', version: '1.0.0', os: ['darwin'], scripts: { postinstall: 'node x.js' } }));
+      fs.mkdirSync(path.join(dir, 'bin'), { recursive: true });
+      // Relative paths for tar: GNU tar reads "C:/..." as a remote host.
+      fs.writeFileSync(path.join(dir, 'bin', 'npm'), '#!/bin/sh\n[ "$1" = pack ] && tar czf darwin-only-1.0.0.tgz -C ../src package\n', { mode: 0o755 });
+      const r = spawnSync('bash', ['-c', `${section()}\n${FAKE_SU}\nRUNNER_STEP='${STEP}'\nexport PATH="$PWD/bin:$PATH"\nplatform_tarball work darwin-only@1.0.0`], { encoding: 'utf8', cwd: dir });
+      const rec = fs.existsSync(path.join(dir, 'su.rec')) ? fs.readFileSync(path.join(dir, 'su.rec'), 'utf8').trim() : '';
+      assert(rec === STEP, 'the preparation must run through the runner step launcher, got shell=' + JSON.stringify(rec) + ' status ' + r.status + ' ' + String(r.stderr).slice(0, 200));
+      assert(r.status === 0 && fs.existsSync(path.join(dir, 'work', 'target.tgz')), 'target.tgz must be written, status ' + r.status + ' ' + String(r.stderr).slice(0, 200));
+      const x = spawnSync('tar', ['xzOf', 'work/target.tgz', 'package/package.json'], { encoding: 'utf8', cwd: dir });
+      const p = JSON.parse(x.stdout);
+      assert(!('os' in p) && p.scripts.postinstall === 'node x.js', 'platform fields removed, scripts kept, got ' + x.stdout);
     });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

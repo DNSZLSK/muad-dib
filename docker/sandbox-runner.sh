@@ -310,6 +310,23 @@ strip_platform_fields() {
   # $1: package.json; rewritten only when a field is present
   node -e "$PLATFORM_STRIP_JS" "$1"
 }
+# Steps that run no package code (preparing a tarball, checking it) go through the runner
+# step launcher (docker/runner-step.sh), not a shell: the gVisor parser takes a shell exec'd
+# by su as the root of the package's processes, and would attribute their tar, mkdir, rm
+# (and tar's /etc/passwd read) to the package. Package code keeps running through /bin/sh.
+RUNNER_STEP=/opt/runner-step
+platform_tarball() {
+  # $1: work directory (recreated), $2: npm spec. Writes $1/target.tgz without os/cpu/libc.
+  # As sandboxuser: the tarball is the package author's (a package.json symlink must not
+  # be followed by root).
+  su sandboxuser -s "$RUNNER_STEP" -c "
+    rm -rf '$1' && mkdir '$1' &&
+    cd '$1' && npm pack \"$2\" --cache /sandbox/install/.npm-cache --fetch-timeout=120000 > /tmp/pack.log 2>&1 &&
+    tar xzf ./*.tgz && rm -f ./*.tgz &&
+    node -e '$PLATFORM_STRIP_JS' package/package.json &&
+    tar czf target.tgz package
+  "
+}
 # ── 3a end ──
 
 # ── 3c. Analysed version no longer in the registry ── (functions run by bash in tests/sandbox/removed-version.test.js)
@@ -337,9 +354,8 @@ scanned_tarball_declares() {
 }
 # The check runs no package code. The tarball is the package author's: it is read as
 # sandboxuser, and only its package/package.json is extracted. It goes through the runner
-# step launcher (docker/runner-step.sh), not a shell, so the gVisor parser does not take it
-# for the package's processes (tar reads /etc/passwd for the owner names of the archive).
-RUNNER_STEP=/opt/runner-step
+# step launcher (RUNNER_STEP, section 3a), so the gVisor parser does not take it for the
+# package's processes (tar reads /etc/passwd for the owner names of the archive).
 scanned_tarball_check() {
   # $1: tarball, $2: work directory (recreated), $3: name, $4: version
   su sandboxuser -s "$RUNNER_STEP" -c "
@@ -411,13 +427,7 @@ case "$PACKAGE" in
   *)
     if [ "$EXIT_CODE" -ne 0 ] && platform_refused_for_target /tmp/install.log "$PACKAGE"; then
       echo "[SANDBOX] $INSTALL_SPEC declares another platform: installing its tarball without its os/cpu/libc fields" >&2
-      su sandboxuser -s /bin/sh -c "
-        rm -rf /sandbox/install/.platform && mkdir /sandbox/install/.platform &&
-        cd /sandbox/install/.platform && npm pack \"$INSTALL_SPEC\" --cache /sandbox/install/.npm-cache --fetch-timeout=120000 > /tmp/pack.log 2>&1 &&
-        tar xzf ./*.tgz && rm -f ./*.tgz &&
-        node -e '$PLATFORM_STRIP_JS' package/package.json &&
-        tar czf target.tgz package
-      "
+      platform_tarball /sandbox/install/.platform "$INSTALL_SPEC"
       if [ -f /sandbox/install/.platform/target.tgz ]; then
         install_from_tarball ./.platform/target.tgz platform
       fi

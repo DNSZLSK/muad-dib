@@ -651,6 +651,52 @@ async function runGvisorTests() {
       const procs = r.processes.spawned.map(p => p.command);
       assert(procs.includes('/bin/tar') && procs.includes('/opt/runner-step'), 'descendants of the package are always in scope, got ' + JSON.stringify(procs));
     });
+
+    // Step 3a bis (sandbox-runner.sh): the tarball of a package refused for its platform
+    // fields is prepared (rm, mkdir, npm pack, tar xzf, rm -f, the field strip, tar czf),
+    // then installed by npm through a su shell. Trace of an empty package: only the runner.
+    const PREP = "rm -rf '/sandbox/install/.platform' && mkdir '/sandbox/install/.platform' && cd '/sandbox/install/.platform' && npm pack \"empty@1.0.0\" && tar xzf ./*.tgz && rm -f ./*.tgz && node -e '...' package/package.json && tar czf target.tgz package";
+    const reinstall = (shell, inner, b = 800) => [
+      at(b, 'sh', vfork(b + 1)),
+      at(b + 1, 'sh', exec('/bin/su', ['su', 'sandboxuser', '-s', shell, '-c', PREP])),
+      at(b + 1, 'su', open('/etc/passwd')),
+      at(b + 1, 'su', exec(shell, [shell, '-c', PREP])),
+      at(b + 1, inner, vfork(b + 2)),
+      at(b + 2, inner, exec('/bin/rm', ['rm', '-rf', '/sandbox/install/.platform'])),
+      at(b + 1, inner, vfork(b + 3)),
+      at(b + 3, inner, exec('/bin/mkdir', ['mkdir', '/sandbox/install/.platform'])),
+      at(b + 1, inner, vfork(b + 4)),
+      at(b + 4, inner, exec('/usr/local/bin/npm', ['npm', 'pack', 'empty@1.0.0'])),
+      at(b + 1, inner, vfork(b + 5)),
+      at(b + 5, inner, exec('/bin/tar', ['tar', 'xzf', './empty-1.0.0.tgz'])),
+      at(b + 5, 'tar', open('/etc/passwd')),
+      at(b + 1, inner, vfork(b + 6)),
+      at(b + 6, inner, exec('/bin/rm', ['rm', '-f', './empty-1.0.0.tgz'])),
+      at(b + 1, inner, vfork(b + 7)),
+      at(b + 7, inner, exec('/usr/local/bin/node', ['node', '-e', '...', 'package/package.json'])),
+      at(b + 1, inner, vfork(b + 8)),
+      at(b + 8, inner, exec('/bin/tar', ['tar', 'czf', 'target.tgz', 'package'])),
+      // The install itself: package code may run here, through a su shell as before.
+      at(b, 'sh', vfork(b + 20)),
+      at(b + 20, 'sh', exec('/bin/su', ['su', 'sandboxuser', '-s', '/bin/sh', '-c', 'cd /sandbox/install && npm install ./.platform/target.tgz'])),
+      at(b + 20, 'su', open('/etc/passwd')),
+      at(b + 20, 'su', exec('/bin/sh', ['/bin/sh', '-c', 'cd /sandbox/install && npm install ./.platform/target.tgz'])),
+      at(b + 20, 'sh', vfork(b + 21)),
+      at(b + 21, 'sh', exec('/usr/local/bin/npm', ['npm', 'install', './.platform/target.tgz']))
+    ].join('\n');
+    const scoreOf = (x) => scoreFindings({ sensitive_files: x.sensitive_files, network: x.network, processes: x.processes });
+
+    test('GVISOR: platform reinstall of an empty package through a su shell - the preparation scores as the package (>= 20)', () => {
+      const s = scoreOf(parseGvisorStrace(reinstall('/bin/sh', 'sh')));
+      assert(s.score >= 20, 'reproduces the false positive: the runner preparation alone crosses 20, got ' + s.score + ' ' + JSON.stringify(s.findings.map(f => f.evidence)));
+    });
+
+    test('GVISOR: platform reinstall of an empty package through the runner step launcher - CLEAN', () => {
+      const r = parseGvisorStrace(reinstall('/opt/runner-step', 'runner-step'));
+      const s = scoreOf(r);
+      assert(s.score === 0 && s.findings.length === 0, 'an empty package reinstalled for its platform fields must be CLEAN, got ' + s.score + ' ' + JSON.stringify(s.findings.map(f => f.evidence)));
+      assert(r.scoped === true, 'the install through the su shell is still the package root');
+    });
   }
 }
 

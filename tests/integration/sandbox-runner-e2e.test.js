@@ -44,12 +44,12 @@ async function runAgainstTestImage() {
     assert(r.status === 0 && !/missing/.test(r.stdout || ''), 'exempted paths missing from the image: ' + (r.stdout || r.stderr));
   });
 
-  // The fallback check (section 3c) runs as sandboxuser through /opt/runner-step, with the
+  // The fallback check (section 3c; RUNNER_STEP is set in 3a) runs as sandboxuser through /opt/runner-step, with the
   // image's su and tar: busybox su must accept that program as the shell, the check must
   // still accept the declared version and refuse another, and run as sandboxuser.
   await asyncTest('SANDBOX-E2E: the scanned tarball check runs as sandboxuser through the runner step launcher', async () => {
     const script = [
-      'eval "$(sed -n \'/^# .* 3c\\. Analysed/,/^# .* 3c end/p\' /sandbox/sandbox-runner.sh)"',
+      'eval "$(sed -n \'/^# .* 3a\\. Platform/,/^# .* 3c end/p\' /sandbox/sandbox-runner.sh)"',
       'test "$RUNNER_STEP" = /opt/runner-step && test -x /opt/runner-step || exit 9',
       'mkdir -p /tmp/w/package && printf \'{"name":"e2e-gone","version":"1.0.0"}\' > /tmp/w/package/package.json',
       'tar czf /tmp/t.tgz -C /tmp/w package && chmod 644 /tmp/t.tgz',
