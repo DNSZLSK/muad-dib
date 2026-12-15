@@ -335,6 +335,19 @@ scanned_tarball_declares() {
   # $1: package.json read from the tarball, $2: name, $3: version
   node -e "$SCANNED_TARBALL_CHECK_JS" "$1" "$2" "$3"
 }
+# The check runs no package code. The tarball is the package author's: it is read as
+# sandboxuser, and only its package/package.json is extracted. It goes through the runner
+# step launcher (docker/runner-step.sh), not a shell, so the gVisor parser does not take it
+# for the package's processes (tar reads /etc/passwd for the owner names of the archive).
+RUNNER_STEP=/opt/runner-step
+scanned_tarball_check() {
+  # $1: tarball, $2: work directory (recreated), $3: name, $4: version
+  su sandboxuser -s "$RUNNER_STEP" -c "
+    rm -rf '$2' && mkdir '$2' &&
+    tar xzf '$1' -C '$2' package/package.json 2>/dev/null &&
+    node -e '$SCANNED_TARBALL_CHECK_JS' '$2/package/package.json' '$3' '$4'
+  "
+}
 # ── 3c end ──
 
 # ── Install from a local tarball of the analysed package (used by steps 3a bis and 3c bis) ──
@@ -426,11 +439,7 @@ case "$PACKAGE" in
       REGISTRY_ERROR=$(missing_from_registry_for_target "$INSTALL_LOG" "$PACKAGE"); then
       if [ ! -f /sandbox/target.tgz ]; then
         FALLBACK_OUTCOME=unavailable
-      elif su sandboxuser -s /bin/sh -c "
-        rm -rf /sandbox/install/.scanned && mkdir /sandbox/install/.scanned &&
-        tar xzf /sandbox/target.tgz -C /sandbox/install/.scanned package/package.json 2>/dev/null &&
-        node -e '$SCANNED_TARBALL_CHECK_JS' /sandbox/install/.scanned/package/package.json '$PACKAGE' '$VERSION'
-      "; then
+      elif scanned_tarball_check /sandbox/target.tgz /sandbox/install/.scanned "$PACKAGE" "$VERSION"; then
         echo "[SANDBOX] tarball_fallback event=attempt reason=$REGISTRY_ERROR package=$INSTALL_SPEC" >&2
         install_from_tarball /sandbox/target.tgz scanned
         if [ "$EXIT_CODE" -eq 0 ]; then

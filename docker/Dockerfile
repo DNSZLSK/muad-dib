@@ -15,7 +15,9 @@ RUN chown sandboxuser:sandboxuser /sandbox
 # Script d'analyse (sed strips Windows CRLF line endings)
 COPY sandbox-runner.sh /sandbox/
 COPY npm-missing.js /opt/npm-missing.js
-RUN sed -i 's/\r$//' /sandbox/sandbox-runner.sh && chmod +x /sandbox/sandbox-runner.sh
+# Runner steps that execute no package code (su -s /opt/runner-step, see the script)
+COPY runner-step.sh /opt/runner-step
+RUN sed -i 's/\r$//' /sandbox/sandbox-runner.sh /opt/runner-step && chmod +x /sandbox/sandbox-runner.sh && chmod 0555 /opt/runner-step
 
 # Preload script for runtime monkey-patching (time acceleration, API logging)
 # Copied as node_setup.js to avoid revealing tool identity in /proc/self/cmdline
