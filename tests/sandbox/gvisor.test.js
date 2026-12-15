@@ -592,6 +592,66 @@ async function runGvisorTests() {
     assert(r.useGvisor === false && r.refuse === false && r.warn === true,
       'runsc available but env var unset must still WARN (detectable in prod that gVisor is installed yet unused) while running runc');
   });
+
+  // ── Runner steps that run no package code (docker/runner-step.sh) ──
+  // The scanned tarball check of the fallback (sandbox-runner.sh, 3c bis) extracts
+  // package/package.json as sandboxuser: busybox tar reads /etc/passwd and /etc/group for
+  // the owner names of the archive, and mkdir and rm prepare its directory. Lines in the
+  // runsc format, appended to the real trace (whose program root stays the package).
+  {
+    const { scoreFindings } = require('../../src/sandbox/index.js');
+    const at = (pid, comm, call) => `I1121 23:46:31.000000       1 strace.go:605] [${String(pid).padStart(4)}:${String(pid).padStart(4)}] ${comm} X ${call}`;
+    const exec = (file, argv) => `execve(0x55e7d22b8130 ${file}, 0x55e7d22b51c0 [${argv.map(a => JSON.stringify(a)).join(', ')}], 0x7efee26b24a0 ["PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"]) = 0 (0x0) (21.388µs)`;
+    const open = (p) => `openat(AT_FDCWD /sandbox/install, 0x7ecbf29d0339 ${p}, O_RDONLY|O_LARGEFILE|O_CLOEXEC, 0o0) = 3 (0x3) (24.671µs)`;
+    const vfork = (child) => `vfork() = ${child} (0x${child.toString(16)}) (188.259µs)`;
+    const STEP_CMD = 'rm -rf /sandbox/install/.scanned && mkdir /sandbox/install/.scanned && tar xzf /sandbox/target.tgz -C /sandbox/install/.scanned package/package.json';
+    // The runner (root shell, pid 900) runs busybox su, which execs `shell` in place.
+    // `inner` is the image that then forks rm, mkdir and tar.
+    const checkLines = (shell, inner, base = 900) => [
+      at(base, 'sh', vfork(base + 1)),
+      at(base + 1, 'sh', exec('/bin/su', ['su', 'sandboxuser', '-s', shell, '-c', STEP_CMD])),
+      at(base + 1, 'su', open('/etc/passwd')),
+      at(base + 1, 'su', exec(shell, [shell, '-c', STEP_CMD])),
+      at(base + 1, inner, open(shell)),
+      at(base + 1, inner, vfork(base + 2)),
+      at(base + 2, inner, exec('/bin/rm', ['rm', '-rf', '/sandbox/install/.scanned'])),
+      at(base + 1, inner, vfork(base + 3)),
+      at(base + 3, inner, exec('/bin/mkdir', ['mkdir', '/sandbox/install/.scanned'])),
+      at(base + 1, inner, vfork(base + 4)),
+      at(base + 4, inner, exec('/bin/tar', ['tar', 'xzf', '/sandbox/target.tgz', '-C', '/sandbox/install/.scanned', 'package/package.json'])),
+      at(base + 4, 'tar', open('/etc/passwd')),
+      at(base + 4, 'tar', open('/etc/group'))
+    ];
+    const RUNNER_CHECK = /\/bin\/(tar|mkdir|rm)$/;
+    const base = parseGvisorStrace(BEHAV);
+
+    test('GVISOR: fallback check run by a su shell - tar, mkdir, rm and the passwd read are attributed to the package', () => {
+      const r = parseGvisorStrace(BEHAV + '\n' + checkLines('/bin/sh', 'sh').join('\n'));
+      const checkProcs = r.processes.spawned.filter(p => RUNNER_CHECK.test(p.command)).map(p => p.command).sort();
+      assert(JSON.stringify(checkProcs) === JSON.stringify(['/bin/mkdir', '/bin/rm', '/bin/tar']), 'a shell exec\'d by su is a package root, got ' + JSON.stringify(checkProcs));
+      assert(r.sensitive_files.read.includes('/etc/passwd'), 'tar reading /etc/passwd under that root is reported');
+    });
+
+    test('GVISOR: fallback check through the runner step launcher - nothing attributed, score unchanged', () => {
+      const r = parseGvisorStrace(BEHAV + '\n' + checkLines('/opt/runner-step', 'runner-step').join('\n'));
+      assert(r.scoped === true, 'the package root of the real trace is still found');
+      assert(!r.processes.spawned.some(p => RUNNER_CHECK.test(p.command)), 'the check\'s tar, mkdir and rm are the runner, got ' + JSON.stringify(r.processes.spawned.map(p => p.command)));
+      assert(JSON.stringify(r.sensitive_files) === JSON.stringify(base.sensitive_files), 'no file access added by the check, got ' + JSON.stringify(r.sensitive_files));
+      const s = (x) => scoreFindings({ sensitive_files: x.sensitive_files, network: x.network, processes: x.processes }).score;
+      assert(s(r) === s(base), `the check must not change the score: ${s(r)} vs ${s(base)}`);
+      // A package with no other behavior: only the check runs, and it scores 0.
+      const alone = parseGvisorStrace(checkLines('/opt/runner-step', 'runner-step').join('\n'));
+      assert(alone.processes.spawned.length === 0 && alone.sensitive_files.read.length === 0, 'the check alone reports nothing');
+    });
+
+    test('GVISOR: the runner step launcher started by package code stays in the package scope', () => {
+      // The real program (pid 4, in the package subtree) runs su -s /opt/runner-step itself.
+      const lines = checkLines('/opt/runner-step', 'runner-step', 950).slice(1);
+      const r = parseGvisorStrace(BEHAV + '\n' + at(4, 'node', vfork(951)) + '\n' + lines.join('\n'));
+      const procs = r.processes.spawned.map(p => p.command);
+      assert(procs.includes('/bin/tar') && procs.includes('/opt/runner-step'), 'descendants of the package are always in scope, got ' + JSON.stringify(procs));
+    });
+  }
 }
 
 module.exports = { runGvisorTests };

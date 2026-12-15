@@ -43,6 +43,24 @@ async function runAgainstTestImage() {
     const r = spawnSync('docker', ['run', '--rm', '--entrypoint', 'sh', TEST_IMAGE, '-c', 'for p in "$@"; do [ -x "$p" ] || echo "missing $p"; done', 'sh', ...paths], { encoding: 'utf8', timeout: 60000 });
     assert(r.status === 0 && !/missing/.test(r.stdout || ''), 'exempted paths missing from the image: ' + (r.stdout || r.stderr));
   });
+
+  // The fallback check (section 3c) runs as sandboxuser through /opt/runner-step, with the
+  // image's su and tar: busybox su must accept that program as the shell, the check must
+  // still accept the declared version and refuse another, and run as sandboxuser.
+  await asyncTest('SANDBOX-E2E: the scanned tarball check runs as sandboxuser through the runner step launcher', async () => {
+    const script = [
+      'eval "$(sed -n \'/^# .* 3c\\. Analysed/,/^# .* 3c end/p\' /sandbox/sandbox-runner.sh)"',
+      'test "$RUNNER_STEP" = /opt/runner-step && test -x /opt/runner-step || exit 9',
+      'mkdir -p /tmp/w/package && printf \'{"name":"e2e-gone","version":"1.0.0"}\' > /tmp/w/package/package.json',
+      'tar czf /tmp/t.tgz -C /tmp/w package && chmod 644 /tmp/t.tgz',
+      'scanned_tarball_check /tmp/t.tgz /tmp/chk e2e-gone 1.0.0 && echo ACCEPTED',
+      'stat -c "OWNER=%U" /tmp/chk/package/package.json',
+      'scanned_tarball_check /tmp/t.tgz /tmp/chk e2e-gone 2.0.0 || echo REFUSED'
+    ].join('\n');
+    const r = spawnSync('docker', ['run', '--rm', '--entrypoint', 'sh', TEST_IMAGE, '-c', script], { encoding: 'utf8', timeout: 60000 });
+    const out = r.stdout || '';
+    assert(/^ACCEPTED$/m.test(out) && /^OWNER=sandboxuser$/m.test(out) && /^REFUSED$/m.test(out), 'got status ' + r.status + ' ' + out + (r.stderr || '').slice(0, 300));
+  });
   const { generateCanaryTokens } = require('../../src/integrations/canary-tokens.js');
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'muaddib-runner-e2e-'));
   fs.writeFileSync(path.join(fixture, 'package.json'), JSON.stringify({

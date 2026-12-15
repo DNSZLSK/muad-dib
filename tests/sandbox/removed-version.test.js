@@ -110,6 +110,43 @@ function runRemovedVersionTests() {
       }
       assert(declares(null, 'gone-pkg', '1.0.0') === false, 'must be refused');
     });
+
+    // The check of step 3c bis runs no package code. It goes through the runner step
+    // launcher, so su execs that program and not a shell: the gVisor parser only treats a
+    // shell exec'd by su as the root of the package's processes (gvisor-parser.js), and
+    // the check's tar, mkdir and rm are not attributed to the package.
+    const STEP = path.join(__dirname, '..', '..', 'docker', 'runner-step.sh').replace(/\\/g, '/');
+    const FAKE_SU = 'su() { [ "$1" = sandboxuser ] && [ "$2" = -s ] && [ "$4" = -c ] && [ $# -eq 5 ] || return 99; printf "%s\\n" "$3" >> su.rec; "$3" -c "$5"; }';
+    const check = (declared, name, version) => {
+      fs.rmSync(path.join(dir, 'pkg'), { recursive: true, force: true });
+      fs.rmSync(path.join(dir, 'su.rec'), { force: true });
+      fs.mkdirSync(path.join(dir, 'pkg', 'package'), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'pkg', 'package', 'package.json'), JSON.stringify(declared));
+      fs.writeFileSync(path.join(dir, 'pkg', 'package', 'index.js'), 'module.exports = 1;\n');
+      // Relative paths: GNU tar reads "C:/..." as a remote host.
+      const r = spawnSync('bash', ['-c', `${section()}\n${FAKE_SU}\nRUNNER_STEP='${STEP}'\ntar czf target.tgz -C pkg package && scanned_tarball_check target.tgz scanned '${name}' '${version}'`], { encoding: 'utf8', cwd: dir });
+      const rec = fs.existsSync(path.join(dir, 'su.rec')) ? fs.readFileSync(path.join(dir, 'su.rec'), 'utf8').trim() : '';
+      return { accepted: r.status === 0, status: r.status, shell: rec, stderr: r.stderr };
+    };
+
+    test('REMOVED-VERSION: the scanned tarball check accepts the declared version through the runner step launcher', () => {
+      const r = check({ name: 'gone-pkg', version: '1.0.0' }, 'gone-pkg', '1.0.0');
+      assert(r.shell === STEP, 'the check must run through the runner step launcher, got shell=' + JSON.stringify(r.shell) + ' ' + r.stderr.slice(0, 200));
+      assert(r.accepted, 'the tarball declaring the analysed version must be accepted, status ' + r.status + ' ' + r.stderr.slice(0, 200));
+    });
+
+    test('REMOVED-VERSION: the scanned tarball check refuses another version through the runner step launcher', () => {
+      const r = check({ name: 'gone-pkg', version: '1.0.1' }, 'gone-pkg', '1.0.0');
+      assert(r.shell === STEP, 'the check must run through the runner step launcher, got shell=' + JSON.stringify(r.shell));
+      assert(!r.accepted && r.status !== 99, 'another version must be refused by the check itself, status ' + r.status);
+    });
+
+    test('REMOVED-VERSION: the runner step launcher only accepts -c <command>', () => {
+      const run = (...args) => spawnSync('bash', [STEP, ...args], { encoding: 'utf8' });
+      assert(run('-c', 'exit 3').status === 3, 'the command exit code must be kept');
+      assert(run('-c', 'echo ok').stdout === 'ok\n', 'the command must run');
+      assert(run('-l').status === 64 && run().status === 64 && run('-c', 'true', 'extra').status === 64, 'any other form must be refused with 64');
+    });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

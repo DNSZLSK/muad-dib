@@ -53,7 +53,10 @@ function gvisorLogDir() {
 // writes the honeytokens, npm reads ~/.npmrc). Only the processes the runner starts for
 // the package are analyzed: the subtrees whose root is a shell exec'd by a child of `su`
 // (`su sandboxuser -s /bin/sh -c "npm install ..."` and the entry point), found through
-// the clone/clone3/fork/vfork exits. runsc must trace those syscalls
+// the clone/clone3/fork/vfork exits. Runner steps that run no package code (the scanned
+// tarball check) go through `su -s /opt/runner-step` (docker/runner-step.sh): su execs that
+// program, not a shell, so they are not a root; a package process that starts it is still
+// in its subtree. runsc must trace those syscalls
 // (--strace-syscalls=openat,open,connect,execve,execveat,clone,clone3,fork,vfork);
 // without them the scope is unknown and the run is reported as unusable, not clean.
 // ══════════════════════════════════════════════════════════════
