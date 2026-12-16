@@ -268,6 +268,54 @@ async function runAgainstTestImage() {
   } finally {
     try { fs.rmSync(probe, { recursive: true, force: true }); } catch { /* ignore */ }
   }
+
+  // Report size: the filesystem diff skips /proc and /sys only, and its lists are bounded
+  // (runner section 5a). A package that creates thousands of files still gets a report that
+  // fits the launcher output limit, with its scored paths and a visible truncation.
+  const { scoreFindings } = require('../../src/sandbox/index.js');
+  const runWitness = (postinstall, label) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muaddib-runner-e2e-' + label + '-'));
+    fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'witness-' + label, version: '1.0.0', main: 'index.js', scripts: { postinstall } }));
+    fs.writeFileSync(path.join(dir, 'index.js'), 'module.exports = 1;\n');
+    try {
+      const a = buildDockerArgs({
+        canaryTokens: generateCanaryTokens().tokens, containerName: 'runner-e2e-' + label + '-' + Date.now(), fakeHostname: 'dev-laptop-0000',
+        local: true, localAbsPath: dir, packageName: dir, mode: 'permissive', upstreamDns: '8.8.8.8'
+      });
+      a[a.indexOf('muaddib-sandbox')] = TEST_IMAGE;
+      const r = spawnSync('docker', a, { encoding: 'utf8', timeout: 300000, maxBuffer: 64 * 1024 * 1024 });
+      const o = r.stdout || '';
+      let report = null;
+      try { report = JSON.parse(o.slice(o.lastIndexOf('---MUADDIB-REPORT-START---') + '---MUADDIB-REPORT-START---'.length).trim()); } catch { /* asserted by the caller */ }
+      return { report, bytes: Buffer.byteLength(o) + Buffer.byteLength(r.stderr || ''), stderr: r.stderr || '' };
+    } finally {
+      try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* ignore */ }
+    }
+  };
+  const kernelPath = (p) => /^\/(proc|sys)\//.test(p);
+
+  const visible = runWitness("node -e \"const f=require('fs');f.writeFileSync('/dev/shm/witness-shm','1');f.writeFileSync(require('os').homedir()+'/witness-home','1');f.writeFileSync('/tmp/witness-tmp','1')\"", 'visible');
+  await asyncTest('SANDBOX-E2E: files written to the home and /dev/shm stay in the diff, /proc and /sys never appear', async () => {
+    const r = visible.report;
+    assert(r, 'the runner must print a parsable report, stderr tail: ' + visible.stderr.slice(-300));
+    const created = r.filesystem.created;
+    assert(created.includes('/dev/shm/witness-shm') && created.includes('/home/sandboxuser/witness-home'), 'home and /dev/shm writes must be visible, got ' + JSON.stringify(created).slice(0, 400));
+    assert(!created.includes('/tmp/witness-tmp'), '/tmp stays excluded from created (runner working files), unchanged');
+    assert(![...created, ...r.filesystem.deleted].some(kernelPath), 'no /proc or /sys path in the diff');
+    assert(r.filesystem.truncated === false && r.filesystem.created_total === created.length, 'a small diff is whole, got ' + JSON.stringify({ t: r.filesystem.truncated, n: r.filesystem.created_total }));
+    assert(visible.bytes < 64 * 1024, `a one-file package must produce a small output, got ${visible.bytes} bytes`);
+  });
+
+  const flood = runWitness("node -e \"const f=require('fs'),d=require('os').homedir()+'/flood';f.mkdirSync(d);for(let i=0;i<50000;i++)f.writeFileSync(d+'/'+i,'');f.writeFileSync(require('os').homedir()+'/zz-crontab','* * * * * x')\"", 'flood');
+  await asyncTest('SANDBOX-E2E: 50 000 created files - the report stays bounded, keeps the scored path and is marked truncated', async () => {
+    const r = flood.report;
+    assert(r, 'the runner must print a parsable report, stderr tail: ' + flood.stderr.slice(-300));
+    assert(r.filesystem.created_total >= 50001 && r.filesystem.truncated === true, 'total and truncation, got ' + JSON.stringify({ n: r.filesystem.created_total, t: r.filesystem.truncated }));
+    assert(r.filesystem.created.includes('/home/sandboxuser/zz-crontab'), 'the scored path must be kept');
+    assert(flood.bytes < 256 * 1024, `the whole output must stay far under the 1 MiB launcher limit, got ${flood.bytes} bytes`);
+    const s = scoreFindings(r);
+    assert(s.findings.some(f => f.type === 'report_truncated') && s.findings.some(f => f.type === 'suspicious_filesystem' && f.evidence === '/home/sandboxuser/zz-crontab'), 'truncation and the scored path must both be findings, got ' + JSON.stringify(s.findings.map(f => f.type)));
+  });
 }
 
 module.exports = { runSandboxRunnerE2ETests };

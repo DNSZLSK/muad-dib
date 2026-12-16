@@ -515,7 +515,10 @@ fi
 
 # ── 4. Filesystem snapshot AFTER install ──
 echo "[SANDBOX] Snapshot filesystem after install..." >&2
-find / -type f 2>/dev/null | sort > /tmp/fs-after.txt
+# /proc and /sys are kernel views, not files a package can create: with them, the diff
+# against the baseline taken at image build listed every process and sysfs entry (1.4 MB
+# report for a one-file package). Same expression as the baseline in docker/Dockerfile.
+find / \( -path /proc -o -path /sys \) -prune -o -type f -print 2>/dev/null | sort > /tmp/fs-after.txt
 
 # Stop tcpdump (only if started — skipped in gVisor mode)
 if [ -z "$MUADDIB_GVISOR" ]; then
@@ -532,6 +535,29 @@ fi
 END_MS=$(date +%s%3N 2>/dev/null || echo 0)
 DURATION_MS=$((END_MS - START_MS))
 [ "$DURATION_MS" -lt 0 ] 2>/dev/null && DURATION_MS=0
+
+# ── 5a. Bounded path lists ── (functions run by bash in tests/sandbox/report-bounds.test.js)
+# A package can create any number of files. The filesystem lists of the report are
+# bounded (count and bytes) so the report always fits the output limit. The paths the
+# host scoring uses (src/sandbox/index.js scoreFindings: /usr/bin/, crontab, /cron.d/) are
+# kept first; the total is kept and a truncated list is reported (and scored by the host).
+# If jq fails, the list is reported as truncated: never an empty clean list.
+SCORED_PATH_RE='^/usr/bin/|crontab|/cron\.d/'
+PATH_LIST_MAX_ITEMS=1000
+PATH_LIST_MAX_BYTES=131072
+bounded_paths() {
+  # $1: one path per line, $2: JSON output {items, total, truncated}
+  jq -R -s -c --arg re "$SCORED_PATH_RE" --argjson n "$PATH_LIST_MAX_ITEMS" --argjson b "$PATH_LIST_MAX_BYTES" '
+    split("\n") | map(select(length > 0)) as $all
+    | ([$all[] | select(test($re))] + [$all[] | select(test($re) | not)])
+    | reduce .[] as $p ({items: [], bytes: 0};
+        ($p | tojson | length + 1) as $l
+        | if (.items | length) < $n and .bytes + $l <= $b then .items += [$p] | .bytes += $l else . end)
+    | if (.items | length) == ($all | length) then {items: $all, total: ($all | length), truncated: false}
+      else {items, total: ($all | length), truncated: true} end' < "$1" > "$2" 2>/dev/null
+  if [ ! -s "$2" ]; then echo '{"items":[],"total":-1,"truncated":true}' > "$2"; fi
+}
+# ── 5a end ──
 
 # ── 5. Filesystem diff ──
 echo "[SANDBOX] Analyzing filesystem changes..." >&2
@@ -713,8 +739,9 @@ jq_to_file() {
 }
 
 # Simple line arrays
-jq_to_file 'split("\n") | map(select(length > 0))' /tmp/fs-created.txt /tmp/rpt-fs-created.json
-jq_to_file 'split("\n") | map(select(length > 0))' /tmp/fs-deleted.txt /tmp/rpt-fs-deleted.json
+# Filesystem lists: bounded, scored paths first (section 5a)
+bounded_paths /tmp/fs-created.txt /tmp/rpt-fs-created.json
+bounded_paths /tmp/fs-deleted.txt /tmp/rpt-fs-deleted.json
 jq_to_file 'split("\n") | map(select(length > 0))' /tmp/safe-dns-queries.txt /tmp/rpt-safe-dns.json
 jq_to_file 'split("\n") | map(select(length > 0))' /tmp/dns-queries.txt /tmp/rpt-dns.json
 jq_to_file 'split("\n") | map(select(length > 0))' /tmp/sensitive-read.txt /tmp/rpt-sens-read.json
@@ -777,7 +804,7 @@ done
 # ── Assemble final JSON from files — zero large CLI arguments ──
 # Only scalars (package name, timestamp, mode, duration, exit_code) on CLI.
 # All arrays and strings read from disk via --slurpfile (jq wraps in array → [0] unwraps).
-REPORT_JSON=$(jq -n \
+REPORT_JSON=$(jq -c -n \
   --arg package "$PACKAGE" \
   --arg timestamp "$TIMESTAMP" \
   --arg mode "$MODE" \
@@ -814,9 +841,12 @@ REPORT_JSON=$(jq -n \
     mode: $mode,
     duration_ms: $duration,
     filesystem: {
-      created: $fs_created[0],
-      deleted: $fs_deleted[0],
-      modified: []
+      created: $fs_created[0].items,
+      deleted: $fs_deleted[0].items,
+      modified: [],
+      created_total: $fs_created[0].total,
+      deleted_total: $fs_deleted[0].total,
+      truncated: ($fs_created[0].truncated or $fs_deleted[0].truncated)
     },
     network: {
       dns_queries: $dns[0],

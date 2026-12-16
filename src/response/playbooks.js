@@ -336,6 +336,12 @@ const PLAYBOOKS = {
     'Package contacte un domaine/IP hors allowlist pendant l\'installation. Seulement 0.027% des packages font du DNS hors infrastructure npm. ' +
     'Verifier le domaine contacte. Si aucune raison legitime (CDN de binaires, service declare en dep), considerer comme suspect.',
 
+  sandbox_report_truncated:
+    'Package cree un grand nombre de fichiers hors de son dossier d\'installation: le rapport sandbox est tronque. ' +
+    'Les chemins utilises par le scoring sont conserves. Examiner le paquet et relancer la sandbox si le score est proche du seuil.',
+  sandbox_output_limit:
+    'La sortie de la sandbox depasse la limite du lanceur (1 Mio) alors qu\'un rapport normal fait environ 10 Ko. ' +
+    'Aucune cause legitime connue: tentative probable de faire echouer l\'analyse. Ne pas installer, examiner le paquet manuellement.',
   sandbox_known_exfil_domain:
     'CRITIQUE: Package contacte un domaine d\'exfiltration/C2 connu (OAST, webhook.site, infrastructure de campagne). ' +
     'Taux de faux positif quasi-nul. Actions: 1. NE PAS installer. 2. Signaler au registry. ' +

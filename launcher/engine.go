@@ -24,25 +24,35 @@ const maxOutput = 1 << 20
 
 var dockerID = regexp.MustCompile("^[a-f0-9]{64}$")
 
-func streams(rd io.Reader) ([]byte, []byte, string) {
+// volume counts what the container wrote, for the journal: bytes accepted per stream
+// (stdout, stderr) and the size of the frame that crossed the limit, if any. Never content.
+type volume struct {
+	Read     [2]int64
+	Rejected int64
+}
+
+func streams(rd io.Reader) ([]byte, []byte, volume, string) {
 	var output [2]bytes.Buffer
+	var v volume
 	left := maxOutput
 	for {
 		var h [8]byte
 		_, err := io.ReadFull(rd, h[:])
 		if err == io.EOF {
-			return output[0].Bytes(), output[1].Bytes(), ""
+			return output[0].Bytes(), output[1].Bytes(), v, ""
 		}
 		if err != nil || h[0] < 1 || h[0] > 2 || h[1]|h[2]|h[3] != 0 {
-			return nil, nil, "ENGINE"
+			return nil, nil, v, "ENGINE"
 		}
 		n := int(binary.BigEndian.Uint32(h[4:]))
 		if n > left {
-			return nil, nil, "OUTPUT_LIMIT"
+			v.Rejected = int64(n)
+			return nil, nil, v, "OUTPUT_LIMIT"
 		}
 		if _, err = io.CopyN(&output[h[0]-1], rd, int64(n)); err != nil {
-			return nil, nil, "ENGINE"
+			return nil, nil, v, "ENGINE"
 		}
+		v.Read[h[0]-1] += int64(n)
 		left -= n
 	}
 }
@@ -71,11 +81,11 @@ func dockerResult(ctx context.Context, args ...string) (string, error) {
 
 // Only the daemon's framed attach stream can reach the client. CLI diagnostics
 // (including warnings during a successful start) stay on the host.
-func collect(ctx context.Context, cid string) ([]byte, []byte, int, string) {
-	return capture(ctx, cid, socket, command(ctx, "start", "-a", cid))
+func collect(ctx context.Context, cid string, v *volume) ([]byte, []byte, int, string) {
+	return capture(ctx, cid, socket, command(ctx, "start", "-a", cid), v)
 }
 
-func capture(ctx context.Context, cid, endpoint string, cmd *exec.Cmd) ([]byte, []byte, int, string) {
+func capture(ctx context.Context, cid, endpoint string, cmd *exec.Cmd, v *volume) ([]byte, []byte, int, string) {
 	c, e := (&net.Dialer{}).DialContext(ctx, "unix", endpoint)
 	if e != nil {
 		return nil, nil, -1, "ENGINE"
@@ -119,7 +129,8 @@ func capture(ctx context.Context, cid, endpoint string, cmd *exec.Cmd) ([]byte, 
 		done <- cmd.Wait()
 		c.SetReadDeadline(time.Now().Add(2 * time.Second))
 	}()
-	out, err, reason := streams(b)
+	out, err, read, reason := streams(b)
+	*v = read
 	if reason != "" {
 		cmd.Process.Kill()
 	}
@@ -241,7 +252,7 @@ func execute(ctx context.Context, r request, a *session, dir string, reply *head
 			reason = "CLEANUP"
 		}
 	}()
-	out, err, exit, reason := collect(ctx, rec.ID)
+	out, err, exit, reason := collect(ctx, rec.ID, &reply.Volume)
 	if reason == "" {
 		reply.ExitCode = &exit
 		if !exportTrace(rec.ID, reply.RunID) {

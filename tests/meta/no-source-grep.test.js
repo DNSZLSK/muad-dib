@@ -81,6 +81,9 @@ const ALLOWLIST = new Set([
   // Same for section 3c (analysed version no longer in the registry).
   'tests/sandbox/removed-version.test.js:34',
   'tests/sandbox/removed-version.test.js:35',
+  // Same for section 5a (bounded path lists of the report): run by bash with jq on generated lists.
+  'tests/sandbox/report-bounds.test.js:14',
+  'tests/sandbox/report-bounds.test.js:15',
 
   // ── Sandbox report parsing: sandbox/index.js parses real container stdout (lastIndexOf the report
   // delimiter); the report only exists from a Docker run. (Docker-args side is buildDockerArgs-tested.)

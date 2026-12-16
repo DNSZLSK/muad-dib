@@ -239,7 +239,8 @@ func TestEngine(t *testing.T) {
 			if test == "missing-cli" {
 				cmd = exec.CommandContext(ctx, "/nonexistent")
 			}
-			out, err, status, reason := capture(ctx, cid, path, cmd)
+			var v volume
+			out, err, status, reason := capture(ctx, cid, path, cmd, &v)
 			if invalid == nil {
 				if reason != "" || status != code || string(out) != "out" || string(err) != "err" {
 					t.Fatal(status, reason)
