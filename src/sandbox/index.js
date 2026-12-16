@@ -191,10 +191,19 @@ function unusableRunResult(kind, reason, evidence, label) {
 // 5a): on 66 real packages the compact report and the logs were 10 368 bytes at most. Output
 // over the limit has no legitimate cause, so it is a scored result that alerts on its own,
 // never an INCONCLUSIVE run a package could provoke to escape the analysis.
+// Same for the runsc trace (launcher/main.go maxTrace, maxTraceLine): the package controls its
+// syscalls, so a trace over the bounds is scored, not a neutral failure. Host-side trace
+// failures (TRACE) stay INCONCLUSIVE.
 const OUTPUT_LIMIT_SCORE = 60;
+const LAUNCHER_LIMITS = {
+  OUTPUT_LIMIT: { type: 'output_limit', detail: 'Sandbox output exceeded the launcher limit (1 MiB)' },
+  TRACE_LIMIT: { type: 'trace_limit', detail: 'Sandbox syscall trace exceeded the launcher bounds (64 MiB, 1 MiB per line)' }
+};
 function launcherFailureResult(err, label) {
-  if (/^(?:launcher )?OUTPUT_LIMIT$/.test(String(err && err.message))) {
-    const findings = [{ type: 'output_limit', severity: 'HIGH', detail: 'Sandbox output exceeded the launcher limit (1 MiB)', evidence: 'OUTPUT_LIMIT' }];
+  const m = /^(?:launcher )?(OUTPUT_LIMIT|TRACE_LIMIT)$/.exec(String(err && err.message));
+  if (m) {
+    const limit = LAUNCHER_LIMITS[m[1]];
+    const findings = [{ type: limit.type, severity: 'HIGH', detail: limit.detail, evidence: m[1] }];
     console.log(`[SANDBOX] Run result: package=${label} score=${OUTPUT_LIMIT_SCORE} severity=${getSeverity(OUTPUT_LIMIT_SCORE)} findings: ${formatSandboxFindings(findings)}`);
     return { score: OUTPUT_LIMIT_SCORE, severity: getSeverity(OUTPUT_LIMIT_SCORE), findings, raw_report: null, suspicious: true };
   }

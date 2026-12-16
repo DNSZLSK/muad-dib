@@ -84,9 +84,15 @@ func TestSocket(t *testing.T) {
 	}()
 	c := client(t, fake)
 	h := call(t, c, good)
-	b, _ := io.ReadAll(c)
+	b := make([]byte, 9)
+	io.ReadFull(c, b)
 	if h.Status != "completed" || h.Stdout != 8 || h.Stderr != 1 || string(b) != "{invalid\xff" {
 		t.Fatal(h)
+	}
+	// The completed run keeps its slot until the client closes.
+	c.Close()
+	for end := time.Now().Add(3 * time.Second); len(slots) == 0 && time.Now().Before(end); {
+		time.Sleep(10 * time.Millisecond)
 	}
 	for _, reason := range []string{"IMAGE", "RUNTIME", "SOURCE", "OUTPUT_LIMIT", "ENGINE", "CLEANUP"} {
 		f := func(context.Context, request, *session, string, *header) ([]byte, []byte, string) {
@@ -139,7 +145,7 @@ func TestEvidence(t *testing.T) {
 	line := "I1121 23:46:30.140447       1 strace.go:605] [  11:  11] npm install exp X connect("
 	os.WriteFile(f, []byte("private diagnostic\n"+line+"\n"), 0600)
 	cid := id(32)
-	if !publishTrace(base, dir, cid) {
+	if publishTrace(base, dir, cid) != "" {
 		t.Fatal()
 	}
 	files, _ := os.ReadDir(dir)
@@ -151,8 +157,11 @@ func TestEvidence(t *testing.T) {
 		t.Fatal(string(b))
 	}
 	os.WriteFile(f, []byte(line+cid), 0600)
-	if publishTrace(base, dir+"2", cid) {
+	if publishTrace(base, dir+"2", cid) != "" {
 		t.Fatal("id")
+	}
+	if b, _ := os.ReadFile(dir + "2/0.log"); string(b) != line+"<container>\n" {
+		t.Fatal(string(b))
 	}
 }
 func TestSpecialSource(t *testing.T) {

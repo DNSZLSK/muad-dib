@@ -119,6 +119,9 @@ for unit in monitor scrape scrape-light coverage-audit; do
 done
 }
 install -m 0644 deploy/muaddib-launcher.{socket,service} "$units/"
+# Published traces: read by the monitor (group muaddib-submit), never a link.
+[[ ! -L /var/lib/muaddib-launcher-traces ]]
+install -d -o root -g muaddib-submit -m 0750 /var/lib/muaddib-launcher-traces
 exec 9<>"$conf/lock"
 flock -x -w 150 9
 pin=$(docker image inspect --format '{{.Id}}' muaddib-sandbox)

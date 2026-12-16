@@ -255,8 +255,8 @@ func execute(ctx context.Context, r request, a *session, dir string, reply *head
 	out, err, exit, reason := collect(ctx, rec.ID, &reply.Volume)
 	if reason == "" {
 		reply.ExitCode = &exit
-		if !exportTrace(rec.ID, reply.RunID) {
-			return nil, nil, "TRACE"
+		if r := exportTrace(rec.ID, reply.RunID); r != "" {
+			return nil, nil, r
 		}
 	}
 	return out, err, reason

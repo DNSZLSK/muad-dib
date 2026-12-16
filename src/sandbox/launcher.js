@@ -7,7 +7,7 @@ const { EventEmitter } = require('events');
 const { sandboxTarballRoot } = require('./scanned-tarball');
 const { MAX_TARBALL_SIZE } = require('../shared/constants');
 const socket = '/run/muaddib-launcher/run.sock';
-const traces = '/run/muaddib-launcher/traces';
+const traces = '/var/lib/muaddib-launcher-traces';
 const max = 1024 * 1024;
 const active = new Set();
 const staged = new Map();
@@ -63,15 +63,31 @@ function exchange(request, signal) {
     const conn = net.createConnection({ path: socket, signal });
     const chunks = [];
     let total = 0;
+    let expected = 0;
+    const settle = () => {
+      try { resolve({ h: unpack(Buffer.concat(chunks)), conn }); } catch (e) { conn.destroy(); reject(e); }
+    };
+    // A completed run keeps its slot and its trace until this connection closes: the framed
+    // response is complete once its announced sizes are read, without an end of stream. The
+    // caller closes the connection after analysing the trace. Other answers end the stream.
     conn.on('data', chunk => {
       total += chunk.length;
-      if (total > max + 4100) conn.destroy(new Error('OUTPUT_LIMIT'));
-      else chunks.push(chunk);
+      if (total > max + 4100) return conn.destroy(new Error('OUTPUT_LIMIT'));
+      chunks.push(chunk);
+      if (!expected && total >= 4) {
+        const buf = Buffer.concat(chunks);
+        const size = buf.readUInt32BE();
+        if (size && size <= 4096 && total >= 4 + size) {
+          let h = null;
+          try { h = JSON.parse(buf.subarray(4, 4 + size).toString('utf8')); } catch { /* checked by unpack */ }
+          expected = h && h.status === 'completed' && Number.isSafeInteger(h.stdout) && Number.isSafeInteger(h.stderr) &&
+            h.stdout >= 0 && h.stderr >= 0 ? 4 + size + h.stdout + h.stderr : -1;
+        }
+      }
+      if (expected > 0 && total >= expected) settle();
     });
     conn.once('error', reject);
-    conn.once('end', () => {
-      try { resolve(unpack(Buffer.concat(chunks))); } catch (e) { reject(e); }
-    });
+    conn.once('end', settle);
     conn.once('close', () => reject(new Error('DISCONNECT')));
     conn.end(Buffer.concat([n, b]));
   });
@@ -86,19 +102,21 @@ function launch(opts, state) {
   active.add(proc);
   (async () => {
     const key = await stage(opts.scannedTarball);
+    let h, conn;
     try {
       if (controller.signal.aborted) throw new Error('DISCONNECT');
-      const h = await exchange({ op: 'RunSandbox', v: 1, package: opts.packageName,
+      ({ h, conn } = await exchange({ op: 'RunSandbox', v: 1, package: opts.packageName,
         version: opts.version, tarballPath: key, mode: opts.mode, timeoutMs: opts.runTimeout,
-        offsetHours: opts.timeOffset / 3600000, session: state.session || null }, controller.signal);
+        offsetHours: opts.timeOffset / 3600000, session: state.session || null }, controller.signal));
       if (state.session && state.session !== h.session) throw new Error('SESSION');
       state.session = h.session;
       proc.runId = h.runId;
       Object.assign(opts.canaryTokens, h.tokens);
       proc.stdout.emit('data', h.stdout);
       proc.stderr.emit('data', h.stderr);
+      // The close handler analyses the trace synchronously; the slot is released after it.
       proc.emit('close', h.exitCode);
-    } finally { release(key); }
+    } finally { if (conn) conn.destroy(); release(key); }
   })().catch(e => proc.emit('error', e)).finally(() => active.delete(proc));
   return proc;
 }
