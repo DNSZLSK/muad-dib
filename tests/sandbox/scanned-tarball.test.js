@@ -199,10 +199,12 @@ function runScannedTarballTests() {
       { tier: '1b', score: 40, sandbox: true },
       { tier: 2, score: 40, sandbox: true },
       { tier: '1b', score: 39, sandbox: false },
-      { tier: 2, score: 39, sandbox: false }
+      { tier: 2, score: 39, sandbox: false },
+      { tier: 'first-publish', sandbox: true, busy: true },
+      { tier: '1b', score: 40, sandbox: true, busy: true }
     ]) {
-      test(`SCANNED-TGZ: scanPackage ${scenario.tier} score=${scenario.score || 0} ${scenario.sandbox ? 'passes its on-disk tarball' : 'does not launch below the sandbox threshold'}`, () => {
-        const work = path.join(base, `queue-${scenario.tier}-${scenario.score || 0}`);
+      test(`SCANNED-TGZ: scanPackage ${scenario.tier} score=${scenario.score || 0} ${scenario.sandbox ? 'passes its on-disk tarball' : 'does not launch below the sandbox threshold'}${scenario.busy ? ', and is requeued when the launcher is busy' : ''}`, () => {
+        const work = path.join(base, `queue-${scenario.tier}-${scenario.score || 0}${scenario.busy ? '-busy' : ''}`);
         const pkgDir = path.join(work, 'package');
         fs.mkdirSync(pkgDir, { recursive: true });
         fs.writeFileSync(path.join(pkgDir, 'package.json'), '{"name":"fp-clean","version":"1.0.0"}');
@@ -226,6 +228,7 @@ function runScannedTarballTests() {
           sb.tryAcquireSandboxSlot = () => true;
           sb.runSandbox = async (n, o) => {
             console.log('OPTS ' + JSON.stringify({ n, v: o.version, t: o.tarballPath, onDisk: !!o.tarballPath && fs.existsSync(o.tarballPath), sameBytes: !!o.tarballPath && fs.readFileSync(o.tarballPath).equals(fs.readFileSync(process.argv[1])), maxRuns: o.maxRuns, skipSemaphore: o.skipSemaphore }));
+            if (${!!scenario.busy}) throw Object.assign(new Error('busy'), { code: 'LAUNCHER_BUSY' });
             return { score: 0, severity: 'CLEAN', findings: [], raw_report: null, suspicious: false };
           };
           const state = require(${src('monitor/state.js')});
@@ -239,7 +242,7 @@ function runScannedTarballTests() {
             totalTimeMs: 0, mlFiltered: 0, lastReportTime: Date.now() };
           const meta = ${scenario.tier === 'first-publish' ? "{ _cacheTrigger: { shouldCache: true, reason: 'first_publish', retentionDays: 7 } }" : '{}'};
           queue.scanPackage('fp-clean', '1.0.0', 'npm', 'http://127.0.0.1:1/fp-clean-1.0.0.tgz', meta, stats, [], new Set(), new Map(), [], true)
-            .then(() => { console.log('STATS ' + JSON.stringify(stats)); process.exit(stats.errors ? 1 : 0); }, (e) => { console.log('FAIL ' + e.message); process.exit(1); });`;
+            .then(() => { console.log('STATS ' + JSON.stringify(stats)); console.log('QUEUE ' + JSON.stringify(require(${src('monitor/deferred-sandbox.js')}).getDeferredQueue().map(i => i.name + '@' + i.version))); process.exit(stats.errors ? 1 : 0); }, (e) => { console.log('FAIL ' + e.message); process.exit(1); });`;
         const env = { ...process.env,
           MUADDIB_ARCHIVE_DIR: path.join(work, 'archive'),
           MUADDIB_DATA_DIR: path.join(work, 'data'),
@@ -261,6 +264,8 @@ function runScannedTarballTests() {
           return;
         }
         assert(line, `the sandbox must run; stdout=${String(out.stdout).slice(-400)} stderr=${String(out.stderr).slice(-400)}`);
+        const queued = out.stdout.includes('QUEUE ["fp-clean@1.0.0"]');
+        assert(queued === !!scenario.busy, `requeued only when the launcher is busy, got ${out.stdout.match(/^QUEUE.*$/m)}`);
         const o = JSON.parse(line.slice(5));
         assert(o.n === 'fp-clean' && o.v === '1.0.0', 'name and version, got ' + line);
         assert(typeof o.t === 'string' && path.isAbsolute(o.t) && o.onDisk === true && o.sameBytes === true, 'the scanned tarball, unchanged and on disk during the run, got ' + line);

@@ -6,13 +6,14 @@ import (
 	"io"
 	"net"
 	"os"
+	"strings"
 	"testing"
 	"time"
 )
 
 // An executor that publishes a trace for its run, like exportTrace does.
 func tracing(reason string) executor {
-	return func(ctx context.Context, r request, a *session, p string, h *header) ([]byte, []byte, string) {
+	return func(ctx context.Context, r request, tokens map[string]string, p string, h *header) ([]byte, []byte, string) {
 		zero := 0
 		h.ExitCode = &zero
 		os.Mkdir(traces+"/"+h.RunID, 0750)
@@ -152,4 +153,59 @@ func TestClearTraces(t *testing.T) {
 	if len(entries) != 0 || gone(outside+"/keep") {
 		t.Fatal(entries)
 	}
+}
+
+func at(offset string) string {
+	return strings.Replace(good, `"offsetHours":0`, `"offsetHours":`+offset, 1)
+}
+
+// The launcher draws new canaries for every run. The client gets those of its run with the
+// result; it can neither choose them nor get the same ones twice.
+func TestCanariesPerRun(t *testing.T) {
+	useTraces(t)
+	slots <- t.TempDir() + "/slot"
+	seen := map[string]bool{}
+	for _, offset := range []string{"0", "72", "168", "0"} {
+		var given map[string]string
+		c := client(t, func(ctx context.Context, r request, tokens map[string]string, p string, h *header) ([]byte, []byte, string) {
+			zero := 0
+			h.ExitCode = &zero
+			given = tokens
+			return nil, nil, ""
+		})
+		h := call(t, c, at(offset))
+		if h.Status != "completed" || len(h.Tokens) != len(keys) {
+			t.Fatal(offset, h)
+		}
+		for k, v := range h.Tokens {
+			if given[k] != v || v == "" || seen[v] {
+				t.Fatal("not the canaries of this run: ", k)
+			}
+			seen[v] = true
+		}
+		c.Close()
+		waitFor(t, "slot", func() bool { return len(slots) == 1 })
+	}
+	<-slots
+}
+
+// A first run that timed out (or whose client left) does not prevent the next offsets.
+func TestOffsetAfterTimeout(t *testing.T) {
+	useTraces(t)
+	slots <- t.TempDir() + "/slot"
+	slow := func(ctx context.Context, r request, tokens map[string]string, p string, h *header) ([]byte, []byte, string) {
+		<-ctx.Done()
+		return nil, nil, "ENGINE"
+	}
+	if h := call(t, clientWithLimit(t, slow, 50*time.Millisecond), good); h.Reason != "DEADLINE" || len(h.Tokens) != 0 {
+		t.Fatal(h)
+	}
+	waitFor(t, "slot", func() bool { return len(slots) == 1 })
+	c := client(t, tracing(""))
+	if h := call(t, c, at("72")); h.Status != "completed" {
+		t.Fatal(h)
+	}
+	c.Close()
+	waitFor(t, "slot", func() bool { return len(slots) == 1 })
+	<-slots
 }

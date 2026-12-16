@@ -15,7 +15,7 @@ import (
 	"time"
 )
 
-func fake(ctx context.Context, r request, a *session, path string, h *header) ([]byte, []byte, string) {
+func fake(ctx context.Context, r request, tokens map[string]string, path string, h *header) ([]byte, []byte, string) {
 	zero := 0
 	h.ExitCode = &zero
 	return []byte("{invalid"), []byte{0xff}, ""
@@ -95,7 +95,7 @@ func TestSocket(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	for _, reason := range []string{"IMAGE", "RUNTIME", "SOURCE", "OUTPUT_LIMIT", "ENGINE", "CLEANUP"} {
-		f := func(context.Context, request, *session, string, *header) ([]byte, []byte, string) {
+		f := func(context.Context, request, map[string]string, string, *header) ([]byte, []byte, string) {
 			return nil, nil, reason
 		}
 		if h := call(t, client(t, f), good); h.Reason != reason || h.Status == "completed" {
@@ -111,7 +111,7 @@ func TestDisconnect(t *testing.T) {
 	slots <- t.TempDir() + "/slot"
 	started := make(chan struct{})
 	done := make(chan struct{})
-	c := client(t, func(ctx context.Context, r request, a *session, p string, h *header) ([]byte, []byte, string) {
+	c := client(t, func(ctx context.Context, r request, tokens map[string]string, p string, h *header) ([]byte, []byte, string) {
 		close(started)
 		<-ctx.Done()
 		close(done)

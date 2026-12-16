@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const net = require('net');
+const { setTimeout: delay } = require('timers/promises');
 const { EventEmitter } = require('events');
 const { sandboxTarballRoot } = require('./scanned-tarball');
 const { MAX_TARBALL_SIZE } = require('../shared/constants');
@@ -19,7 +20,7 @@ function unpack(buf) {
   const h = JSON.parse(buf.subarray(4, size + 4).toString('utf8'));
   if (h.status !== 'completed') throw new Error('launcher ' + String(h.reason || 'incomplete').slice(0, 40));
   const valid = s => typeof s === 'string' && /^[a-f0-9]{32}$/.test(s);
-  if (h.v !== 1 || !Number.isInteger(h.exitCode) || h.exitCode < 0 || h.exitCode > 255 || !valid(h.session) || !valid(h.runId) ||
+  if (h.v !== 1 || !Number.isInteger(h.exitCode) || h.exitCode < 0 || h.exitCode > 255 || !valid(h.runId) ||
       !h.tokens || Object.keys(h.tokens).length !== 8 || !Object.values(h.tokens).every(v => typeof v === 'string' && v.length) ||
       ![h.stdout, h.stderr].every(v => Number.isSafeInteger(v) && v >= 0) ||
       h.stdout + h.stderr > max || buf.length !== 4 + size + h.stdout + h.stderr) throw new Error('FRAME');
@@ -93,8 +94,27 @@ function exchange(request, signal) {
   });
 }
 
+// The monitor runs as many sandboxes as there are slots, and a slot is released just after
+// its client closed (or after the removal of a timed-out container, 10 s at most): the next
+// run can find the launcher busy. Retry for a bounded time, with a growing delay (each
+// refusal is a line in the launcher journal); every other refusal is final. Then the caller
+// queues the package again (sandbox/index.js, LAUNCHER_BUSY).
+const BUSY_WAIT_MS = 15000;
+const BUSY_RETRY_MS = 100;
+const BUSY_RETRY_MAX_MS = 2000;
+async function submit(request, signal, busyWait = BUSY_WAIT_MS) {
+  const end = Date.now() + busyWait;
+  for (let wait = BUSY_RETRY_MS; ; wait = Math.min(wait * 2, BUSY_RETRY_MAX_MS)) {
+    if (signal.aborted) throw new Error('DISCONNECT');
+    try { return await exchange(request, signal); } catch (e) {
+      if (e.message !== 'launcher CAPACITY' || Date.now() >= end) throw e;
+    }
+    await delay(wait, undefined, { signal }).catch(() => {});
+  }
+}
+
 // Present the same completion events to the existing report decoder.
-function launch(opts, state) {
+function launch(opts) {
   const controller = new AbortController();
   const proc = Object.assign(new EventEmitter(), {
     stdout: new EventEmitter(), stderr: new EventEmitter(), kill: () => controller.abort()
@@ -104,13 +124,11 @@ function launch(opts, state) {
     const key = await stage(opts.scannedTarball);
     let h, conn;
     try {
-      if (controller.signal.aborted) throw new Error('DISCONNECT');
-      ({ h, conn } = await exchange({ op: 'RunSandbox', v: 1, package: opts.packageName,
+      ({ h, conn } = await submit({ op: 'RunSandbox', v: 1, package: opts.packageName,
         version: opts.version, tarballPath: key, mode: opts.mode, timeoutMs: opts.runTimeout,
-        offsetHours: opts.timeOffset / 3600000, session: state.session || null }, controller.signal));
-      if (state.session && state.session !== h.session) throw new Error('SESSION');
-      state.session = h.session;
+        offsetHours: opts.timeOffset / 3600000 }, controller.signal, opts.busyWait));
       proc.runId = h.runId;
+      // The launcher draws the canaries of each run; leaks are matched against those.
       Object.assign(opts.canaryTokens, h.tokens);
       proc.stdout.emit('data', h.stdout);
       proc.stderr.emit('data', h.stderr);

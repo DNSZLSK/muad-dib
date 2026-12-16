@@ -117,7 +117,7 @@ const { admitBurstExtra, isEstablishedPackage } = require('./burst-extras.js');
 const { archiveSuspectTarball, captureForEvaluation, getArchiveTgzMinScore } = require('./tarball-archive.js');
 
 // From ./deferred-sandbox.js
-const { enqueueDeferred } = require('./deferred-sandbox.js');
+const { enqueueDeferred, requeueIfLauncherBusy } = require('./deferred-sandbox.js');
 
 // --- Adaptive concurrency ---
 
@@ -1169,6 +1169,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
           console.log(`[MONITOR] SANDBOX: ${name}@${version} → score: ${sandboxResult.score}, severity: ${sandboxResult.severity}`);
         } catch (err) {
           console.error(`[MONITOR] SANDBOX ERROR: ${name}@${version} — ${err.message}`);
+          requeueIfLauncherBusy(err, { name, version, ecosystem, tier: 'first-publish', riskScore: 0, tarballUrl, staticResult: result, npmRegistryMeta }, stats);
         }
 
         const sandboxScore = sandboxResult ? (sandboxResult.score || 0) : 0;
@@ -1521,6 +1522,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
             }
           } catch (err) {
             console.error(`[MONITOR] SANDBOX error for ${name}@${version}: ${err.message}`);
+            requeueIfLauncherBusy(err, { name, version, ecosystem, tier, riskScore, tarballUrl, staticResult: result, npmRegistryMeta }, stats);
           }
         } else if (tier === '1b' && sandboxAvailable && riskScore >= SANDBOX_SCORE_THRESHOLD) {
           // Stage 3 — defer only when the score crosses the gate. Below the

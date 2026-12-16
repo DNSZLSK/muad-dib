@@ -104,7 +104,7 @@ func TestDeadline(t *testing.T) {
 	uid = os.Getuid()
 	slots <- t.TempDir() + "/slot"
 	defer func() { <-slots }()
-	c := clientWithLimit(t, func(ctx context.Context, r request, a *session, path string, h *header) ([]byte, []byte, string) {
+	c := clientWithLimit(t, func(ctx context.Context, r request, tokens map[string]string, path string, h *header) ([]byte, []byte, string) {
 		select {
 		case <-ctx.Done():
 		case <-time.After(time.Second):

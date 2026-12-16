@@ -145,7 +145,7 @@ function enqueueDeferred(item) {
   // min-score floor (it must never be dropped before its sandbox runs).
   const itemThreats = (item.staticResult && item.staticResult.threats) || [];
   const hasTier1Signal = itemThreats.some(t => TIER1_TYPES.has(t.type));
-  if (item.tier !== '1a' && (item.riskScore || 0) < DEFERRED_MIN_SCORE && !hasTier1Signal) {
+  if (item.tier !== '1a' && (item.riskScore || 0) < DEFERRED_MIN_SCORE && !hasTier1Signal && !item.launcherBusy) {
     console.error(`[DEFERRED] REJECTED: ${item.name}@${item.version} — score=${item.riskScore || 0} below minimum ${DEFERRED_MIN_SCORE}, no TIER1 signal (possible classification regression)`);
     return false;
   }
@@ -197,6 +197,21 @@ function enqueueDeferred(item) {
   _deferredQueue.sort(_deferredCompare);
   console.log(`[DEFERRED] ENQUEUED: ${key} (tier=${_tierLabel(item.tier)}, score=${item.riskScore}, queue=${_deferredQueue.length})`);
   return true;
+}
+
+/**
+ * An immediate sandbox run found every launcher slot taken (runSandbox rejects with
+ * LAUNCHER_BUSY): queue the package instead of finishing it without its sandbox. It was
+ * already selected for the sandbox, so the score floor does not apply. A first publish has
+ * no deferred tier: lowest tier, with its time-offset runs.
+ * @returns {boolean} true when err is a busy launcher and the package is queued
+ */
+function requeueIfLauncherBusy(err, item, stats) {
+  if (!err || err.code !== 'LAUNCHER_BUSY') return false;
+  const firstPublish = !_TIER_RANK.has(item.tier);
+  const queued = enqueueDeferred({ ...item, tier: firstPublish ? 2 : item.tier, firstPublish, launcherBusy: true, enqueuedAt: Date.now(), retries: 0 });
+  if (queued && stats) stats.sandboxDeferred = (stats.sandboxDeferred || 0) + 1;
+  return queued;
 }
 
 function getDeferredQueue() {
@@ -277,7 +292,7 @@ async function processDeferredItem(stats) {
     // behavior on the old blocking in-worker path, preserved here for detection
     // parity (Phase 3 only moves WHERE it runs, not how thoroughly). T1b/T2 stay
     // single-run (maxRuns=1, ~90s vs ~270s) for fast deferred-queue drain.
-    const maxRuns = item.tier === '1a' ? undefined : 1;
+    const maxRuns = item.tier === '1a' || item.firstPublish ? undefined : 1;
     markSandboxed(item.name); // stamp for sandbox-revalidation cadence (matches the synchronous path)
     // The archived scanned tarball, if any: installed only if the registry no longer serves
     // the version by the time this deferred run starts (runner step 3c).
@@ -286,7 +301,8 @@ async function processDeferredItem(stats) {
     console.log(`[DEFERRED] SANDBOX COMPLETE: ${key} -> score=${sandboxResult.score}, severity=${sandboxResult.severity}`);
   } catch (err) {
     console.error(`[DEFERRED] SANDBOX ERROR: ${key} — ${err.message}`);
-    item.retries = (item.retries || 0) + 1;
+    // A busy launcher is not an attempt: the package stays queued (until DEFERRED_TTL_MS).
+    if (err.code !== 'LAUNCHER_BUSY') item.retries = (item.retries || 0) + 1;
     if (item.retries >= DEFERRED_MAX_RETRIES) {
       console.log(`[DEFERRED] DROPPED: ${key} after ${item.retries} failed attempts`);
     } else {
@@ -471,7 +487,8 @@ function persistDeferredQueue() {
       riskScore: item.riskScore,
       tarballUrl: item.tarballUrl,
       enqueuedAt: item.enqueuedAt,
-      retries: item.retries || 0
+      retries: item.retries || 0,
+      ...(item.firstPublish && { firstPublish: true })
       // staticResult and npmRegistryMeta are NOT persisted (too large, stale after restart)
     }));
     const payload = JSON.stringify({
@@ -589,6 +606,7 @@ function clearDeferredQueue() {
 
 module.exports = {
   enqueueDeferred,
+  requeueIfLauncherBusy,
   getDeferredQueue,
   getDeferredQueueStats,
   startDeferredWorker,

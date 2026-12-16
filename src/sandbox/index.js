@@ -207,7 +207,10 @@ function launcherFailureResult(err, label) {
     console.log(`[SANDBOX] Run result: package=${label} score=${OUTPUT_LIMIT_SCORE} severity=${getSeverity(OUTPUT_LIMIT_SCORE)} findings: ${formatSandboxFindings(findings)}`);
     return { score: OUTPUT_LIMIT_SCORE, severity: getSeverity(OUTPUT_LIMIT_SCORE), findings, raw_report: null, suspicious: true };
   }
-  return unusableRunResult('launcher_error', 'Sandbox launcher incomplete', err.message, label);
+  const result = unusableRunResult('launcher_error', 'Sandbox launcher incomplete', err.message, label);
+  // Still busy after the client's bounded retries: the run never took place (see runSandbox).
+  if (String(err && err.message) === 'launcher CAPACITY') result.launcherBusy = true;
+  return result;
 }
 
 // ── Journal lines for sandbox results ──
@@ -759,7 +762,7 @@ async function runSingleSandbox(packageName, options = {}) {
     });
 
     const proc = managed
-      ? launcher.launch({ packageName, version, mode, runTimeout, timeOffset, scannedTarball, canaryTokens }, options.launcherState || {})
+      ? launcher.launch({ packageName, version, mode, runTimeout, timeOffset, scannedTarball, canaryTokens })
       : spawn('docker', dockerArgs);
     if (!managed) _liveContainers.add(containerName);
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
@@ -1066,7 +1069,6 @@ async function runSingleSandbox(packageName, options = {}) {
 
 async function runSandbox(packageName, options = {}) {
   const managed = launcher.enabled();
-  const launcherState = {};
   if (managed && (options.local || options.strict || options.canary === false || !options.version || !NPM_PACKAGE_REGEX.test(packageName))) {
     return inconclusiveResult('Unsupported launcher profile');
   }
@@ -1185,7 +1187,6 @@ async function runSandbox(packageName, options = {}) {
       console.log(`[SANDBOX] Run ${i + 1}/${TIME_OFFSETS.length} (${label})...`);
 
       const runResult = await runSingleSandbox(packageName, {
-        launcherState,
         strict,
         canaryTokens,
         local,
@@ -1198,6 +1199,12 @@ async function runSandbox(packageName, options = {}) {
         gvisor: useGvisor,
         signal: options.signal || null
       });
+
+      // No slot for this run: nothing was observed. Without a finding from an earlier run, the
+      // caller must run the package again later, not read a neutral or partial result.
+      if (runResult.launcherBusy && bestResult.score <= 0) {
+        throw Object.assign(new Error('Sandbox launcher busy, run not started'), { code: 'LAUNCHER_BUSY' });
+      }
 
       const inconclusiveRun = runResult.score === -1;
       allRuns.push({

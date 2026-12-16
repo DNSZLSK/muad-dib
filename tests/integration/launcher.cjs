@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const client = require('../../src/sandbox/launcher');
 const { runSandbox } = require('../../src/sandbox');
-const header = { v: 1, runId: 'a'.repeat(32), session: 'b'.repeat(32), status: 'completed', exitCode: 0,
+const header = { v: 1, runId: 'a'.repeat(32), status: 'completed', exitCode: 0,
   tokens: require('../../src/integrations/canary-tokens').generateCanaryTokens().tokens, stdout: 3, stderr: 1 };
 function wire(h, data = 'abcd') {
   const b = Buffer.from(JSON.stringify(h));
@@ -21,7 +21,7 @@ test('opaque bytes and exact boundaries', () => {
   const r = client.unpack(wire(header));
   assert.equal(r.stdout.toString(), 'abc');
   assert.equal(r.stderr.toString(), 'd');
-  for (const patch of [{v:2},{stdout:4},{stderr:0},{status:'busy'},{runId:'../host'},{tokens:null},{session:null},{exitCode:null}]) {
+  for (const patch of [{v:2},{stdout:4},{stderr:0},{status:'busy'},{runId:'../host'},{tokens:null},{exitCode:null}]) {
     assert.throws(() => client.unpack(wire({...header,...patch})));
   }
   assert.throws(() => client.unpack(wire({...header,stdout:1048576}, 'a'.repeat(1048577))));
@@ -46,7 +46,7 @@ test('no Docker fallback on unavailable service', async t => {
   }
 });
 
-test('one framed request per run with the same session and no Docker options', async t => {
+test('one framed request per run, without session or Docker options', async t => {
   const net = require('node:net');
   const { Duplex } = require('node:stream');
   const original = process.env.MUADDIB_LAUNCHER;
@@ -75,7 +75,7 @@ test('one framed request per run with the same session and no Docker options', a
     for (const run of r.all_runs) assert.equal(run.tarball_fallback.reason, 'E404');
     assert.deepEqual(received, [0,72,168].map(offsetHours => ({
       v:1, op:'RunSandbox', package:'fixture', version:'1.0.0', tarballPath:null,
-      session: offsetHours ? header.session : null, mode:'permissive', timeoutMs:90000, offsetHours
+      mode:'permissive', timeoutMs:90000, offsetHours
     })));
   } finally {
     if (original === undefined) delete process.env.MUADDIB_LAUNCHER;
@@ -202,6 +202,138 @@ test('a completed response is read without end of stream, and the connection clo
     assert.ok(closed > 0 && result >= 0 && result < closed, events.join(' | ').slice(0, 600));
   } finally {
     log.mock.restore();
+    if (original === undefined) delete process.env.MUADDIB_LAUNCHER;
+    else process.env.MUADDIB_LAUNCHER = original;
+  }
+});
+
+// The monitor runs as many sandboxes as the launcher has slots, and a slot is released just
+// after its client closed: the next run can arrive first. A busy answer is retried for a
+// bounded time, it is not the result of the run.
+function scripted(t, answers) {
+  const net = require('node:net');
+  const { Duplex } = require('node:stream');
+  const sent = [];
+  t.mock.method(net, 'createConnection', () => new Duplex({
+    read() {},
+    write(b, enc, cb) {
+      sent.push(JSON.parse(b.subarray(4)));
+      const h = answers[Math.min(sent.length, answers.length) - 1];
+      if (h === 'report') {
+        const report = '---MUADDIB-REPORT-START---\n' + JSON.stringify({ package: 'fixture', network: {}, processes: { spawned: [] }, exit_code: 0 });
+        this.push(wire({ ...header, stdout: Buffer.byteLength(report), stderr: 0 }, report));
+      } else { this.push(wire(h, '')); this.push(null); }
+      cb();
+    }
+  }));
+  return sent;
+}
+async function launched(opts = {}) {
+  const proc = client.launch({ packageName: 'fixture', version: '1.0.0', mode: 'permissive', runTimeout: 90000, timeOffset: 0, canaryTokens: {}, ...opts });
+  if (opts.abortAfter) setTimeout(() => proc.kill(), opts.abortAfter);
+  return new Promise(resolve => { proc.on('close', code => resolve({ code })); proc.on('error', e => resolve({ error: e.message })); });
+}
+const busy = { ...incomplete('CAPACITY'), status: 'busy' };
+
+test('a busy launcher is retried with the same request, then the run completes', async t => {
+  const sent = scripted(t, [busy, busy, 'report']);
+  assert.deepEqual(await launched(), { code: 0 });
+  assert.equal(sent.length, 3);
+  assert.deepEqual(sent[2], sent[0]);
+});
+
+test('a launcher that stays busy fails after a bounded wait', async t => {
+  const sent = scripted(t, [busy]);
+  const start = Date.now();
+  assert.deepEqual(await launched({ busyWait: 300 }), { error: 'launcher CAPACITY' });
+  assert.ok(Date.now() - start < 2000 && sent.length > 1 && sent.length < 10, 'attempts ' + sent.length);
+});
+
+test('the retry delay grows: a long busy period does not flood the launcher journal', async t => {
+  const sent = scripted(t, [busy]);
+  await launched({ busyWait: 3000 });
+  assert.ok(sent.length >= 4 && sent.length <= 7, 'attempts ' + sent.length);
+});
+
+test('another refusal is not retried, and an abort ends the wait', async t => {
+  const sent = scripted(t, [incomplete('ENGINE')]);
+  assert.deepEqual(await launched(), { error: 'launcher ENGINE' });
+  assert.equal(sent.length, 1);
+  t.mock.restoreAll();
+  scripted(t, [busy]);
+  const start = Date.now();
+  assert.deepEqual(await launched({ abortAfter: 250 }), { error: 'DISCONNECT' });
+  assert.ok(Date.now() - start < 1500);
+});
+
+// Still busy after the bounded wait (a quarantined slot, for instance): the run never took
+// place. runSandbox says so instead of returning a neutral result, so the caller requeues.
+async function runsWith(t, outcomes) {
+  const { EventEmitter } = require('node:events');
+  const original = process.env.MUADDIB_LAUNCHER;
+  let i = 0;
+  t.mock.restoreAll(); // a mock of a mock is not fully restored
+  t.mock.method(client, 'launch', () => {
+    const proc = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), kill() {} });
+    const message = outcomes[i++];
+    setImmediate(() => proc.emit('error', new Error(message)));
+    return proc;
+  });
+  process.env.MUADDIB_LAUNCHER = '1';
+  try { return await runSandbox('fixture', { version: '1.0.0' }); } finally {
+    if (original === undefined) delete process.env.MUADDIB_LAUNCHER;
+    else process.env.MUADDIB_LAUNCHER = original;
+  }
+}
+test('a launcher still busy rejects with LAUNCHER_BUSY, whatever the run', async t => {
+  await assert.rejects(runsWith(t, ['launcher CAPACITY']), { code: 'LAUNCHER_BUSY' });
+  await assert.rejects(runsWith(t, ['launcher ENGINE', 'launcher CAPACITY']), { code: 'LAUNCHER_BUSY' });
+});
+test('a finding already obtained is kept when a later run is busy', async t => {
+  const r = await runsWith(t, ['launcher OUTPUT_LIMIT', 'launcher CAPACITY', 'launcher CAPACITY']);
+  assert.ok(r.score >= 20 && r.findings.some(f => f.type === 'output_limit'), JSON.stringify(r));
+});
+
+// Each run stands alone: the runs at +72 h and +168 h do not depend on the first one.
+test('the later runs take place after a first run without a result', async t => {
+  const original = process.env.MUADDIB_LAUNCHER;
+  const sent = scripted(t, [{ ...incomplete('DEADLINE'), status: 'timeout' }, 'report', 'report']);
+  process.env.MUADDIB_LAUNCHER = '1';
+  try {
+    const r = await runSandbox('fixture', { version: '1.0.0' });
+    assert.deepEqual(sent.map(x => x.offsetHours), [0, 72, 168]);
+    assert.ok(sent.every(x => !('session' in x)));
+    assert.equal(r.all_runs.length, 3);
+    assert.ok(!r.all_runs.slice(1).some(x => /launcher/i.test(x.reason || '')), JSON.stringify(r.all_runs));
+  } finally {
+    if (original === undefined) delete process.env.MUADDIB_LAUNCHER;
+    else process.env.MUADDIB_LAUNCHER = original;
+  }
+});
+
+test('a leak is matched against the canaries of its own run', async t => {
+  const net = require('node:net');
+  const { Duplex } = require('node:stream');
+  const original = process.env.MUADDIB_LAUNCHER;
+  let n = 0;
+  const stolen = [];
+  t.mock.method(net, 'createConnection', () => new Duplex({
+    read() {},
+    write(b, enc, cb) {
+      const tokens = require('../../src/integrations/canary-tokens').generateCanaryTokens().tokens;
+      const leak = ++n === 2;
+      if (leak) stolen.push(tokens.NPM_TOKEN);
+      const report = '---MUADDIB-REPORT-START---\n' + JSON.stringify({ package: 'fixture', exit_code: 0, processes: { spawned: [] },
+        network: { http_bodies: leak ? ['x=' + tokens.NPM_TOKEN] : [] } });
+      this.push(wire({ ...header, tokens, stdout: Buffer.byteLength(report), stderr: 0 }, report));
+      cb();
+    }
+  }));
+  process.env.MUADDIB_LAUNCHER = '1';
+  try {
+    const r = await runSandbox('fixture', { version: '1.0.0' });
+    assert.ok(r.findings.some(f => f.type === 'canary_exfiltration' && f.evidence === stolen[0]), JSON.stringify(r.findings));
+  } finally {
     if (original === undefined) delete process.env.MUADDIB_LAUNCHER;
     else process.env.MUADDIB_LAUNCHER = original;
   }

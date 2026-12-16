@@ -72,13 +72,11 @@ func awaitHangup(c *net.UnixConn, d time.Duration) {
 
 var dns string
 var uid int
-var active sessions
 var slots = make(chan string, 7)
 
 type header struct {
 	V        int               `json:"v"`
 	RunID    string            `json:"runId"`
-	Session  string            `json:"session"`
 	Status   string            `json:"status"`
 	Reason   string            `json:"reason"`
 	Duration int64             `json:"durationMs"`
@@ -136,7 +134,9 @@ func watch(c *net.UnixConn, ctx context.Context, cancel context.CancelFunc) {
 	}
 }
 
-type executor func(context.Context, request, *session, string, *header) ([]byte, []byte, string)
+// An executor receives the canaries of its run. They are drawn here for every run, never
+// taken from the request: the client only gets them back with a completed result.
+type executor func(context.Context, request, map[string]string, string, *header) ([]byte, []byte, string)
 
 func serve(c *net.UnixConn, run executor) {
 	serveFor(c, run, 120*time.Second)
@@ -202,12 +202,6 @@ func serveFor(c *net.UnixConn, run executor, limit time.Duration) {
 		}
 		slots <- slot
 	}()
-	a := active.issue(r, uid, time.Now())
-	if a == nil {
-		h.Reason = "SESSION"
-		return
-	}
-	h.Session = a.Token
 	if os.Mkdir(slot, 0700) != nil {
 		h.Reason = "CLEANUP"
 		return
@@ -215,7 +209,8 @@ func serveFor(c *net.UnixConn, run executor, limit time.Duration) {
 	ctx, cancel := context.WithTimeout(context.Background(), min(limit, time.Duration(r.Timeout)*time.Millisecond))
 	defer cancel()
 	go watch(c, ctx, cancel)
-	out, err, h.Reason = run(ctx, r, a, slot, &h)
+	tokens := canaries()
+	out, err, h.Reason = run(ctx, r, tokens, slot, &h)
 	h.Status = "incomplete"
 	if h.Reason == "CLEANUP" {
 		return
@@ -232,7 +227,7 @@ func serveFor(c *net.UnixConn, run executor, limit time.Duration) {
 		}
 	} else if h.Reason == "" {
 		h.Status = "completed"
-		h.Tokens = a.tokens
+		h.Tokens = tokens
 	} else if h.Reason == "SOURCE" || h.Reason == "IMAGE" || h.Reason == "RUNTIME" {
 		h.Status = "refused"
 	}
@@ -318,6 +313,7 @@ func publishTrace(root, dir, cid string) string {
 	}
 	return ""
 }
+
 // copyRows writes the masked syscall rows of one runsc log as they are read (no whole-file
 // buffer: memory stays at one line per run).
 func copyRows(in io.Reader, size int64, path string, cid string) string {

@@ -201,11 +201,11 @@ func persist(path string, v any) bool {
 	defer d.Close()
 	return d.Sync() == nil
 }
-func execute(ctx context.Context, r request, a *session, dir string, reply *header) (out, err []byte, reason string) {
+func execute(ctx context.Context, r request, tokens map[string]string, dir string, reply *header) (out, err []byte, reason string) {
 	path := ""
 	if r.Tarball != nil {
 		path = dir + "/target.tgz"
-		if copySource(inbox, *r.Tarball, path, a.uid) != nil {
+		if copySource(inbox, *r.Tarball, path, uid) != nil {
 			return nil, nil, "SOURCE"
 		}
 	}
@@ -226,7 +226,7 @@ func execute(ctx context.Context, r request, a *session, dir string, reply *head
 		return nil, nil, "RUNTIME"
 	}
 	rec := record{Name: fmt.Sprintf("npm-audit-%d-%s", time.Now().UnixMilli(), id(4)), Image: pin}
-	args := profile(r, rec.Name, "dev-laptop-"+id(2), dns, path, a.tokens)
+	args := profile(r, rec.Name, "dev-laptop-"+id(2), dns, path, tokens)
 	// Separate create and start so identity is durably registered before execution.
 	args[0] = "create"
 	journal := dir + "/record"
