@@ -44,6 +44,12 @@ for d in "${runtime[@]}"; do
   setfacl -m u:ubuntu:rwx "$d"
   runuser -u muaddib -- test -w "$d" || fail "not writable: $d"
 done
+# The workstation pull runs as ubuntu and removes an archive day once it has copied it: that
+# needs write access to the day directories, existing (set here) and future (default ACL).
+# Run as their owner, on real directories only: root never follows a service-writable path.
+runuser -u muaddib -- setfacl -d -m u:ubuntu:rwx archive
+runuser -u muaddib -- find -P archive -mindepth 1 -maxdepth 1 -type d \
+  -exec setfacl -m u:ubuntu:rwx -- {} +
 runuser -u muaddib -- mkdir -p data/daily-stats logs/alerts logs/daily-reports
 if [[ -f data/eval-sample.key ]]; then
   runuser -u muaddib -- setfacl -b data/eval-sample.key
