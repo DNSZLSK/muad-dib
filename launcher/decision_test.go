@@ -80,7 +80,7 @@ func TestDecisionLogCompleted(t *testing.T) {
 }
 
 func TestDecisionLogOutputLimit(t *testing.T) {
-	over := func(ctx context.Context, r request, a *session, p string, h *header) ([]byte, []byte, string) {
+	over := func(ctx context.Context, r request, tokens map[string]string, p string, h *header) ([]byte, []byte, string) {
 		h.Volume = volume{Read: [2]int64{1048000, 700}, Rejected: 600000}
 		return nil, nil, "OUTPUT_LIMIT"
 	}

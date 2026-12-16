@@ -460,6 +460,38 @@ async function runDeferredSandboxTests() {
     }
   });
 
+  // A busy launcher is not a failed attempt: the package was never run.
+  await asyncTest('DEFERRED: a busy launcher requeues the package without using up its retries', async () => {
+    const d = require('../../src/monitor/deferred-sandbox.js');
+    const busy = () => Promise.reject(Object.assign(new Error('busy'), { code: 'LAUNCHER_BUSY' }));
+    d._resetDeferredQueue();
+    try {
+      d.enqueueDeferred(makeItem({ name: 'busy-1', tier: '1b', riskScore: 50 }));
+      d._setRunSandboxForTest(busy);
+      for (let i = 0; i < d.DEFERRED_MAX_RETRIES + 2; i++) await d.processDeferredItem({});
+      assert(d.getDeferredQueue().length === 1, 'the package must stay queued, got ' + d.getDeferredQueue().length);
+      d._setRunSandboxForTest(() => Promise.reject(new Error('boom')));
+      for (let i = 0; i < d.DEFERRED_MAX_RETRIES; i++) await d.processDeferredItem({});
+      assert(d.getDeferredQueue().length === 0, 'an ordinary failure is still dropped after its retries');
+    } finally { d._resetDeferredQueue(); }
+  });
+
+  await asyncTest('DEFERRED: requeueIfLauncherBusy queues a first publish below the score floor, and only for a busy launcher', async () => {
+    const d = require('../../src/monitor/deferred-sandbox.js');
+    const item = () => makeItem({ name: 'busy-fp', tier: 'first-publish', riskScore: 0 });
+    d._resetDeferredQueue();
+    try {
+      const stats = {};
+      assert(d.requeueIfLauncherBusy(new Error('boom'), item(), stats) === false && d.getDeferredQueue().length === 0, 'another error is not requeued');
+      assert(d.requeueIfLauncherBusy(Object.assign(new Error('busy'), { code: 'LAUNCHER_BUSY' }), item(), stats) === true, 'requeued');
+      assert(d.getDeferredQueue().length === 1 && stats.sandboxDeferred === 1, 'queued and counted');
+      const runs = [];
+      d._setRunSandboxForTest((n, o) => { runs.push(o.maxRuns); return Promise.resolve({ score: 0, severity: 'CLEAN', findings: [] }); });
+      await d.processDeferredItem(stats);
+      assert(runs.length === 1 && runs[0] === undefined, 'a first publish keeps its time-offset runs, got ' + JSON.stringify(runs));
+    } finally { d._resetDeferredQueue(); }
+  });
+
   await asyncTest('deferred pool slot is released even when the sandbox run rejects', async () => {
     const {
       enqueueDeferred, processDeferredBatch, getDeferredSlotsActive,

@@ -5,16 +5,15 @@ import (
 	"encoding/binary"
 	"strings"
 	"testing"
-	"time"
 )
 
-const good = `{"v":1,"op":"RunSandbox","package":"@scope/a","version":"1.0.0-beta.3","mode":"permissive","timeoutMs":90000,"offsetHours":0,"session":null,"tarballPath":null}`
+const good = `{"v":1,"op":"RunSandbox","package":"@scope/a","version":"1.0.0-beta.3","mode":"permissive","timeoutMs":90000,"offsetHours":0,"tarballPath":null}`
 
 func TestRequest(t *testing.T) {
 	if _, e := decode([]byte(good)); e != "" {
 		t.Fatal(e)
 	}
-	for _, pair := range [][2]string{{"@scope/a", "../a"}, {"@scope/a", "-x"}, {"1.0.0-beta.3", "latest"}, {"1.0.0-beta.3", "1.0.0-01"}, {"90000", "0"}, {"90000", "90000.0"}, {"permissive", "strict"}, {"package", "Package"}, {"tarballPath", "image"}, {`"session":null,`, ""}, {`"tarballPath":null`, `"tarballPath":"/etc/passwd"`}, {"}", `,"v":1}`}, {"}", `,"privileged":true}`}, {"}", `,"network":"host"}`}, {"}", `,"canary":false}`}, {"}", `,"runtime":"runc"}`}, {"}", `,"mounts":[]}`}, {"}", `,"capAdd":[]}`}, {"0,\"session", "1,\"session"}, {"RunSandbox", "inspect"}, {"RunSandbox", "\xff"}} {
+	for _, pair := range [][2]string{{"@scope/a", "../a"}, {"@scope/a", "-x"}, {"1.0.0-beta.3", "latest"}, {"1.0.0-beta.3", "1.0.0-01"}, {"90000", "0"}, {"90000", "90000.0"}, {"permissive", "strict"}, {"package", "Package"}, {"tarballPath", "image"}, {`"offsetHours":0,`, ""}, {"}", `,"session":null}`}, {"}", `,"tokens":{"NPM_TOKEN":"x"}}`}, {`"tarballPath":null`, `"tarballPath":"/etc/passwd"`}, {"}", `,"v":1}`}, {"}", `,"privileged":true}`}, {"}", `,"network":"host"}`}, {"}", `,"canary":false}`}, {"}", `,"runtime":"runc"}`}, {"}", `,"mounts":[]}`}, {"}", `,"capAdd":[]}`}, {"RunSandbox", "inspect"}, {"RunSandbox", "\xff"}} {
 		if _, e := decode([]byte(strings.Replace(good, pair[0], pair[1], 1))); e == "" {
 			t.Error(pair)
 		}
@@ -33,22 +32,21 @@ func TestFrame(t *testing.T) {
 		}
 	}
 }
-func TestSession(t *testing.T) {
-	r, _ := decode([]byte(good))
-	s := sessions{}
-	a := s.issue(r, 1, time.Now())
-	if a == nil {
-		t.Fatal()
+
+// Every offset of the plan is accepted on its own, and nothing else.
+func TestOffsets(t *testing.T) {
+	at := func(v string) string {
+		_, e := decode([]byte(strings.Replace(good, `"offsetHours":0`, `"offsetHours":`+v, 1)))
+		return e
 	}
-	r.Offset = 72
-	r.Session = &a.Token
-	bad := r
-	bad.Version = "1.0.1"
-	if s.issue(bad, 1, time.Now()) != nil || s.issue(r, 2, time.Now()) != nil || s.issue(r, 1, time.Now()) != a || s.issue(r, 1, time.Now()) != nil {
-		t.Fatal()
+	for _, v := range []string{"0", "72", "168"} {
+		if e := at(v); e != "" {
+			t.Error(v, e)
+		}
 	}
-	r.Offset = 168
-	if s.issue(r, 1, time.Now().Add(time.Hour)) != nil {
-		t.Fatal()
+	for _, v := range []string{"1", "-72", "71", "73", "167", "169", "720", "72.5", `"72"`, "null", "1e99"} {
+		if at(v) == "" {
+			t.Error(v)
+		}
 	}
 }

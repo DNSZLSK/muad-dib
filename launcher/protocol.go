@@ -8,14 +8,12 @@ import (
 	"encoding/json"
 	"io"
 	"regexp"
-	"sync"
-	"time"
 	"unicode/utf8"
 )
 
 type request struct {
 	Package, Version, Mode string
-	Tarball, Session       *string
+	Tarball                *string
 	Timeout, Offset        int
 }
 
@@ -26,7 +24,6 @@ const pre = "(" + num + "|[0-9]*[A-Za-z-][A-Za-z0-9-]*)"
 var pkg = regexp.MustCompile("^(@" + segment + "/)?" + segment + "$")
 var version = regexp.MustCompile("^" + num + "[.]" + num + "[.]" + num + "(-" + pre + "([.]" + pre + ")*)?([+][A-Za-z0-9-]+([.][A-Za-z0-9-]+)*)?$")
 var source = regexp.MustCompile("^[a-f0-9]{64}[.]tgz$")
-var token = regexp.MustCompile("^[a-f0-9]{32}$")
 
 func frame(rd io.Reader) (request, string) {
 	var n uint32
@@ -42,7 +39,7 @@ func frame(rd io.Reader) (request, string) {
 func decode(b []byte) (r request, reason string) {
 	var v int
 	var op string
-	fields := map[string]any{"op": &op, "v": &v, "package": &r.Package, "version": &r.Version, "tarballPath": &r.Tarball, "mode": &r.Mode, "timeoutMs": &r.Timeout, "offsetHours": &r.Offset, "session": &r.Session}
+	fields := map[string]any{"op": &op, "v": &v, "package": &r.Package, "version": &r.Version, "tarballPath": &r.Tarball, "mode": &r.Mode, "timeoutMs": &r.Timeout, "offsetHours": &r.Offset}
 	d := json.NewDecoder(bytes.NewReader(b))
 	if t, e := d.Token(); e != nil || t != json.Delim('{') {
 		return r, "SCHEMA"
@@ -52,7 +49,7 @@ func decode(b []byte) (r request, reason string) {
 		k, ok := key.(string)
 		target := fields[k]
 		var raw json.RawMessage
-		if e != nil || !ok || target == nil || d.Decode(&raw) != nil || string(raw) == "null" && k != "session" && k != "tarballPath" || json.Unmarshal(raw, target) != nil {
+		if e != nil || !ok || target == nil || d.Decode(&raw) != nil || string(raw) == "null" && k != "tarballPath" || json.Unmarshal(raw, target) != nil {
 			return r, "SCHEMA"
 		}
 		delete(fields, k)
@@ -69,59 +66,7 @@ func decode(b []byte) (r request, reason string) {
 	if r.Tarball != nil && !source.MatchString(*r.Tarball) {
 		return r, "SOURCE"
 	}
-	if (r.Session == nil) != (r.Offset == 0) || r.Session != nil && !token.MatchString(*r.Session) {
-		return r, "SESSION"
-	}
 	return r, ""
 }
 func random(n int) []byte { b := make([]byte, n); rand.Read(b); return b }
 func id(n int) string     { return hex.EncodeToString(random(n)) }
-
-type session struct {
-	Token   string
-	tokens  map[string]string
-	uid     int
-	spec    string
-	expires time.Time
-	next    int
-}
-type sessions struct {
-	sync.Mutex
-	items map[string]*session
-}
-
-func (s *sessions) issue(r request, uid int, now time.Time) *session {
-	s.Lock()
-	defer s.Unlock()
-	if s.items == nil {
-		s.items = make(map[string]*session)
-	}
-	for k, a := range s.items {
-		if !now.Before(a.expires) {
-			delete(s.items, k)
-		}
-	}
-	r0 := r
-	r0.Offset = 0
-	r0.Session = nil
-	b, _ := json.Marshal(r0)
-	spec := string(b)
-	if r.Session == nil {
-		if len(s.items) >= 512 {
-			return nil
-		}
-		a := &session{id(16), canaries(), uid, spec, now.Add(10 * time.Minute), 72}
-		s.items[a.Token] = a
-		return a
-	}
-	a := s.items[*r.Session]
-	if a == nil || a.uid != uid || a.spec != spec || a.next != r.Offset {
-		return nil
-	}
-	if r.Offset == 168 {
-		delete(s.items, a.Token)
-	} else {
-		a.next = 168
-	}
-	return a
-}
