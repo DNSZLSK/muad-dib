@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -20,7 +21,54 @@ import (
 	"time"
 )
 
-const traces = "/run/muaddib-launcher/traces"
+var traces = "/var/lib/muaddib-launcher-traces"
+
+// releaseWait bounds how long a completed run keeps its slot (and its published trace)
+// waiting for the client to close the connection after reading the trace.
+var releaseWait = 60 * time.Second
+
+// clearTraces empties the trace directory at start: a trace left by a crash has no client.
+// RemoveAll does not follow symbolic links.
+func clearTraces(dir string) error {
+	entries, e := os.ReadDir(dir)
+	if e != nil {
+		return e
+	}
+	for _, x := range entries {
+		if e := os.RemoveAll(dir + "/" + x.Name()); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+
+// awaitHangup waits until the client fully closes the connection (EPOLLHUP), at most d.
+func awaitHangup(c *net.UnixConn, d time.Duration) {
+	ep, e := syscall.EpollCreate1(syscall.EPOLL_CLOEXEC)
+	if e != nil {
+		return
+	}
+	defer syscall.Close(ep)
+	raw, e := c.SyscallConn()
+	if e != nil {
+		return
+	}
+	if raw.Control(func(fd uintptr) {
+		e = syscall.EpollCtl(ep, syscall.EPOLL_CTL_ADD, int(fd), &syscall.EpollEvent{Events: syscall.EPOLLHUP | syscall.EPOLLERR})
+	}) != nil || e != nil {
+		return
+	}
+	events := make([]syscall.EpollEvent, 1)
+	for end := time.Now().Add(d); time.Now().Before(end); {
+		n, e := syscall.EpollWait(ep, events, int(min(250*time.Millisecond, time.Until(end)+time.Millisecond)/time.Millisecond))
+		if e == syscall.EINTR {
+			continue
+		}
+		if e != nil || n > 0 {
+			return
+		}
+	}
+}
 
 var dns string
 var uid int
@@ -100,7 +148,12 @@ func serveFor(c *net.UnixConn, run executor, limit time.Duration) {
 	var out, err []byte
 	var r request
 	accepted := false
-	defer func() {
+	sent := false
+	respond := func() {
+		if sent {
+			return
+		}
+		sent = true
 		h.Duration = time.Since(start).Milliseconds()
 		h.Stdout = len(out)
 		h.Stderr = len(err)
@@ -115,7 +168,8 @@ func serveFor(c *net.UnixConn, run executor, limit time.Duration) {
 			c.Write(out)
 			c.Write(err)
 		}
-	}()
+	}
+	defer respond()
 	if peer(c) != uid {
 		return
 	}
@@ -134,8 +188,15 @@ func serveFor(c *net.UnixConn, run executor, limit time.Duration) {
 		h.Reason = "CAPACITY"
 		return
 	}
+	// The published trace belongs to the slot: a completed run keeps both until the client
+	// has read the trace and closed (releaseWait at most), then the trace is removed before
+	// the slot is reused. At most one trace per slot exists, by construction.
 	defer func() {
-		if h.Reason == "CLEANUP" || os.RemoveAll(slot) != nil {
+		respond()
+		if h.Status == "completed" {
+			awaitHangup(c, releaseWait)
+		}
+		if os.RemoveAll(traces+"/"+h.RunID) != nil || h.Reason == "CLEANUP" || os.RemoveAll(slot) != nil {
 			log.Print("slot quarantined ", filepath.Base(slot))
 			return
 		}
@@ -196,63 +257,96 @@ func logDecision(h header, r request, accepted bool, out, err int64) {
 // Publish syscall rows only. Never share Docker diagnostics or the global log tree.
 var row = regexp.MustCompile("^[IWEF][0-9]{4} [0-9:.]+ +[0-9]+ strace[.]go:[0-9]+[]] ")
 
-var traceBudget = make(chan struct{}, 32)
+// Bounds of the published trace. The analyzed package controls its syscalls, so crossing a
+// bound is TRACE_LIMIT (scored by the client), never a neutral failure. Measured on the VPS:
+// 92 real gVisor traces, median 2.7 MB, max 12.9 MB (20% of the bound); longest line 4.4 KB.
+const maxTrace = 64 << 20
+const maxTraceLine = 1 << 20
 
-func exportTrace(cid, run string) bool {
+// The container ID and the launcher storage path are not shared with the client. The package
+// can read its own ID (cgroup paths), and node opens /sys/fs/cgroup/memory/<ID>/..., so they
+// are masked in place rather than refused.
+var (
+	maskContainer = []byte("<container>")
+	maskStorage   = []byte("<storage>")
+)
+
+func maskRow(b []byte, cid string) []byte {
+	b = bytes.ReplaceAll(b, []byte(cid), maskContainer)
+	b = bytes.ReplaceAll(b, []byte(cid[:12]), maskContainer)
+	return bytes.ReplaceAll(b, []byte(storage), maskStorage)
+}
+
+func exportTrace(cid, run string) string {
 	return publishTrace("/var/log/runsc/"+cid, traces+"/"+run, cid)
 }
-func publishTrace(root, dir, cid string) bool {
+
+// publishTrace returns "" when published, TRACE_LIMIT when the package's trace crosses a
+// bound, TRACE for a host-side failure.
+func publishTrace(root, dir, cid string) string {
 	files, e := os.ReadDir(root)
 	if e != nil || len(files) > 32 {
-		return false
-	}
-	select {
-	case traceBudget <- struct{}{}:
-	default:
-		return false
+		return "TRACE"
 	}
 	if os.Mkdir(dir, 0750) != nil {
-		<-traceBudget
-		return false
+		return "TRACE"
 	}
-	time.AfterFunc(60*time.Second, func() { os.RemoveAll(dir); <-traceBudget })
-	left := int64(32 << 20)
+	left := int64(maxTrace)
 	for i, f := range files {
 		if !f.Type().IsRegular() || !(strings.Contains(f.Name(), "boot") || strings.HasSuffix(f.Name(), ".log")) {
 			continue
 		}
 		in, e := os.Open(root + "/" + f.Name())
 		if e != nil {
-			return false
+			return "TRACE"
 		}
 		info, e := in.Stat()
-		if e != nil || info.Size() > left {
+		if e != nil {
 			in.Close()
-			return false
+			return "TRACE"
+		}
+		if info.Size() > left {
+			in.Close()
+			return "TRACE_LIMIT"
 		}
 		left -= info.Size()
-		scanner := bufio.NewScanner(io.LimitReader(in, info.Size()))
-		scanner.Buffer(nil, 1<<20)
-		var buf bytes.Buffer
-		for scanner.Scan() {
-			b := scanner.Bytes()
-			if !row.Match(b) {
-				continue
-			}
-			if bytes.Contains(b, []byte(cid[:12])) || bytes.Contains(b, []byte(storage)) {
-				in.Close()
-				return false
-			}
-			buf.Write(b)
-			buf.WriteByte(10)
-		}
+		reason := copyRows(in, info.Size(), fmt.Sprintf("%s/%d.log", dir, i), cid)
 		in.Close()
-		if scanner.Err() != nil || os.WriteFile(fmt.Sprintf("%s/%d.log", dir, i), buf.Bytes(), 0640) != nil {
-			return false
+		if reason != "" {
+			return reason
 		}
 	}
-	return true
+	return ""
 }
+// copyRows writes the masked syscall rows of one runsc log as they are read (no whole-file
+// buffer: memory stays at one line per run).
+func copyRows(in io.Reader, size int64, path string, cid string) string {
+	out, e := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0640)
+	if e != nil {
+		return "TRACE"
+	}
+	w := bufio.NewWriterSize(out, 64<<10)
+	scanner := bufio.NewScanner(io.LimitReader(in, size))
+	scanner.Buffer(nil, maxTraceLine)
+	for scanner.Scan() {
+		b := scanner.Bytes()
+		if !row.Match(b) {
+			continue
+		}
+		w.Write(maskRow(b, cid))
+		w.WriteByte(10)
+	}
+	if errors.Is(scanner.Err(), bufio.ErrTooLong) {
+		out.Close()
+		return "TRACE_LIMIT"
+	}
+	if scanner.Err() != nil || w.Flush() != nil || out.Close() != nil {
+		out.Close()
+		return "TRACE"
+	}
+	return ""
+}
+
 func recoverSlot(path string) bool {
 	return reconcile(path, dockerResult)
 }
@@ -286,6 +380,9 @@ func main() {
 	}
 	if os.Getenv("LISTEN_PID") != strconv.Itoa(os.Getpid()) || os.Getenv("LISTEN_FDS") != "1" {
 		log.Fatal("socket activation required")
+	}
+	if e := clearTraces(traces); e != nil {
+		log.Fatal("traces: ", e)
 	}
 	f := os.NewFile(3, "run.sock")
 	listener, e := net.FileListener(f)

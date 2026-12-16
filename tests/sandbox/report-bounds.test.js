@@ -31,7 +31,8 @@ function runReportBoundsTests() {
     const emitted = (r, t) => (r.findings.find(f => f.type === t) || {}).type;
     const cases = [
       ['sandbox_report_truncated', emitted(scoreFindings({ filesystem: { created: [], truncated: true } }), 'report_truncated'), 'MUADDIB-SANDBOX-017', 'MEDIUM'],
-      ['sandbox_output_limit', emitted(launcherFailureResult(new Error('launcher OUTPUT_LIMIT'), 'x@1.0.0'), 'output_limit'), 'MUADDIB-SANDBOX-018', 'HIGH']
+      ['sandbox_output_limit', emitted(launcherFailureResult(new Error('launcher OUTPUT_LIMIT'), 'x@1.0.0'), 'output_limit'), 'MUADDIB-SANDBOX-018', 'HIGH'],
+      ['sandbox_trace_limit', emitted(launcherFailureResult(new Error('launcher TRACE_LIMIT'), 'x@1.0.0'), 'trace_limit'), 'MUADDIB-SANDBOX-019', 'HIGH']
     ];
     for (const [threat, type, id, severity] of cases) {
       test(`REPORT-BOUNDS: the emitted finding resolves to ${threat} (${id}, ${severity}) with a playbook`, () => {

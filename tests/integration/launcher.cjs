@@ -158,3 +158,51 @@ test('another incomplete reason stays INCONCLUSIVE', async t => {
   assert.equal(r.score, -1);
   assert.ok(!r.findings.some(f => f.type === 'output_limit'));
 });
+
+test('a trace over the launcher bounds is a HIGH finding that alerts alone', async t => {
+  const r = await runWith(t, s => { s.push(wire(incomplete('TRACE_LIMIT'), '')); s.push(null); });
+  assert.ok(r.score >= 20, 'must reach the alert threshold alone, got ' + r.score);
+  assert.equal(r.inconclusive, undefined);
+  assert.ok(r.findings.some(f => f.type === 'trace_limit' && f.severity === 'HIGH'), JSON.stringify(r.findings));
+});
+
+test('a host-side trace failure stays INCONCLUSIVE', async t => {
+  const r = await runWith(t, s => { s.push(wire(incomplete('TRACE'), '')); s.push(null); });
+  assert.equal(r.score, -1);
+  assert.ok(!r.findings.some(f => f.type === 'trace_limit'));
+});
+
+// A completed run keeps its slot (and its published trace) until the client closes: the client
+// reads the framed response without waiting for the end of the stream, analyses the trace, and
+// only then closes the connection.
+test('a completed response is read without end of stream, and the connection closes after the run result', async t => {
+  const net = require('node:net');
+  const { Duplex } = require('node:stream');
+  const original = process.env.MUADDIB_LAUNCHER;
+  const events = [];
+  const log = t.mock.method(console, 'log', (...a) => events.push(String(a[0])));
+  t.mock.method(net, 'createConnection', () => new Duplex({
+    read() {},
+    write(b, enc, cb) {
+      const report = '---MUADDIB-REPORT-START---\n' + JSON.stringify({ package: 'fixture', network: {}, processes: { spawned: [] }, exit_code: 0 });
+      this.push(wire({ ...header, stdout: Buffer.byteLength(report), stderr: 0 }, report));
+      cb();
+    },
+    destroy(err, cb) { events.push('closed'); cb(err); }
+  }));
+  process.env.MUADDIB_LAUNCHER = '1';
+  try {
+    const r = await Promise.race([
+      runSandbox('fixture', { version: '1.0.0', maxRuns: 1 }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('waited for the end of stream')), 5000))
+    ]);
+    assert.ok(r);
+    const closed = events.indexOf('closed');
+    const result = events.findIndex(e => /\[SANDBOX\] (Run result|INCONCLUSIVE run|Run output)/.test(e));
+    assert.ok(closed > 0 && result >= 0 && result < closed, events.join(' | ').slice(0, 600));
+  } finally {
+    log.mock.restore();
+    if (original === undefined) delete process.env.MUADDIB_LAUNCHER;
+    else process.env.MUADDIB_LAUNCHER = original;
+  }
+});

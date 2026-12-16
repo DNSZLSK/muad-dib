@@ -56,6 +56,21 @@ function runRunscLogCleanupTests() {
     assert(fs.existsSync(path.join(d, 'c-newest')), 'the newest must be kept');
   });
 
+  // A trace is read right after its run ends (the launcher publishes it, or the host parses it):
+  // the size cap must never remove a trace written in the last minutes, even the oldest entry.
+  // Otherwise one large trace could make the analysis of another run fail.
+  test('RUNSC-CLEANUP: the size cap never removes a trace written in the last 5 minutes', () => {
+    const d = mk();
+    entry(d, 'a-running', 20, 800);
+    const now = new Date();
+    fs.utimesSync(path.join(d, 'a-running', 'runsc.log.boot.txt'), now, now);
+    entry(d, 'b-done', 10, 400);
+    const r = run(d, 30, 1);
+    assert(r.status === 0, `exit 0 expected, got ${r.status} ${r.stderr}`);
+    assert(fs.existsSync(path.join(d, 'a-running')), 'a trace still being written was removed');
+    assert(!fs.existsSync(path.join(d, 'b-done')), 'the finished trace must go first');
+  });
+
   test('RUNSC-CLEANUP: non-numeric limits or a missing directory remove nothing (exit 2)', () => {
     const d = mk();
     entry(d, 'old-container', 45, 1);

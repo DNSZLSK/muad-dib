@@ -11,8 +11,9 @@ EnvironmentFile=/etc/muaddib-launcher/profile
 ExecStart=/usr/local/libexec/muaddib-launcher
 StateDirectory=muaddib-launcher
 StateDirectoryMode=0700
-RuntimeDirectory=muaddib-launcher/traces
-RuntimeDirectoryMode=0750
+# Published traces, on disk (at most one per slot, 64 MiB each), emptied at start.
+# Created by deploy/install-launcher.sh (root:muaddib-submit 0750).
+ReadWritePaths=/var/lib/muaddib-launcher-traces
 UMask=0027
 Restart=on-failure
 RestartSec=5

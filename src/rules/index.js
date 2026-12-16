@@ -2018,6 +2018,16 @@ const RULES = {
     references: ['https://attack.mitre.org/techniques/T1562/'],
     mitre: 'T1562'
   },
+  sandbox_trace_limit: {
+    id: 'MUADDIB-SANDBOX-019',
+    name: 'Sandbox: Syscall Trace Over the Launcher Bounds',
+    severity: 'HIGH',
+    confidence: 'medium',
+    domain: 'malware',
+    description: 'The runsc syscall trace of the sandbox run exceeded the launcher bounds (64 MiB, 1 MiB per line), far above the trace of a normal install. The package controls its syscalls, so this is treated as an attempt to make the analysis fail.',
+    references: ['https://attack.mitre.org/techniques/T1562/'],
+    mitre: 'T1562'
+  },
 
   // Entropy detections
   high_entropy_string: {

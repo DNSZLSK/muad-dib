@@ -342,6 +342,9 @@ const PLAYBOOKS = {
   sandbox_output_limit:
     'La sortie de la sandbox depasse la limite du lanceur (1 Mio) alors qu\'un rapport normal fait environ 10 Ko. ' +
     'Aucune cause legitime connue: tentative probable de faire echouer l\'analyse. Ne pas installer, examiner le paquet manuellement.',
+  sandbox_trace_limit:
+    'La trace des appels systeme de la sandbox depasse les bornes du lanceur (64 Mio, 1 Mio par ligne), tres au-dessus d\'une installation normale. ' +
+    'Tentative probable de faire echouer l\'analyse. Ne pas installer, examiner le paquet manuellement.',
   sandbox_known_exfil_domain:
     'CRITIQUE: Package contacte un domaine d\'exfiltration/C2 connu (OAST, webhook.site, infrastructure de campagne). ' +
     'Taux de faux positif quasi-nul. Actions: 1. NE PAS installer. 2. Signaler au registry. ' +

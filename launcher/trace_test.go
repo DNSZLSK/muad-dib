@@ -37,7 +37,7 @@ func TestTraceParity(t *testing.T) {
 			}
 			src := t.TempDir()
 			dst := t.TempDir() + "/trace"
-			if os.WriteFile(src+"/boot.log", b, 0600) != nil || !publishTrace(src, dst, id(32)) {
+			if os.WriteFile(src+"/boot.log", b, 0600) != nil || publishTrace(src, dst, id(32)) != "" {
 				t.Fatal("projection")
 			}
 			got, e := os.ReadFile(dst + "/0.log")
