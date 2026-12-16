@@ -64,6 +64,8 @@ for script in scripts/deploy.sh deploy/auto-update.sh; do
     echo "PASS inert $script $state"
   done
 done
+# getent is mocked (the group "exists"): create it for real, as install-launcher.sh does on a host.
+groupadd --system muaddib-submit
 mkdir -m 700 "$conf"
 asset=$conf/muaddib-launcher-linux-amd64
 echo fixture > "$asset"
@@ -77,6 +79,7 @@ if launcher activate; then exit 1; fi
 rm .env
 launcher stage
 [[ -f $conf/staged && ! -e $drop ]]
+[[ ! -L /var/lib/muaddib-launcher-traces && $(stat -c '%U:%G:%a' /var/lib/muaddib-launcher-traces) == root:muaddib-submit:750 ]]
 launcher activate
 cmp "$drop" deploy/launcher-monitor.conf
 grep -qx 'Environment=MUADDIB_LAUNCHER=1' "$drop"
