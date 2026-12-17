@@ -284,6 +284,18 @@ function allRunsInconclusiveFinding(allRuns) {
   };
 }
 
+/** Finding for a multi-run result with no finding where some runs only were INCONCLUSIVE. */
+function someRunsInconclusiveFinding(allRuns) {
+  const failed = allRuns.filter(r => r.score === -1);
+  const reasons = [...new Set(failed.map(r => r.reason || 'unknown'))];
+  return {
+    type: 'sandbox_incomplete',
+    severity: 'MEDIUM',
+    detail: `${failed.length} of ${allRuns.length} runs inconclusive: ${reasons.join(' / ')}`,
+    evidence: `Runs ${failed.map(r => r.run).join(', ')} of ${allRuns.length} inconclusive, no finding in the others`
+  };
+}
+
 /**
  * A run that could not observe the package (incompleteRunReasons): INCONCLUSIVE, score -1.
  * Nothing executable (no entry point, no package bin run) is a status of its own, flagged
@@ -331,6 +343,22 @@ function allRunsInconclusiveResult(allRuns) {
     suspicious: false,
     inconclusive: true,
     ...(allRuns.every(r => r.nothingExecuted) && { nothing_executed: true })
+  };
+}
+
+/**
+ * The result of a multi-run analysis without a finding where at least one run was
+ * INCONCLUSIVE: a run that observed nothing is not counted as a clean run.
+ */
+function someRunsInconclusiveResult(allRuns) {
+  if (allRuns.every(r => r.score === -1)) return allRunsInconclusiveResult(allRuns);
+  return {
+    score: -1,
+    severity: 'INCONCLUSIVE',
+    findings: [someRunsInconclusiveFinding(allRuns)],
+    raw_report: null,
+    suspicious: false,
+    inconclusive: true
   };
 }
 
@@ -1324,10 +1352,10 @@ async function runSandbox(packageName, options = {}) {
       }
     }
 
-    // If all runs were inconclusive (timeout), propagate inconclusive status
-    // instead of returning CLEAN (which would cause false FP relabeling)
-    if (bestResult.score === 0 && allRuns.length > 0 && allRuns.every(r => r.score === -1)) {
-      bestResult = allRunsInconclusiveResult(allRuns);
+    // Without a finding, one inconclusive run is enough: a run that observed nothing is not
+    // counted as a clean run.
+    if (bestResult.score === 0 && allRuns.some(r => r.score === -1)) {
+      bestResult = someRunsInconclusiveResult(allRuns);
     }
 
     // Aborted before any run could conclude → INCONCLUSIVE, never CLEAN.

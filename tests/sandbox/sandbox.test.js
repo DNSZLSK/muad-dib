@@ -1515,7 +1515,7 @@ async function runSandboxTests() {
       delete require.cache[modPath];
       try {
         const { runSingleSandbox, runSandbox } = require(modPath);
-        if (opts.multi) return await runSandbox('left-pad', { version: '1.3.0', maxRuns: 2, canary: false });
+        if (opts.multi) return await runSandbox('left-pad', { version: '1.3.0', maxRuns: opts.maxRuns || 2, canary: false });
         return await runSingleSandbox('left-pad', { runTimeout: 10000, version: opts.version });
       } finally {
         console.log = realLog;
@@ -1608,6 +1608,42 @@ async function runSandboxTests() {
         p.emit('close', 0);
       }, { multi: true, lines: [] });
       assert(r.all_runs?.[0]?.tarball_fallback?.cause === 'EACCES' && r.all_runs?.[1]?.tarball_fallback?.outcome === 'success', 'missing per-run fallback');
+    });
+
+    // A multi-run verdict without a finding is INCONCLUSIVE when any run is: a run that observed
+    // nothing is not counted as a clean run.
+    // The entry point step reports a date past every time offset, so the +72 h and +168 h runs
+    // confirm their offset; only the behaviour under test makes a run inconclusive.
+    const shifted = { entrypoint_output: `[ENTRY_START] t=${Date.now() + 8 * 86400000}\n` };
+    const emitClean = (p) => { p.stdout.emit('data', Buffer.from('---MUADDIB-REPORT-START---\n' + reportWith(shifted) + '\n')); p.emit('close', 0); };
+    const emitInstallFailed = (p) => {
+      p.stdout.emit('data', Buffer.from('---MUADDIB-REPORT-START---\n' + reportWith({ ...shifted, exit_code: 1, install_output: 'npm error install failed' }) + '\n'));
+      p.emit('close', 0);
+    };
+    const emitFinding = (p) => { p.stdout.emit('data', Buffer.from('---MUADDIB-REPORT-START---\n' + reportWith({ ...shifted, processes: { spawned: [{ command: '/usr/bin/curl', pid: 7 }] } }) + '\n')); p.emit('close', 0); };
+    const runsOf = (...behaviours) => { let i = 0; return (p) => behaviours[Math.min(i++, behaviours.length - 1)](p); };
+
+    await asyncTest('SANDBOX-MULTI: a clean run then a run without a report is INCONCLUSIVE', async () => {
+      const r = await runWithFakeDocker(runsOf(emitClean, (p) => p.emit('close', 137)), { multi: true, lines: [] });
+      assert(r.severity === 'INCONCLUSIVE' && r.score === -1 && r.inconclusive === true, 'expected INCONCLUSIVE, got ' + r.severity + ' score ' + r.score);
+      assert(/1 of 2 runs inconclusive/.test(reasonOf(r)) && /code 137/.test(reasonOf(r)), 'reason: ' + reasonOf(r));
+    });
+
+    await asyncTest('SANDBOX-MULTI: one failed install among three runs is INCONCLUSIVE', async () => {
+      const r = await runWithFakeDocker(runsOf(emitClean, emitInstallFailed, emitClean), { multi: true, maxRuns: 3, lines: [] });
+      assert(r.severity === 'INCONCLUSIVE' && r.score === -1, 'expected INCONCLUSIVE, got ' + r.severity + ' score ' + r.score);
+      assert(/1 of 3 runs inconclusive/.test(reasonOf(r)), 'reason: ' + reasonOf(r));
+      assert(r.all_runs?.length === 3 && r.all_runs[1].score === -1, 'per-run results lost');
+    });
+
+    await asyncTest('SANDBOX-MULTI: three clean runs stay CLEAN', async () => {
+      const r = await runWithFakeDocker(emitClean, { multi: true, maxRuns: 3, lines: [] });
+      assert(r.severity === 'CLEAN' && r.score === 0 && !r.inconclusive, 'expected CLEAN, got ' + r.severity + ' score ' + r.score);
+    });
+
+    await asyncTest('SANDBOX-MULTI: a finding in one run is kept when another run is inconclusive', async () => {
+      const r = await runWithFakeDocker(runsOf(emitFinding, (p) => p.emit('close', 137)), { multi: true, lines: [] });
+      assert(r.score > 0 && r.severity !== 'INCONCLUSIVE', 'expected the finding score, got ' + r.severity + ' score ' + r.score);
     });
 
     const lineOf = (lines, re) => lines.find(l => re.test(l)) || '';
