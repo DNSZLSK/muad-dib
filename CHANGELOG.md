@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Sandbox: no CLEAN result when nothing ran (`src/sandbox/index.js`).** Without the launcher, `runSandbox` returned CLEAN for a name refused by the package name check and when Docker was unavailable. Both now return INCONCLUSIVE (`sandbox_incomplete`). Tests: invalid name, and Docker absent in a child process; putting back CLEAN fails them.
 - **Sandbox: fail closed when a step did not run (`docker/`, `src/sandbox/index.js`).** Each run now confirms that its entry point step, preload, honey files and time offset were in place; a run that cannot confirm them is inconclusive. The image no longer depends on the file modes of its build context.
 - **Sandbox launcher: task limit raised to 512 (`deploy/muaddib-launcher.service`).** Seven concurrent runs peaked at 152 tasks, more than half of the previous limit (256).
 - **Sandbox launcher: each run stands alone (`launcher/`, `src/sandbox/launcher.js`).** The launcher no longer keeps a session between the runs of a package, so a run does not depend on the result of the previous one. It draws new canaries for every run and accepts each time offset (0, 72 or 168 h) on its own.
