@@ -1,0 +1,58 @@
+name: Sandbox runner e2e
+
+# Always triggered, so the check can be required on master: the job passes at once when
+# the pull request changes none of the sandbox paths.
+on:
+  pull_request:
+    branches: [master, main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sandbox-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The pull request merge commit and its first parent (the base branch tip).
+          fetch-depth: 2
+      - name: Sandbox paths changed
+        id: paths
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" != pull_request ]; then echo "run=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          changed=$(git diff --name-only HEAD^1 HEAD)
+          echo "$changed"
+          if echo "$changed" | grep -qE '^(docker|src/sandbox|launcher|scripts|deploy)/|^tests/integration/sandbox-runner-e2e\.test\.js$|^\.github/workflows/sandbox-e2e\.yml$'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "No sandbox path changed: end-to-end test not needed."
+          fi
+      - if: steps.paths.outputs.run == 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: 'npm'
+      - if: steps.paths.outputs.run == 'true'
+        run: npm ci
+      # Docker Hub refuses anonymous pulls from shared runners (429): pull the pinned base
+      # image of docker/Dockerfile (same digest) through the Docker Hub mirror.
+      - name: Use the Docker Hub mirror
+        if: steps.paths.outputs.run == 'true'
+        run: |
+          f=/etc/docker/daemon.json
+          { sudo cat "$f" 2>/dev/null || echo '{}'; } | jq '. + {"registry-mirrors": ["https://mirror.gcr.io"]}' > /tmp/daemon.json
+          sudo install -m 0644 /tmp/daemon.json "$f"
+          sudo systemctl restart docker
+          docker info --format '{{.RegistryConfig.Mirrors}}'
+      - name: Sandbox runner end-to-end test
+        if: steps.paths.outputs.run == 'true'
+        env:
+          MUADDIB_TEST_DOCKER: '1'
+        run: node scripts/ci/run-sandbox-e2e.js
