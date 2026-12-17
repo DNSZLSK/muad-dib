@@ -33,6 +33,7 @@ LockPersonality=yes
 RestrictNamespaces=yes
 RestrictAddressFamilies=AF_UNIX
 LimitCORE=0
-TasksMax=256
+# Seven slots peak at 152 tasks under load (Docker CLI threads included).
+TasksMax=512
 MemoryMax=1G
 LimitNOFILE=1024
