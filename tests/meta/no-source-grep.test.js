@@ -57,11 +57,11 @@ const ALLOWLIST = new Set([
   'tests/integration/sandbox-improvements.test.js:377',
   'tests/integration/sandbox-improvements.test.js:379',
   'tests/integration/sandbox-improvements.test.js:381',
-  'tests/sandbox/gvisor.test.js:515',
-  'tests/sandbox/gvisor.test.js:516',
-  'tests/sandbox/gvisor.test.js:518',
-  'tests/sandbox/gvisor.test.js:525',
-  'tests/sandbox/gvisor.test.js:526',
+  'tests/sandbox/gvisor.test.js:552',
+  'tests/sandbox/gvisor.test.js:553',
+  'tests/sandbox/gvisor.test.js:555',
+  'tests/sandbox/gvisor.test.js:562',
+  'tests/sandbox/gvisor.test.js:563',
 
   // ── Docker container teardown / timeout control-flow: the sandbox kill-ladder (docker kill/rm,
   // force-resolve INCONCLUSIVE) and the timeout branch only execute against a live container.

@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Sandbox: fail closed when a step did not run (`docker/`, `src/sandbox/index.js`).** Each run now confirms that its entry point step, preload, honey files and time offset were in place; a run that cannot confirm them is inconclusive. The image no longer depends on the file modes of its build context.
 - **Sandbox launcher: task limit raised to 512 (`deploy/muaddib-launcher.service`).** Seven concurrent runs peaked at 152 tasks, more than half of the previous limit (256).
 - **Sandbox launcher: each run stands alone (`launcher/`, `src/sandbox/launcher.js`).** The launcher no longer keeps a session between the runs of a package, so a run does not depend on the result of the previous one. It draws new canaries for every run and accepts each time offset (0, 72 or 168 h) on its own.
 - **Sandbox launcher client: a busy launcher is retried (`src/sandbox/launcher.js`).** With as many runs as slots, a run could start just before the previous slot was released and end incomplete. The client now retries a busy answer for 15 seconds at most, with a growing delay; other refusals stay final. If the launcher is still busy, the monitor queues the package again (`src/monitor/deferred-sandbox.js`) instead of finishing it without its sandbox run.

@@ -1504,7 +1504,7 @@ async function runSandboxTests() {
       }
     }
     const reasonOf = (r) => ((r.findings || []).find(f => f.type === 'sandbox_incomplete') || {}).detail || '';
-    const EMPTY_REPORT = '{"package":"left-pad","timestamp":"t","mode":"permissive","duration_ms":1,"filesystem":{"created":[],"deleted":[],"modified":[]},"network":{"dns_queries":[],"safe_dns_queries":[],"dns_resolutions":[],"safe_dns_resolutions":[],"http_connections":[],"http_requests":[],"http_bodies":[],"tls_connections":[],"blocked_connections":[]},"processes":{"spawned":[]},"sensitive_files":{"read":[],"written":[]},"install_output":"","entrypoint_output":"","preload_log":"","exit_code":0,"mock_network":{"started":true,"dns_in_path":true}}';
+    const EMPTY_REPORT = '{"package":"left-pad","timestamp":"t","mode":"permissive","duration_ms":1,"filesystem":{"created":[],"deleted":[],"modified":[]},"network":{"dns_queries":[],"safe_dns_queries":[],"dns_resolutions":[],"safe_dns_resolutions":[],"http_connections":[],"http_requests":[],"http_bodies":[],"tls_connections":[],"blocked_connections":[]},"processes":{"spawned":[]},"sensitive_files":{"read":[],"written":[]},"install_output":"","entrypoint_output":"[ENTRY_START]\\n","preload_log":"[PRELOAD] INIT: Preload active. TIME_OFFSET=0ms (0.0h). PID=7 (t+3ms)\\n","exit_code":0,"mock_network":{"started":true,"dns_in_path":true}}';
 
     await asyncTest('SANDBOX-RUN: a container that exits without a report is INCONCLUSIVE with its exit code', async () => {
       const r = await runWithFakeDocker((p) => p.emit('close', 137));

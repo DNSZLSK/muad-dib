@@ -431,10 +431,41 @@ function incompleteRunReasons(report, ctx = {}) {
     // npm prints its errors last.
     evidence = String(report.install_output || '').slice(-300);
   }
-  if (typeof report.entrypoint_output === 'string' && /\[ENTRY_ERROR\]/.test(report.entrypoint_output)) {
+  const entryOutput = typeof report.entrypoint_output === 'string' ? report.entrypoint_output : '';
+  if (/\[ENTRY_ERROR\]/.test(entryOutput)) {
     reasons.push('Entry point require() failed');
     kinds.push('entry_failed');
-    if (!evidence) evidence = report.entrypoint_output.substring(0, 300);
+    if (!evidence) evidence = entryOutput.substring(0, 300);
+  } else if (!/^\[ENTRY_START\]/m.test(entryOutput)) {
+    // The entry point step prints [ENTRY_START] before loading the package: without it, the
+    // package code never ran at that step, whatever stopped it.
+    reasons.push('Entry point step did not start');
+    kinds.push('entry_not_started');
+    if (!evidence) evidence = entryOutput.substring(0, 300) || 'no entry point output';
+  }
+  // The preload (docker/preload.js) logs INIT once loaded: an entry point step that started
+  // without it ran with no runtime logging and no time patches.
+  if (kinds[kinds.length - 1] !== 'entry_not_started' &&
+      !/^\[PRELOAD\] INIT: Preload active\./m.test(typeof report.preload_log === 'string' ? report.preload_log : '')) {
+    reasons.push('Preload not loaded at the entry point step');
+    kinds.push('preload_missing');
+    if (!evidence) evidence = 'no preload INIT line';
+  }
+  // Honey files (runner section 2d): the runner reports "ok" only when every file was written.
+  if (ctx.honeyExpected && report.honey_status !== 'ok') {
+    reasons.push('Honey files not deployed');
+    kinds.push('honey_missing');
+    if (!evidence) evidence = String(report.honey_status || 'no honey status').slice(0, 200);
+  }
+  // Time offset: the entry point step prints the date the package sees ([ENTRY_START] t=ms).
+  if (ctx.timeOffset > 0 && !kinds.includes('entry_not_started')) {
+    const m = /^\[ENTRY_START\] t=(\d+)$/m.exec(entryOutput);
+    const seen = m ? Number(m[1]) : NaN;
+    if (!(seen >= (ctx.runStartMs || 0) + ctx.timeOffset - 3600000)) {
+      reasons.push('Time offset not applied at the entry point step');
+      kinds.push('time_offset_missing');
+      if (!evidence) evidence = m ? `package saw ${new Date(seen).toISOString()}` : 'no entry point date';
+    }
   }
   if (ctx.telemetryMissing) {
     reasons.push('no gVisor trace log (process, file and network telemetry unavailable)');
@@ -761,6 +792,8 @@ async function runSingleSandbox(packageName, options = {}) {
       upstreamDns: resolveSandboxUpstreamDns()
     });
 
+    // The date the package must see at a time-offset run is measured from here.
+    const runStartMs = Date.now();
     const proc = managed
       ? launcher.launch({ packageName, version, mode, runTimeout, timeOffset, scannedTarball, canaryTokens })
       : spawn('docker', dockerArgs);
@@ -1021,7 +1054,10 @@ async function runSingleSandbox(packageName, options = {}) {
       // failed, or the runtime produced no trace), mark INCONCLUSIVE so downstream
       // (monitor, webhook) doesn't treat this as confirmed benign.
       if (finalScore === 0) {
-        const incomplete = incompleteRunReasons(report, { telemetryMissing: gvisorTelemetryMissing, telemetryUnusable: gvisorTelemetryUnusable });
+        const incomplete = incompleteRunReasons(report, {
+          telemetryMissing: gvisorTelemetryMissing, telemetryUnusable: gvisorTelemetryUnusable,
+          honeyExpected: !!canaryTokens, timeOffset, runStartMs
+        });
         if (incomplete) {
           // One line per run (the warnings above are printed once per process).
           const missing = incomplete.kinds.includes('install_failed') ? missingPackageFields(report, packageName) : '';
