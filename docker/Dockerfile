@@ -26,6 +26,10 @@ COPY preload.js /opt/node_setup.js
 # Mock network server: DNS proxy + HTTP honeypot for behavioral capture
 COPY mock-network.js /opt/mock-network.js
 
+# COPY keeps the modes of the build context, which may deny "other": set them explicitly
+# (sandboxuser loads node_setup.js at the entry point step).
+RUN chmod 0755 /sandbox/sandbox-runner.sh && chmod 0444 /opt/node_setup.js /opt/mock-network.js /opt/npm-missing.js
+
 # Pre-create install directory with correct ownership
 RUN mkdir -p /sandbox/install && chown sandboxuser:sandboxuser /sandbox/install
 

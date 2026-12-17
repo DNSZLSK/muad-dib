@@ -440,14 +440,14 @@ async function runGvisorTests() {
   {
     const { incompleteRunReasons } = require('../../src/sandbox/index.js');
     test('SANDBOX: an unusable gVisor trace (unknown format) is an incomplete run, with its reason as evidence', () => {
-      const r = incompleteRunReasons({ exit_code: 0, install_output: 'added 1 package', entrypoint_output: '' }, { telemetryUnusable: 'runsc trace log present but no syscall line recognized (unknown runsc strace format)' });
+      const r = incompleteRunReasons({ exit_code: 0, install_output: 'added 1 package', entrypoint_output: '[ENTRY_START]\n', preload_log: '[PRELOAD] INIT: Preload active. TIME_OFFSET=0ms (0.0h). PID=7 (t+3ms)\n' }, { telemetryUnusable: 'runsc trace log present but no syscall line recognized (unknown runsc strace format)' });
       assert(r && /gVisor trace unusable/.test(r.reasons[0]) && /unknown runsc strace format/.test(r.evidence), 'got ' + JSON.stringify(r));
     });
 
     test('SANDBOX: each incomplete-run reason has a stable code (one journal line per run is built from them)', () => {
-      const all = incompleteRunReasons({ exit_code: 1, install_output: 'npm error code E404', entrypoint_output: '[ENTRY_ERROR] MODULE_NOT_FOUND' }, { telemetryMissing: true });
+      const all = incompleteRunReasons({ exit_code: 1, install_output: 'npm error code E404', entrypoint_output: '[ENTRY_START]\n[ENTRY_ERROR] MODULE_NOT_FOUND', preload_log: '[PRELOAD] INIT: Preload active. TIME_OFFSET=0ms (0.0h). PID=7 (t+3ms)\n' }, { telemetryMissing: true });
       assert(all && all.kinds.join(',') === 'install_failed,entry_failed,trace_missing', 'got ' + JSON.stringify(all && all.kinds));
-      const unusable = incompleteRunReasons({ exit_code: 0, entrypoint_output: '' }, { telemetryUnusable: 'x' });
+      const unusable = incompleteRunReasons({ exit_code: 0, entrypoint_output: '[ENTRY_START]\n', preload_log: '[PRELOAD] INIT: Preload active. TIME_OFFSET=0ms (0.0h). PID=7 (t+3ms)\n' }, { telemetryUnusable: 'x' });
       assert(unusable && unusable.kinds.join(',') === 'trace_unusable', 'got ' + JSON.stringify(unusable && unusable.kinds));
     });
   }
@@ -455,7 +455,44 @@ async function runGvisorTests() {
   // ── incompleteRunReasons: a score-0 run that observed nothing is not a CLEAN verdict ──
   {
     const { incompleteRunReasons } = require('../../src/sandbox/index.js');
-    const okReport = { exit_code: 0, install_output: 'added 1 package in 3s', entrypoint_output: '' };
+    const INIT = '[PRELOAD] INIT: Preload active. TIME_OFFSET=0ms (0.0h). PID=7 (t+3ms)\n';
+    const okReport = { exit_code: 0, install_output: 'added 1 package in 3s', entrypoint_output: '[ENTRY_START]\n', preload_log: INIT };
+
+    test('SANDBOX: a run whose honey files were not deployed is incomplete when they were expected', () => {
+      for (const honey_status of [undefined, 'missing .npmrc .aws/credentials']) {
+        const r = incompleteRunReasons(Object.assign({}, okReport, { honey_status }), { honeyExpected: true });
+        assert(r && r.kinds.join(',') === 'honey_missing', 'expected honey_missing, got ' + JSON.stringify(r && r.kinds));
+      }
+      assert(incompleteRunReasons(Object.assign({}, okReport, { honey_status: 'ok' }), { honeyExpected: true }) === null, 'deployed honey files: usable run');
+      assert(incompleteRunReasons(okReport, { honeyExpected: false }) === null, 'no canary run: no honey files expected');
+    });
+
+    test('SANDBOX: a time-offset run whose package did not see the shifted date is incomplete', () => {
+      const start = 1800000000000, h72 = 72 * 3600000;
+      const at = (t) => Object.assign({}, okReport, { entrypoint_output: t === null ? '[ENTRY_START]\n' : `[ENTRY_START] t=${t}\n` });
+      for (const t of [null, start + 5000]) {
+        const r = incompleteRunReasons(at(t), { timeOffset: h72, runStartMs: start });
+        assert(r && r.kinds.join(',') === 'time_offset_missing', 'expected time_offset_missing for t=' + t + ', got ' + JSON.stringify(r && r.kinds));
+      }
+      assert(incompleteRunReasons(at(start + h72 + 9 * 3600000), { timeOffset: h72, runStartMs: start }) === null, 'a shifted date: usable run');
+      assert(incompleteRunReasons(at(null), { timeOffset: 0, runStartMs: start }) === null, 'no offset: no date required');
+    });
+
+    test('SANDBOX: an entry point step that ran without the preload is incomplete', () => {
+      for (const preload_log of ['', '[PRELOAD] FS_READ: x (t+1ms)\n', undefined]) {
+        const r = incompleteRunReasons({ exit_code: 0, entrypoint_output: '[ENTRY_START]\n', preload_log });
+        assert(r && r.kinds.join(',') === 'preload_missing', 'expected preload_missing, got ' + JSON.stringify(r && r.kinds));
+      }
+    });
+
+    test('SANDBOX: an entry point step that never started is incomplete', () => {
+      for (const entrypoint_output of ['', 'node:fs:441\nError: EACCES: permission denied', undefined]) {
+        const r = incompleteRunReasons({ exit_code: 0, install_output: 'added 1 package', entrypoint_output });
+        assert(r && r.kinds.join(',') === 'entry_not_started', 'expected entry_not_started, got ' + JSON.stringify(r && r.kinds));
+      }
+      const failed = incompleteRunReasons({ exit_code: 0, entrypoint_output: "[ENTRY_START]\n[ENTRY_ERROR] MODULE_NOT_FOUND: x", preload_log: INIT });
+      assert(failed && failed.kinds.join(',') === 'entry_failed', 'a started step that failed is entry_failed, got ' + JSON.stringify(failed && failed.kinds));
+    });
 
     test('SANDBOX: a run with no gVisor trace log is incomplete even when install and entry point succeeded', () => {
       const r = incompleteRunReasons(okReport, { telemetryMissing: true });

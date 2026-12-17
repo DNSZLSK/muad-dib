@@ -62,9 +62,6 @@ mkdir -p /home/sandboxuser/.config /home/sandboxuser/.local/share \
 chown -R sandboxuser:sandboxuser /home/sandboxuser/.config \
   /home/sandboxuser/.local /home/sandboxuser/Downloads \
   /home/sandboxuser/Documents /home/sandboxuser/.vscode
-# The home tmpfs is mounted owned by root (runc): npm could not create ~/.npm and every
-# install failed with EACCES before the package was fetched. A real home belongs to its user.
-chown sandboxuser:sandboxuser /home/sandboxuser
 
 # ══════════════════════════════════════════════════════════════
 # PHASE 0.6: Libfaketime setup (cross-process time acceleration)
@@ -283,9 +280,26 @@ if [ -n "$CANARY_GITCONFIG" ]; then
   printf '%b' "$CANARY_GITCONFIG" > "$HONEY_HOME/.gitconfig"
   chown sandboxuser:sandboxuser "$HONEY_HOME/.gitconfig"
 fi
+# Every file whose content was given must exist: reported to the host (honey_status), which
+# does not read a run without its honey files as clean.
+HONEY_STATUS=ok
+for _h in ".env:$CANARY_ENV_CONTENT" ".npmrc:$CANARY_NPMRC_CONTENT" ".aws/credentials:$CANARY_AWS_CONTENT" ".ssh/id_rsa:$CANARY_SSH_KEY" ".gitconfig:$CANARY_GITCONFIG"; do
+  _f="${_h%%:*}"
+  if [ -n "${_h#*:}" ] && [ ! -s "$HONEY_HOME/$_f" ]; then
+    [ "$HONEY_STATUS" = ok ] && HONEY_STATUS=missing
+    HONEY_STATUS="$HONEY_STATUS $_f"
+  fi
+done
+unset _h _f
 # Clean up canary content env vars (don't leak them to the package process)
 unset CANARY_ENV_CONTENT CANARY_NPMRC_CONTENT CANARY_AWS_CONTENT CANARY_SSH_KEY CANARY_GITCONFIG
-echo "[SANDBOX] Honey environment deployed." >&2
+echo "[SANDBOX] Honey environment: $HONEY_STATUS" >&2
+
+# The home tmpfs is mounted owned by root (runc): npm could not create ~/.npm and every
+# install failed with EACCES before the package was fetched. A real home belongs to its user.
+# Only after the honey files: with --cap-drop=ALL, root cannot write in a directory it does
+# not own.
+chown sandboxuser:sandboxuser /home/sandboxuser
 
 # ── 2e. Preload injection — deferred to entry point (phase 3b) ──
 # NODE_OPTIONS='--require /opt/preload.js' monkey-patches http/https/net/dns.
@@ -486,28 +500,43 @@ echo "[SANDBOX] Executing package entry point..." >&2
 # never executed). An ESM-only package (no require condition, or top-level await) is
 # loaded with import(). The spec goes through the environment, never into the JS source.
 ENTRY_SPEC_VALUE="$PACKAGE"
-ENTRY_JS="const s=process.env.ENTRY_SPEC;delete process.env.ENTRY_SPEC;const fail=(e)=>{console.error('[ENTRY_ERROR] '+((e&&e.code)||'UNKNOWN')+': '+(e&&e.message));process.exitCode=42;};try{require(s);}catch(e){if(e&&['ERR_REQUIRE_ESM','ERR_REQUIRE_ASYNC_MODULE','ERR_PACKAGE_PATH_NOT_EXPORTED'].includes(e.code)){import(s).catch(fail);}else{fail(e);}}"
+ENTRY_JS="try{require('fs').unlinkSync(require('os').homedir()+'/.faketimerc')}catch(e){}console.error('[ENTRY_START] t='+Date.now());const s=process.env.ENTRY_SPEC;delete process.env.ENTRY_SPEC;const fail=(e)=>{console.error('[ENTRY_ERROR] '+((e&&e.code)||'UNKNOWN')+': '+(e&&e.message));process.exitCode=42;};try{require(s);}catch(e){if(e&&['ERR_REQUIRE_ESM','ERR_REQUIRE_ASYNC_MODULE','ERR_PACKAGE_PATH_NOT_EXPORTED'].includes(e.code)){import(s).catch(fail);}else{fail(e);}}"
 
 # libfaketime (runs 2/3) also accelerates `timeout`: its 30 s expired in about 30 ms and
 # node was killed before loading the package, so those runs reported CLEAN without having
 # executed anything. timeout (and strace) run without the preload; only node gets it back.
 ENTRY_LD_PRELOAD="${LD_PRELOAD:-}"
+# Time-offset runs: the preload removes FAKETIME from the environment of the entry point
+# process (it hides the sandbox), and libfaketime would then lose the offset. node starts
+# without FAKETIME and libfaketime reads the offset from ~/.faketimerc, written just before
+# this step and removed by ENTRY_JS before the package is loaded (libfaketime keeps it in
+# its cache, so FAKETIME_NO_CACHE is not passed to node either).
+ENTRY_FAKETIMERC=""
+if [ -n "$ENTRY_LD_PRELOAD" ] && [ -n "$FAKETIME" ]; then
+  case "$FAKETIME" in
+    *[!0-9a-z+.\ -]*) echo "[SANDBOX] unexpected FAKETIME value, offset not set" >&2 ;;
+    *) ENTRY_FAKETIMERC="printf '%s\\n' '$FAKETIME' > /home/sandboxuser/.faketimerc" ;;
+  esac
+fi
+[ -n "$ENTRY_FAKETIMERC" ] && su sandboxuser -s "$RUNNER_STEP" -c "$ENTRY_FAKETIMERC"
 
 # gVisor mode: no strace wrapper — gVisor traces at kernel level.
 if [ -n "$MUADDIB_GVISOR" ]; then
   su sandboxuser -s /bin/sh -c "
-    cd /sandbox/install && LD_PRELOAD= ENTRY_SPEC='$ENTRY_SPEC_VALUE' timeout 30 env LD_PRELOAD='$ENTRY_LD_PRELOAD' node -e \"$ENTRY_JS\" > /tmp/entrypoint.log 2>&1
+    cd /sandbox/install && LD_PRELOAD= ENTRY_SPEC='$ENTRY_SPEC_VALUE' timeout 30 env -u FAKETIME -u FAKETIME_NO_CACHE LD_PRELOAD='$ENTRY_LD_PRELOAD' node -e \"$ENTRY_JS\" > /tmp/entrypoint.log 2>&1
   " || true
 else
   su sandboxuser -s /bin/sh -c "
     cd /sandbox/install && LD_PRELOAD= ENTRY_SPEC='$ENTRY_SPEC_VALUE' strace -f -e trace=network,process,open,openat,connect,execve,sendto,recvfrom \
       -o /tmp/strace-entrypoint.log \
-      timeout 30 env LD_PRELOAD='$ENTRY_LD_PRELOAD' node -e \"$ENTRY_JS\" > /tmp/entrypoint.log 2>&1
+      timeout 30 env -u FAKETIME -u FAKETIME_NO_CACHE LD_PRELOAD='$ENTRY_LD_PRELOAD' node -e \"$ENTRY_JS\" > /tmp/entrypoint.log 2>&1
   " || true
 
   # Merge entrypoint strace into main strace log for unified analysis
   cat /tmp/strace-entrypoint.log >> /tmp/strace.log 2>/dev/null
 fi
+# Normally already removed by ENTRY_JS (not if node did not start).
+[ -n "$ENTRY_FAKETIMERC" ] && su sandboxuser -s "$RUNNER_STEP" -c "rm -f /home/sandboxuser/.faketimerc"
 
 # ══════════════════════════════════════════════════════════════
 # PHASE 3: Post-install analysis (back as root for full access)
@@ -808,6 +837,7 @@ REPORT_JSON=$(jq -c -n \
   --arg package "$PACKAGE" \
   --arg timestamp "$TIMESTAMP" \
   --arg mode "$MODE" \
+  --arg honey_status "${HONEY_STATUS:-unknown}" \
   --argjson duration "${DURATION_MS:-0}" \
   --argjson exit_code "${EXIT_CODE:-1}" \
   --argjson mock_started "${MOCK_STARTED:-false}" \
@@ -869,6 +899,7 @@ REPORT_JSON=$(jq -c -n \
     install_output: $install_output[0],
     entrypoint_output: $entrypoint_output[0],
     preload_log: $preload_log[0],
+    honey_status: $honey_status,
     exit_code: $exit_code,
     mock_network: { started: $mock_started, dns_in_path: $mock_dns }
   } + $missing
