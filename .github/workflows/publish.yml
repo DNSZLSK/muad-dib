@@ -50,7 +50,12 @@ jobs:
         # more justified. Passes today (lone vuln is moderate, below the threshold).
         timeout-minutes: 5
         run: npm audit --audit-level=high
-      - run: npm test
+      - name: Run tests
+        # shell: bash sets pipefail, so tee keeps the exit code of npm test.
+        shell: bash
+        run: npm test 2>&1 | tee test-output.log
+      - name: Guard - the test run reached its results (RESULTS line, passed floor)
+        run: node scripts/ci/check-test-results.js test-output.log
       - name: Validate tag matches package.json version
         run: |
           TAG_VERSION="${GITHUB_REF#refs/tags/v}"
