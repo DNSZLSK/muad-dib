@@ -51,7 +51,7 @@ if (!process.env.MUADDIB_NO_REGISTRY_FETCH) {
   }
 }
 
-const { getCounters } = require('./test-utils');
+const { getCounters, runMain } = require('./test-utils');
 
 // Scanner tests (fast — pure unit tests, no process spawns)
 const { runAstTests } = require('./scanner/ast.test');
@@ -267,7 +267,8 @@ async function timed(name, fn) {
   console.log(`  [suite ${name}: ${s}s]\n`);
 }
 
-(async () => {
+// runMain: a suite that throws between tests or a run that ends before the tally exits 1.
+runMain(async () => {
   const start = Date.now();
 
   // Scanner unit tests
@@ -591,5 +592,5 @@ async function timed(name, fn) {
     console.log('');
   }
 
-  process.exit(failed > 0 ? 1 : 0);
-})();
+  return failed > 0 ? 1 : 0;
+});

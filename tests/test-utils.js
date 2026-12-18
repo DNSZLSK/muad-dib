@@ -252,6 +252,28 @@ function addSkipped(n, reason) {
   skipped += n;
 }
 
+// Runs the test-suite body and exits with the code it returns. The run must reach its tally:
+// a suite that throws between tests, or an event loop emptied before the end, is a failed run.
+// A module under test (src/monitor.js) installs an unhandledRejection handler that only logs,
+// so a rejected or pending main promise would otherwise end the process with exit code 0.
+function runMain(fn) {
+  let finished = false;
+  process.on('exit', (code) => {
+    if (!finished && code === 0) {
+      console.error('[RUNNER] The test run ended before its results: failed run.');
+      process.exitCode = 1;
+    }
+  });
+  return Promise.resolve().then(fn).then((code) => {
+    finished = true;
+    process.exit(code);
+  }, (err) => {
+    finished = true;
+    console.error(`[RUNNER] Test run aborted: ${(err && err.stack) || err}`);
+    process.exit(1);
+  });
+}
+
 function assertThrows(fn, message) {
   try {
     fn();
@@ -322,6 +344,7 @@ module.exports = {
   clearScanCache,
   getCounters,
   addSkipped,
+  runMain,
   skipTest,
   spyOn
 };
