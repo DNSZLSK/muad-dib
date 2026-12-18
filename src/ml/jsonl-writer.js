@@ -269,16 +269,26 @@ function getStats() {
 const VALID_LABELS = new Set(['fp', 'confirmed', 'unconfirmed']);
 
 /**
- * Update the label of records matching a given package name.
- * Used when manual confirmation (fp/confirmed) is applied retroactively.
+ * Update the label of the records of ONE package version in ONE ecosystem (the one the
+ * sandbox judged). A verdict on one version says nothing about another version or about a
+ * package of the same name in the other ecosystem: matching by name alone let a clean later
+ * version clear an earlier malicious one. A 'confirmed' record is never relabeled to another
+ * label. A record without ecosystem is an npm record (buildTrainingRecord default).
  *
- * @param {string} packageName - package name to relabel
+ * @param {{name: string, version: string, ecosystem: string}} target - the judged package version
  * @param {string} newLabel - 'fp', 'confirmed', or 'unconfirmed'
  * @param {number} [sandboxFindingCount] - number of sandbox findings (defense-in-depth for 'confirmed')
  * @param {boolean} [manualReview] - required for 'fp' label (prevents automated contamination)
  * @returns {number} number of records updated
  */
-function relabelRecords(packageName, newLabel, sandboxFindingCount, manualReview) {
+function relabelRecords(target, newLabel, sandboxFindingCount, manualReview) {
+  const ok = target && typeof target === 'object' && [target.name, target.version, target.ecosystem]
+    .every(v => typeof v === 'string' && v !== '');
+  if (!ok) {
+    console.warn(`[ML] BLOCKED relabel to '${newLabel}': name, version and ecosystem are required, got ${JSON.stringify(target)}`);
+    return 0;
+  }
+  const packageName = `${target.ecosystem}/${target.name}@${target.version}`;
   // Validate label
   if (!VALID_LABELS.has(newLabel)) {
     console.warn(`[ML] BLOCKED relabel to '${newLabel}' for ${packageName}: invalid label (valid: ${[...VALID_LABELS].join(', ')})`);
@@ -302,11 +312,15 @@ function relabelRecords(packageName, newLabel, sandboxFindingCount, manualReview
     const content = fs.readFileSync(TRAINING_FILE, 'utf8');
     const lines = content.split('\n');
     let updated = 0;
+    let keptConfirmed = 0;
     const newLines = lines.map(line => {
       if (!line.trim()) return line;
       try {
         const record = JSON.parse(line);
-        if (record.name === packageName && record.label !== newLabel) {
+        if (record.name !== target.name || record.version !== target.version ||
+            (record.ecosystem || 'npm') !== target.ecosystem) return line;
+        if (record.label === 'confirmed' && newLabel !== 'confirmed') { keptConfirmed++; return line; }
+        if (record.label !== newLabel) {
           record.label = newLabel;
           updated++;
           return JSON.stringify(record);
@@ -322,6 +336,9 @@ function relabelRecords(packageName, newLabel, sandboxFindingCount, manualReview
       // File was rewritten — line count cache must be recomputed on next read.
       _cachedLineCount = null;
       console.log(`[ML] Relabeled ${updated} records for ${packageName} → ${newLabel}`);
+    }
+    if (keptConfirmed > 0) {
+      console.warn(`[ML] KEPT confirmed label on ${keptConfirmed} record(s) of ${packageName}: not relabeled to '${newLabel}'`);
     }
     return updated;
   } catch (err) {
