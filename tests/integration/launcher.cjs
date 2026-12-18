@@ -159,6 +159,15 @@ test('another incomplete reason stays INCONCLUSIVE', async t => {
   assert.ok(!r.findings.some(f => f.type === 'output_limit'));
 });
 
+// The launcher refuses a name or version outside its own rules (SPEC): a name npm accepts and
+// the monitor lets through, such as one starting with "-", gets no run. Never a clean result.
+test('a request the launcher refuses (SPEC) stays INCONCLUSIVE', async t => {
+  const r = await runWith(t, s => { s.push(wire({ v: 1, status: 'refused', reason: 'SPEC' }, '')); s.push(null); });
+  assert.equal(r.score, -1);
+  assert.equal(r.severity, 'INCONCLUSIVE');
+  assert.equal(r.inconclusive, true);
+});
+
 test('a trace over the launcher bounds is a HIGH finding that alerts alone', async t => {
   const r = await runWith(t, s => { s.push(wire(incomplete('TRACE_LIMIT'), '')); s.push(null); });
   assert.ok(r.score >= 20, 'must reach the alert threshold alone, got ' + r.score);

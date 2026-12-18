@@ -284,6 +284,56 @@ function allRunsInconclusiveFinding(allRuns) {
   };
 }
 
+/**
+ * A run that could not observe the package (incompleteRunReasons): INCONCLUSIVE, score -1.
+ * Nothing executable (no entry point, no package bin run) is a status of its own, flagged
+ * nothing_executed and kept INCONCLUSIVE with score -1: every consumer of the verdict reads a
+ * clean run as score 0 (webhook, ML label, deferred queue), so it is never read as one.
+ */
+function inconclusiveRunResult(incomplete, findings, report) {
+  const nothingExecuted = incomplete.kinds.length === 1 && incomplete.kinds[0] === 'nothing_executed';
+  return {
+    score: -1, severity: 'INCONCLUSIVE', raw_report: report,
+    findings: [...findings, {
+      type: 'sandbox_incomplete',
+      severity: 'MEDIUM',
+      detail: `${incomplete.reasons.join('; ')} — behavioral analysis incomplete`,
+      evidence: incomplete.evidence
+    }],
+    suspicious: false, inconclusive: true, ...(nothingExecuted && { nothing_executed: true })
+  };
+}
+
+/** One entry of all_runs. */
+function runSummary(runResult, run, label, timeOffset) {
+  const inconclusiveRun = runResult.score === -1;
+  return {
+    run,
+    label,
+    timeOffset,
+    score: runResult.score,
+    severity: runResult.severity,
+    findingCount: runResult.findings.length,
+    ...(runResult.tarball_fallback && { tarball_fallback: runResult.tarball_fallback }),
+    reason: inconclusiveRun ? inconclusiveRunReason(runResult) : null,
+    timedOut: inconclusiveRun && (runResult.findings || []).some(f => f && f.type === 'timeout'),
+    ...(runResult.nothing_executed && { nothingExecuted: true })
+  };
+}
+
+/** The result of a multi-run analysis whose runs were all INCONCLUSIVE (never CLEAN). */
+function allRunsInconclusiveResult(allRuns) {
+  return {
+    score: -1,
+    severity: 'INCONCLUSIVE',
+    findings: [allRunsInconclusiveFinding(allRuns)],
+    raw_report: null,
+    suspicious: false,
+    inconclusive: true,
+    ...(allRuns.every(r => r.nothingExecuted) && { nothing_executed: true })
+  };
+}
+
 // Time offsets for multi-run sandbox execution (ms)
 const TIME_OFFSETS = [
   { offset: 0, label: 'immediate' },
@@ -443,13 +493,31 @@ function incompleteRunReasons(report, ctx = {}) {
     kinds.push('entry_not_started');
     if (!evidence) evidence = entryOutput.substring(0, 300) || 'no entry point output';
   }
-  // The preload (docker/preload.js) logs INIT once loaded: an entry point step that started
-  // without it ran with no runtime logging and no time patches.
-  if (kinds[kinds.length - 1] !== 'entry_not_started' &&
-      !/^\[PRELOAD\] INIT: Preload active\./m.test(typeof report.preload_log === 'string' ? report.preload_log : '')) {
+  // No entry point ([ENTRY_NONE], runner 3b): the step ran and loaded nothing. The package
+  // code then runs through its bin (3b bis), one [BIN_START] t= pid= per start. Without a bin
+  // run, nothing executable was observed: a reason of its own, never a clean run.
+  const entryRan = !kinds.includes('entry_failed') && !kinds.includes('entry_not_started');
+  const binStarts = entryRan && /^\[ENTRY_NONE\] /m.test(entryOutput)
+    ? [...entryOutput.matchAll(/^\[BIN_START\] t=(\d+) pid=(\d+)$/gm)].map(m => ({ t: Number(m[1]), pid: m[2] }))
+    : null;
+  if (binStarts && !binStarts.length) {
+    reasons.push('No entry point and no package bin run: nothing executable observed');
+    kinds.push('nothing_executed');
+    if (!evidence) evidence = (entryOutput.match(/^\[(?:ENTRY_NONE|BIN)\] .*$/gm) || []).join(' ');
+  }
+  // The preload (docker/preload.js) logs INIT once loaded, with its PID: an entry point step
+  // (or a bin) that started without it ran with no runtime logging and no time patches.
+  const preloadLog = typeof report.preload_log === 'string' ? report.preload_log : '';
+  const preloadPids = new Set([...preloadLog.matchAll(/^\[PRELOAD\] INIT: Preload active\..* PID=(\d+) \(t\+/gm)].map(m => m[1]));
+  const binWithoutPreload = (binStarts || []).find(b => !preloadPids.has(b.pid));
+  if (!kinds.includes('entry_not_started') && !/^\[PRELOAD\] INIT: Preload active\./m.test(preloadLog)) {
     reasons.push('Preload not loaded at the entry point step');
     kinds.push('preload_missing');
     if (!evidence) evidence = 'no preload INIT line';
+  } else if (binWithoutPreload) {
+    reasons.push('Preload not loaded in the package bin');
+    kinds.push('preload_missing');
+    if (!evidence) evidence = `no preload INIT line for bin PID ${binWithoutPreload.pid}`;
   }
   // Honey files (runner section 2d): the runner reports "ok" only when every file was written.
   if (ctx.honeyExpected && report.honey_status !== 'ok') {
@@ -465,6 +533,14 @@ function incompleteRunReasons(report, ctx = {}) {
       reasons.push('Time offset not applied at the entry point step');
       kinds.push('time_offset_missing');
       if (!evidence) evidence = m ? `package saw ${new Date(seen).toISOString()}` : 'no entry point date';
+    } else {
+      // The package bin, when it ran, must have seen the shifted date too.
+      const early = (binStarts || []).find(b => !(b.t >= (ctx.runStartMs || 0) + ctx.timeOffset - 3600000));
+      if (early) {
+        reasons.push('Time offset not applied in the package bin');
+        kinds.push('time_offset_missing');
+        if (!evidence) evidence = `bin saw ${new Date(early.t).toISOString()}`;
+      }
     }
   }
   if (ctx.telemetryMissing) {
@@ -1062,16 +1138,7 @@ async function runSingleSandbox(packageName, options = {}) {
           // One line per run (the warnings above are printed once per process).
           const missing = incomplete.kinds.includes('install_failed') ? missingPackageFields(report, packageName) : '';
           console.log(`[SANDBOX] INCONCLUSIVE run: ${incomplete.kinds.join(',')} - ${incomplete.reasons.join('; ')} | package: ${runLabel}${missing} | evidence: ${oneLine(incomplete.evidence, 200)}`);
-          findings.push({
-            type: 'sandbox_incomplete',
-            severity: 'MEDIUM',
-            detail: `${incomplete.reasons.join('; ')} — behavioral analysis incomplete`,
-            evidence: incomplete.evidence
-          });
-          resolve({
-            score: -1, severity: 'INCONCLUSIVE', findings, raw_report: report,
-            suspicious: false, inconclusive: true
-          });
+          resolve(inconclusiveRunResult(incomplete, findings, report));
           return;
         }
       }
@@ -1243,18 +1310,7 @@ async function runSandbox(packageName, options = {}) {
         throw Object.assign(new Error('Sandbox launcher busy, run not started'), { code: 'LAUNCHER_BUSY' });
       }
 
-      const inconclusiveRun = runResult.score === -1;
-      allRuns.push({
-        run: i + 1,
-        label,
-        timeOffset: offset,
-        score: runResult.score,
-        severity: runResult.severity,
-        findingCount: runResult.findings.length,
-        ...(runResult.tarball_fallback && { tarball_fallback: runResult.tarball_fallback }),
-        reason: inconclusiveRun ? inconclusiveRunReason(runResult) : null,
-        timedOut: inconclusiveRun && (runResult.findings || []).some(f => f && f.type === 'timeout')
-      });
+      allRuns.push(runSummary(runResult, i + 1, label, offset));
 
       // Keep the result with the highest score
       if (runResult.score > bestResult.score) {
@@ -1271,14 +1327,7 @@ async function runSandbox(packageName, options = {}) {
     // If all runs were inconclusive (timeout), propagate inconclusive status
     // instead of returning CLEAN (which would cause false FP relabeling)
     if (bestResult.score === 0 && allRuns.length > 0 && allRuns.every(r => r.score === -1)) {
-      bestResult = {
-        score: -1,
-        severity: 'INCONCLUSIVE',
-        findings: [allRunsInconclusiveFinding(allRuns)],
-        raw_report: null,
-        suspicious: false,
-        inconclusive: true
-      };
+      bestResult = allRunsInconclusiveResult(allRuns);
     }
 
     // Aborted before any run could conclude → INCONCLUSIVE, never CLEAN.
@@ -1656,4 +1705,4 @@ function displayResults(result) {
   }
 }
 
-module.exports = { buildSandboxImage, runSandbox, runSingleSandbox, buildDockerArgs, incompleteRunReasons, isSafeVersion, pickUpstreamNameserver, resolveSandboxUpstreamDns, generateFakeHostname, scoreFindings, generateNetworkReport, EXFIL_PATTERNS, SAFE_DOMAINS, getSeverity, displayResults, isDockerAvailable, imageExists, isGvisorAvailable, resolveSandboxRuntime, STATIC_CANARY_TOKENS, detectStaticCanaryExfiltration, analyzePreloadLog, TIME_OFFSETS, SAFE_SANDBOX_CMDS, SANDBOX_CONCURRENCY_MAX, acquireSandboxSlot, tryAcquireSandboxSlot, releaseSandboxSlot, resetSandboxLimiter, getSandboxSemaphore, killAllSandboxContainers, formatSandboxFindings, allRunsInconclusiveFinding, inconclusiveRunReason, launcherFailureResult };
+module.exports = { buildSandboxImage, runSandbox, runSingleSandbox, buildDockerArgs, incompleteRunReasons, inconclusiveRunResult, runSummary, allRunsInconclusiveResult, isSafeVersion, pickUpstreamNameserver, resolveSandboxUpstreamDns, generateFakeHostname, scoreFindings, generateNetworkReport, EXFIL_PATTERNS, SAFE_DOMAINS, getSeverity, displayResults, isDockerAvailable, imageExists, isGvisorAvailable, resolveSandboxRuntime, STATIC_CANARY_TOKENS, detectStaticCanaryExfiltration, analyzePreloadLog, TIME_OFFSETS, SAFE_SANDBOX_CMDS, SANDBOX_CONCURRENCY_MAX, acquireSandboxSlot, tryAcquireSandboxSlot, releaseSandboxSlot, resetSandboxLimiter, getSandboxSemaphore, killAllSandboxContainers, formatSandboxFindings, allRunsInconclusiveFinding, inconclusiveRunReason, launcherFailureResult };
