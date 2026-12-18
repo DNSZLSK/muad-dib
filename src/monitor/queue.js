@@ -2392,11 +2392,11 @@ async function resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, 
         break;
       case 'unconfirmed':
         updateScanStats('sandbox_unconfirmed');
-        relabelRecords(item.name, 'unconfirmed');
+        relabelRecords({ name: item.name, version: item.version, ecosystem: item.ecosystem }, 'unconfirmed');
         break;
       case 'confirmed':
         updateScanStats('confirmed');
-        relabelRecords(item.name, 'confirmed', sandboxResult.findings.length);
+        relabelRecords({ name: item.name, version: item.version, ecosystem: item.ecosystem }, 'confirmed', sandboxResult.findings.length);
         break;
       case 'inconclusive_install_error':
         // Sandbox score > 0 but no detailed findings = install error

@@ -283,7 +283,7 @@ function runMLFeatureExtractorTests() {
   });
 
   test('JSONL writer: relabelRecords updates matching records', () => {
-    const updated = relabelRecords('test-pkg', 'confirmed', 2);
+    const updated = relabelRecords({ name: 'test-pkg', version: '1.0.0', ecosystem: 'npm' }, 'confirmed', 2);
     assert(updated === 1, `Should have updated 1 record, got ${updated}`);
 
     const records = readRecords();
@@ -296,16 +296,24 @@ function runMLFeatureExtractorTests() {
   });
 
   test('JSONL writer: relabelRecords returns 0 for non-existent package', () => {
-    const updated = relabelRecords('non-existent-pkg', 'fp', undefined, true);
+    const updated = relabelRecords({ name: 'non-existent-pkg', version: '1.0.0', ecosystem: 'npm' }, 'fp', undefined, true);
     assert(updated === 0, `Should have updated 0 records, got ${updated}`);
   });
 
   // --- C1 Relabeling contamination fix tests ---
 
-  test('C1: relabelRecords(pkg, "unconfirmed") succeeds', () => {
-    // Reset to the original test file with test-pkg
+  // The previous test left test-pkg 'confirmed', which is never relabeled to another label:
+  // the C1 tests below start again from a 'suspect' record.
+  const resetTestPkg = () => {
     setTrainingFile(tmpFile);
-    const updated = relabelRecords('test-pkg', 'unconfirmed');
+    const lines = fs.readFileSync(tmpFile, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    for (const r of lines) if (r.name === 'test-pkg') r.label = 'suspect';
+    fs.writeFileSync(tmpFile, lines.map(r => JSON.stringify(r)).join('\n') + '\n');
+  };
+
+  test('C1: relabelRecords(pkg, "unconfirmed") succeeds', () => {
+    resetTestPkg();
+    const updated = relabelRecords({ name: 'test-pkg', version: '1.0.0', ecosystem: 'npm' }, 'unconfirmed');
     assert(updated === 1, `Should have updated 1 record, got ${updated}`);
     const records = readRecords();
     const r = records.find(rec => rec.name === 'test-pkg');
@@ -314,13 +322,13 @@ function runMLFeatureExtractorTests() {
 
   test('C1: relabelRecords(pkg, "fp") without manualReview is BLOCKED', () => {
     setTrainingFile(tmpFile);
-    const updated = relabelRecords('test-pkg', 'fp');
+    const updated = relabelRecords({ name: 'test-pkg', version: '1.0.0', ecosystem: 'npm' }, 'fp');
     assert(updated === 0, `Should block fp without manualReview, got ${updated}`);
   });
 
   test('C1: relabelRecords(pkg, "fp", undefined, true) succeeds with manualReview', () => {
     setTrainingFile(tmpFile);
-    const updated = relabelRecords('test-pkg', 'fp', undefined, true);
+    const updated = relabelRecords({ name: 'test-pkg', version: '1.0.0', ecosystem: 'npm' }, 'fp', undefined, true);
     assert(updated === 1, `Should allow fp with manualReview=true, got ${updated}`);
     const records = readRecords();
     const r = records.find(rec => rec.name === 'test-pkg');
@@ -329,17 +337,82 @@ function runMLFeatureExtractorTests() {
 
   test('C1: relabelRecords(pkg, "invalid_label") is BLOCKED', () => {
     setTrainingFile(tmpFile);
-    const updated = relabelRecords('test-pkg', 'invalid_label');
+    const updated = relabelRecords({ name: 'test-pkg', version: '1.0.0', ecosystem: 'npm' }, 'invalid_label');
     assert(updated === 0, `Should block invalid labels, got ${updated}`);
   });
 
   test('C1: relabelRecords(pkg, "confirmed", 3) succeeds (no regression)', () => {
     setTrainingFile(tmpFile);
-    const updated = relabelRecords('test-pkg', 'confirmed', 3);
+    const updated = relabelRecords({ name: 'test-pkg', version: '1.0.0', ecosystem: 'npm' }, 'confirmed', 3);
     assert(updated === 1, `Should allow confirmed with findingCount, got ${updated}`);
     const records = readRecords();
     const r = records.find(rec => rec.name === 'test-pkg');
     assert(r.label === 'confirmed', `label should be confirmed, got ${r.label}`);
+  });
+
+  // --- Relabel scope: one version of one package in one ecosystem; confirmed is never demoted ---
+  // A clean sandbox verdict on a later version must not clear an earlier malicious version, nor a
+  // package of the same name in the other ecosystem.
+  const scopeFixture = () => {
+    const f = path.join(tmpDir, `scope-${Date.now()}-${Math.random().toString(36).slice(2)}.jsonl`);
+    const recs = [
+      { name: 'evil-pkg', version: '1.0.0', ecosystem: 'npm', label: 'confirmed' },
+      { name: 'evil-pkg', version: '1.0.1', ecosystem: 'npm', label: 'suspect' },
+      { name: 'evil-pkg', version: '2.0.0', ecosystem: 'npm', label: 'suspect' },
+      { name: 'evil-pkg', version: '2.0.0', ecosystem: 'pypi', label: 'suspect' },
+      { name: 'evil-pkg', version: '3.0.0', label: 'suspect' } // older record without ecosystem: npm
+    ];
+    fs.writeFileSync(f, recs.map(r => JSON.stringify(r)).join('\n') + '\n');
+    setTrainingFile(f);
+    return () => readRecords().map(r => `${r.ecosystem || '-'}:${r.version}:${r.label}`).join(' ');
+  };
+
+  test('RELABEL-SCOPE: a clean verdict relabels only its name, version and ecosystem', () => {
+    const labels = scopeFixture();
+    const updated = relabelRecords({ name: 'evil-pkg', version: '2.0.0', ecosystem: 'npm' }, 'unconfirmed');
+    assert(updated === 1, `expected 1 record relabeled, got ${updated}`);
+    const got = labels();
+    assert(got === 'npm:1.0.0:confirmed npm:1.0.1:suspect npm:2.0.0:unconfirmed pypi:2.0.0:suspect -:3.0.0:suspect', `got ${got}`);
+  });
+
+  test('RELABEL-SCOPE: a record without ecosystem is an npm record', () => {
+    const labels = scopeFixture();
+    const updated = relabelRecords({ name: 'evil-pkg', version: '3.0.0', ecosystem: 'npm' }, 'unconfirmed');
+    assert(updated === 1, `expected 1 record relabeled, got ${updated}`);
+    assert(labels().endsWith('-:3.0.0:unconfirmed'), `got ${labels()}`);
+  });
+
+  test('RELABEL-SCOPE: confirmed is never demoted (unconfirmed, or fp even with manual review)', () => {
+    const labels = scopeFixture();
+    const before = labels();
+    const a = relabelRecords({ name: 'evil-pkg', version: '1.0.0', ecosystem: 'npm' }, 'unconfirmed');
+    const b = relabelRecords({ name: 'evil-pkg', version: '1.0.0', ecosystem: 'npm' }, 'fp', undefined, true);
+    assert(a === 0 && b === 0, `expected no relabel of a confirmed record, got ${a} and ${b}`);
+    assert(labels() === before, `labels changed: ${labels()}`);
+  });
+
+  test('RELABEL-SCOPE: confirmed is still set on the judged version only', () => {
+    const labels = scopeFixture();
+    const updated = relabelRecords({ name: 'evil-pkg', version: '2.0.0', ecosystem: 'pypi' }, 'confirmed', 2);
+    assert(updated === 1, `expected 1 record relabeled, got ${updated}`);
+    assert(labels() === 'npm:1.0.0:confirmed npm:1.0.1:suspect npm:2.0.0:suspect pypi:2.0.0:confirmed -:3.0.0:suspect', `got ${labels()}`);
+  });
+
+  test('RELABEL-SCOPE: a call without version or ecosystem relabels nothing', () => {
+    const labels = scopeFixture();
+    const before = labels();
+    const origWarn = console.warn;
+    const warns = [];
+    console.warn = (m) => warns.push(String(m));
+    try {
+      for (const target of ['evil-pkg', { name: 'evil-pkg' }, { name: 'evil-pkg', version: '2.0.0' }, { name: 'evil-pkg', ecosystem: 'npm' }]) {
+        const updated = relabelRecords(target, 'unconfirmed');
+        assert(updated === 0, `expected 0 for ${JSON.stringify(target)}, got ${updated}`);
+      }
+    } finally { console.warn = origWarn; }
+    assert(warns.filter(w => w.includes('name, version and ecosystem are required')).length === 4,
+      `each incomplete call must be refused with a warning, got: ${warns.join(' | ')}`);
+    assert(labels() === before, `labels changed: ${labels()}`);
   });
 
   test('JSONL writer: readRecords handles empty file', () => {
@@ -408,8 +481,8 @@ function runMLFeatureExtractorTests() {
     assert(getStats().recordCount === 3, 'Initial count must be 3');
 
     // Relabel: rewrites the entire file → cache must be invalidated
-    const updated = relabelRecords('pkg-relabel', 'unconfirmed');
-    assert(updated === 2, `Should relabel 2 records, got ${updated}`);
+    const updated = relabelRecords({ name: 'pkg-relabel', version: '1', ecosystem: 'npm' }, 'unconfirmed');
+    assert(updated === 1, `Should relabel the 1 record of that version, got ${updated}`);
 
     // getStats post-rewrite must still report 3 (recomputed via streaming),
     // and the cache must work for subsequent calls.

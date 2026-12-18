@@ -1043,16 +1043,17 @@ async function runMonitorTests() {
     setTrainingFile(tmpFile);
     try {
       // Write a test record
-      fs.writeFileSync(tmpFile, JSON.stringify({ name: 'test-pkg', label: 'suspect' }) + '\n');
+      fs.writeFileSync(tmpFile, JSON.stringify({ name: 'test-pkg', version: '1.0.0', ecosystem: 'npm', label: 'suspect' }) + '\n');
+      const target = { name: 'test-pkg', version: '1.0.0', ecosystem: 'npm' };
       // Attempt to relabel to 'confirmed' without findings count
-      const updated = relabel('test-pkg', 'confirmed');
+      const updated = relabel(target, 'confirmed');
       assert(updated === 0, `Should block relabel to confirmed without findings, got ${updated}`);
       // Verify record was NOT changed
       const content = fs.readFileSync(tmpFile, 'utf8');
       const record = JSON.parse(content.trim());
       assert(record.label === 'suspect', `Label should still be suspect, got ${record.label}`);
       // With findings count > 0, should work
-      const updated2 = relabel('test-pkg', 'confirmed', 3);
+      const updated2 = relabel(target, 'confirmed', 3);
       assert(updated2 === 1, `Should relabel with findings count > 0, got ${updated2}`);
     } finally {
       try { fs.unlinkSync(tmpFile); } catch {}
