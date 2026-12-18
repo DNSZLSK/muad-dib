@@ -1,4 +1,4 @@
-const { getCounters } = require('./test-utils');
+const { getCounters, runMain } = require('./test-utils');
 
 // Slow integration tests that scan real malware samples
 // These are excluded from `npm test` because they take 20+ minutes.
@@ -7,7 +7,8 @@ const { getCounters } = require('./test-utils');
 const { runGroundTruthTests } = require('./integration/ground-truth.test');
 const { runEvaluateTests } = require('./integration/evaluate.test');
 
-(async () => {
+// runMain: a suite that throws or a run that ends before the tally exits 1.
+runMain(async () => {
   const start = Date.now();
 
   console.log('Running integration tests (ground truth + evaluate)...\n');
@@ -31,5 +32,5 @@ const { runEvaluateTests } = require('./integration/evaluate.test');
     console.log('');
   }
 
-  process.exit(failed > 0 ? 1 : 0);
-})();
+  return failed > 0 ? 1 : 0;
+});

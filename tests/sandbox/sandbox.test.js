@@ -566,14 +566,14 @@ async function runSandboxTests() {
     }
   });
 
-  await asyncTest('SANDBOX-COV: runSandbox with invalid package name returns clean', async () => {
+  await asyncTest('SANDBOX-COV: runSandbox with invalid package name returns inconclusive', async () => {
     const origLog = console.log;
     console.log = () => {};
     try {
       const { runSandbox } = require('../../src/sandbox/index.js');
       const result = await runSandbox('$(evil-injection)', {});
-      assert(result.score === 0, 'Invalid name should return score 0');
-      assert(result.severity === 'CLEAN', 'Should be CLEAN');
+      assert(result.score === -1, 'Invalid name should return score -1, got ' + result.score);
+      assert(result.severity === 'INCONCLUSIVE', 'Should be INCONCLUSIVE, got ' + result.severity);
     } finally {
       console.log = origLog;
     }
@@ -827,12 +827,33 @@ async function runSandboxTests() {
     console.log = (msg) => logs.push(msg);
     try {
       const result = await runSandbox('/tmp/some-local-dir', {});
-      assert(result.score === 0, 'Path without --local should return score 0, got ' + result.score);
-      assert(result.severity === 'CLEAN', 'Should be CLEAN');
+      // Nothing ran: never a CLEAN verdict, which would clear the package downstream.
+      assert(result.score === -1, 'Invalid name should return score -1, got ' + result.score);
+      assert(result.severity === 'INCONCLUSIVE', 'Should be INCONCLUSIVE, got ' + result.severity);
+      assert(result.findings.some(f => f.type === 'sandbox_incomplete'), 'Should carry a sandbox_incomplete finding');
       assert(logs.some(l => l.includes('Invalid package name')), 'Should log invalid package name');
     } finally {
       console.log = origLog;
     }
+  });
+
+  await asyncTest('SANDBOX-PRECHECK: runSandbox without Docker returns INCONCLUSIVE, never CLEAN', async () => {
+    const { execFileSync } = require('child_process');
+    // A child process whose PATH holds only the node binary: `docker info` cannot run.
+    const env = {};
+    for (const [k, v] of Object.entries(process.env)) if (!/^path$/i.test(k) && k !== 'MUADDIB_LAUNCHER') env[k] = v;
+    env.PATH = path.dirname(process.execPath);
+    const script = "require(process.argv[1]).runSandbox('lodash', { version: '4.17.21' })" +
+      ".then(r => process.stdout.write('\\nRESULT ' + JSON.stringify({ score: r.score, severity: r.severity, types: r.findings.map(f => f.type) }) + '\\n'))";
+    const out = execFileSync(process.execPath, ['-e', script, require.resolve('../../src/sandbox/index.js')],
+      { env, encoding: 'utf8', timeout: 60000 });
+    const line = out.split('\n').find(l => l.startsWith('RESULT '));
+    assert(line, 'Child should print its result, got: ' + out.slice(0, 300));
+    const r = JSON.parse(line.slice(7));
+    assert(r.severity === 'INCONCLUSIVE', 'Docker absent should be INCONCLUSIVE, got ' + r.severity);
+    assert(r.score === -1, 'Docker absent should return score -1, got ' + r.score);
+    assert(r.types.includes('sandbox_incomplete'), 'Should carry a sandbox_incomplete finding, got ' + r.types.join(','));
+    assertIncludes(out, 'Docker is not installed or not running', 'Should still log the Docker-absent line');
   });
 
   // (Removed 'displayName extraction from package.json' — it re-implemented the `pkg.name ||

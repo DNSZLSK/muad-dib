@@ -19,20 +19,20 @@ async function runSandboxPreloadTests() {
 
   // ── Non-Docker tests (always run) ──
 
-  await asyncTest('SANDBOX-PRELOAD: cleanResult without Docker has no all_runs (score 0, CLEAN)', async () => {
-    // When Docker is unavailable, runSandbox returns cleanResult without all_runs —
+  await asyncTest('SANDBOX-PRELOAD: result without Docker has no all_runs (score -1, INCONCLUSIVE)', async () => {
+    // When Docker is unavailable, nothing runs: INCONCLUSIVE without all_runs —
     // all_runs is only set when multi-run actually executes.
     if (isDockerAvailable()) {
-      addSkipped(1, 'Docker available — the no-Docker cleanResult branch cannot be reached (covered by the all_runs test below)');
+      addSkipped(1, 'Docker available — the no-Docker branch cannot be reached (covered by the all_runs test below)');
       return;
     }
     const origLog = console.log;
     console.log = () => {};
     try {
       const result = await runSandbox('lodash', {});
-      assert(result.score === 0, 'cleanResult should have score 0, got ' + result.score);
-      assert(result.severity === 'CLEAN', 'cleanResult should be CLEAN, got ' + result.severity);
-      assert(result.all_runs === undefined, 'cleanResult must NOT carry all_runs (multi-run never executed)');
+      assert(result.score === -1, 'No Docker should give score -1, got ' + result.score);
+      assert(result.severity === 'INCONCLUSIVE', 'No Docker should be INCONCLUSIVE, got ' + result.severity);
+      assert(result.all_runs === undefined, 'Result must NOT carry all_runs (multi-run never executed)');
     } finally {
       console.log = origLog;
     }
@@ -77,19 +77,19 @@ async function runSandboxPreloadTests() {
     assert(TIME_OFFSETS[2].offset === 7 * 24 * 3600000, 'Third = 7d');
   });
 
-  await asyncTest('SANDBOX-PRELOAD: runSandbox with invalid package returns clean', async () => {
+  await asyncTest('SANDBOX-PRELOAD: runSandbox with invalid package returns inconclusive', async () => {
     const origLog = console.log;
     console.log = () => {};
     try {
       const result = await runSandbox('$(injection-attempt)', {});
-      assert(result.score === 0, 'Invalid package should return score 0');
-      assert(result.severity === 'CLEAN', 'Should be CLEAN');
+      assert(result.score === -1, 'Invalid package should return score -1, got ' + result.score);
+      assert(result.severity === 'INCONCLUSIVE', 'Should be INCONCLUSIVE, got ' + result.severity);
     } finally {
       console.log = origLog;
     }
   });
 
-  await asyncTest('SANDBOX-PRELOAD: runSandbox without Docker returns clean result', async () => {
+  await asyncTest('SANDBOX-PRELOAD: runSandbox without Docker returns a result object', async () => {
     const origLog = console.log;
     console.log = () => {};
     try {

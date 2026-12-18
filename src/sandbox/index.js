@@ -1135,15 +1135,16 @@ async function runSandbox(packageName, options = {}) {
       displayName = path.basename(localAbsPath);
     }
   } else {
+    // Nothing ran on these two paths: INCONCLUSIVE, never a CLEAN verdict that clears the package.
     if (!NPM_PACKAGE_REGEX.test(packageName)) {
-      console.log('[SANDBOX] Invalid package name: ' + packageName);
-      return cleanResult;
+      console.log('[SANDBOX] Invalid package name: ' + oneLine(packageName, 120));
+      return unusableRunResult('invalid_name', 'Invalid package name, sandbox not run', packageName, oneLine(packageName, 120));
     }
   }
 
   if (!managed && !isDockerAvailable()) {
     console.log('[SANDBOX] Docker is not installed or not running. Skipping.');
-    return cleanResult;
+    return unusableRunResult('docker_unavailable', 'Docker not available, sandbox not run', 'docker info failed', oneLine(displayName, 120));
   }
 
   // Detect sandbox runtime (gVisor or default Docker/runc). The decision is a pure,

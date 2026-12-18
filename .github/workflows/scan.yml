@@ -58,7 +58,11 @@ jobs:
       - name: Lint (0 errors, warning count may only go down)
         run: npm run lint
       - name: Run tests
-        run: npm test
+        # shell: bash sets pipefail, so tee keeps the exit code of npm test.
+        shell: bash
+        run: npm test 2>&1 | tee test-output.log
+      - name: Guard - the test run reached its results (RESULTS line, passed floor)
+        run: node scripts/ci/check-test-results.js test-output.log
 
   coverage:
     runs-on: ubuntu-latest
