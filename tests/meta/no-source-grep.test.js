@@ -67,8 +67,8 @@ const ALLOWLIST = new Set([
   // force-resolve INCONCLUSIVE) and the timeout branch only execute against a live container.
   'tests/integration/monitor-memory.test.js:629',
   'tests/integration/monitor-memory.test.js:630',
-  'tests/sandbox/sandbox.test.js:1033',
-  'tests/sandbox/sandbox.test.js:1034',
+  'tests/sandbox/sandbox.test.js:1054',
+  'tests/sandbox/sandbox.test.js:1055',
 
   // ── Container script section run outside Docker: the runc execve filter of sandbox-runner.sh is
   // located by its section markers and executed by bash on a real strace trace (behavior, not text).
