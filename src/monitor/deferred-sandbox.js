@@ -36,6 +36,7 @@ const fs = require('fs');
 const path = require('path');
 const { runSandbox } = require('../sandbox/index.js');
 const { findArchivedTarball } = require('./tarball-archive.js');
+const { isSandboxEcosystem } = require('./sandbox-eligibility.js');
 const { isCanaryEnabled, TIER1_TYPES } = require('./classify.js');
 const { getWebhookUrl, alertedPackageRules, persistAlert, buildAlertData } = require('./webhook.js');
 const { sendWebhook } = require('../webhook.js');
@@ -120,6 +121,12 @@ let _followUpDeps = { sendWebhook, persistAlert };
  * @returns {boolean} true if enqueued, false if rejected
  */
 function enqueueDeferred(item) {
+  // The sandbox runs npm packages only (sandbox-eligibility.js). Items without ecosystem come
+  // from queue files written before the field existed: npm.
+  if (!isSandboxEcosystem(item.ecosystem || 'npm')) {
+    console.log(`[DEFERRED] REJECTED: ${item.name}@${item.version} - no sandbox for ecosystem ${item.ecosystem}`);
+    return false;
+  }
   // Guard: T1a (Phase 3 async-routed high-confidence tier), T1b and T2 are eligible.
   // T1a was previously block-waited in the scan worker; it now runs on the dedicated
   // deferred slot at top priority (see _deferredCompare).
@@ -278,6 +285,11 @@ async function processDeferredItem(stats) {
   const item = _deferredQueue.shift();
   const key = `${item.name}@${item.version}`;
   _deferredSeen.delete(key);
+  // A queue read back from disk can hold items enqueued before the ecosystem check.
+  if (!isSandboxEcosystem(item.ecosystem || 'npm')) {
+    console.log(`[DEFERRED] DROPPED: ${key} - no sandbox for ecosystem ${item.ecosystem}`);
+    return null;
+  }
 
   console.log(`[DEFERRED] PROCESSING: ${key} (tier=${_tierLabel(item.tier)}, score=${item.riskScore}, retries=${item.retries}, slots=${_deferredSlotsActive + 1}/${DEFERRED_SANDBOX_SLOTS})`);
 

@@ -118,6 +118,7 @@ const { archiveSuspectTarball, captureForEvaluation, getArchiveTgzMinScore } = r
 
 // From ./deferred-sandbox.js
 const { enqueueDeferred, requeueIfLauncherBusy } = require('./deferred-sandbox.js');
+const { isSandboxEcosystem } = require('./sandbox-eligibility.js');
 
 // --- Adaptive concurrency ---
 
@@ -808,6 +809,9 @@ function workerRegistryMeta(meta, version) {
 }
 
 async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, stats, dailyAlerts, recentlyScanned, downloadsCache, scanQueue, sandboxAvailable, signal = null) {
+  // The sandbox runs npm packages only (sandbox-eligibility.js): every sandbox path below
+  // (immediate, deferred, first publish) is gated by sandboxAvailable.
+  sandboxAvailable = sandboxAvailable && isSandboxEcosystem(ecosystem);
   const startTime = Date.now();
   const tmpBase = path.join(os.tmpdir(), 'muaddib-monitor');
   if (!fs.existsSync(tmpBase)) fs.mkdirSync(tmpBase, { recursive: true });
