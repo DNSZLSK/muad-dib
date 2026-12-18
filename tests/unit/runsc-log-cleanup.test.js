@@ -30,7 +30,7 @@ function run(dir, ...limits) {
 
 function runRunscLogCleanupTests() {
   console.log('\n=== RUNSC LOG CLEANUP TESTS ===\n');
-  if (!hasTools()) { addSkipped('runsc-log-cleanup: bash/find/du not available'); return; }
+  if (!hasTools()) { addSkipped(1, 'runsc-log-cleanup: bash/find/du not available'); return; }
   const tmp = [];
   const mk = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'muaddib-runsc-')); tmp.push(d); return d; };
 

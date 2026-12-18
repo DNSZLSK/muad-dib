@@ -66,7 +66,7 @@ function run(env) {
 
 function runRefreshSandboxImageTests() {
   console.log('\n=== REFRESH SANDBOX IMAGE TESTS ===\n');
-  if (!hasBash()) { addSkipped('refresh-sandbox-image: bash not available'); return; }
+  if (!hasBash()) { addSkipped(1, 'refresh-sandbox-image: bash not available'); return; }
 
   const cases = [];
   const withEnv = fn => () => { const env = setup(); cases.push(env.dir); fn(env); };
