@@ -499,8 +499,11 @@ echo "[SANDBOX] Executing package entry point..." >&2
 # declare "exports", such as current chalk or typescript, were reported MODULE_NOT_FOUND and
 # never executed). An ESM-only package (no require condition, or top-level await) is
 # loaded with import(). The spec goes through the environment, never into the JS source.
+# A package installed without an entry point (no main, no index.js, or "exports" without
+# "."; a CLI with only a "bin") prints [ENTRY_NONE]: require.resolve() finds no file and the
+# package.json is there. Not installed, or an entry point that fails, stays [ENTRY_ERROR].
 ENTRY_SPEC_VALUE="$PACKAGE"
-ENTRY_JS="try{require('fs').unlinkSync(require('os').homedir()+'/.faketimerc')}catch(e){}console.error('[ENTRY_START] t='+Date.now());const s=process.env.ENTRY_SPEC;delete process.env.ENTRY_SPEC;const fail=(e)=>{console.error('[ENTRY_ERROR] '+((e&&e.code)||'UNKNOWN')+': '+(e&&e.message));process.exitCode=42;};try{require(s);}catch(e){if(e&&['ERR_REQUIRE_ESM','ERR_REQUIRE_ASYNC_MODULE','ERR_PACKAGE_PATH_NOT_EXPORTED'].includes(e.code)){import(s).catch(fail);}else{fail(e);}}"
+ENTRY_JS="try{require('fs').unlinkSync(require('os').homedir()+'/.faketimerc')}catch(e){}console.error('[ENTRY_START] t='+Date.now());const s=process.env.ENTRY_SPEC;delete process.env.ENTRY_SPEC;const fail=(e)=>{console.error('[ENTRY_ERROR] '+((e&&e.code)||'UNKNOWN')+': '+(e&&e.message));process.exitCode=42;};const d=s.charAt(0)==='/'?s:require('path').join('/sandbox/install/node_modules',s);const has=()=>{try{return require('fs').statSync(d+'/package.json').isFile()}catch(e){return false}};const none=(r)=>console.error('[ENTRY_NONE] '+r);let found=true;try{require.resolve(s)}catch(e){if(e&&e.code==='MODULE_NOT_FOUND'){found=false}}if(!found&&has()){none('no_main')}else{try{require(s);}catch(e){if(e&&['ERR_REQUIRE_ESM','ERR_REQUIRE_ASYNC_MODULE','ERR_PACKAGE_PATH_NOT_EXPORTED'].includes(e.code)){import(s).catch((e)=>{if(e&&e.code==='ERR_PACKAGE_PATH_NOT_EXPORTED'&&has()){none('no_root_export')}else{fail(e)}});}else{fail(e);}}}"
 
 # libfaketime (runs 2/3) also accelerates `timeout`: its 30 s expired in about 30 ms and
 # node was killed before loading the package, so those runs reported CLEAN without having
@@ -537,6 +540,52 @@ else
 fi
 # Normally already removed by ENTRY_JS (not if node did not start).
 [ -n "$ENTRY_FAKETIMERC" ] && su sandboxuser -s "$RUNNER_STEP" -c "rm -f /home/sandboxuser/.faketimerc"
+
+# ── 3b bis. Package bin, when the package has no entry point ──
+# A package with only a "bin" (a CLI) loads nothing at the step above ([ENTRY_NONE]). Its bin
+# runs with --help, then --version, under the same conditions: sandboxuser, preload, time
+# offset (.faketimerc, removed by /opt/bin_setup.js before the bin loads), trace, no stdin,
+# 15 s each. The bin is chosen without running package code (bin-pick.js, through the runner
+# step launcher). [BIN] gives the choice; /opt/bin_setup.js prints [BIN_START] t= pid= at each
+# start (src/sandbox/index.js, incompleteRunReasons).
+if grep -q '^\[ENTRY_NONE\] ' /tmp/entrypoint.log && ! grep -q '^\[ENTRY_ERROR\]' /tmp/entrypoint.log; then
+  BIN_PICK=$(su sandboxuser -s "$RUNNER_STEP" -c "cd /sandbox/install && NODE_OPTIONS= LD_PRELOAD= ENTRY_SPEC='$ENTRY_SPEC_VALUE' node /opt/bin_pick.js" 2>/dev/null | head -n 1)
+  case "$ENTRY_SPEC_VALUE" in
+    /*) BIN_DIR=$ENTRY_SPEC_VALUE ;;
+    *) BIN_DIR=/sandbox/install/node_modules/$ENTRY_SPEC_VALUE ;;
+  esac
+  BIN_FILE=""
+  case "$BIN_PICK" in
+    "js "*) BIN_FILE="$BIN_DIR/${BIN_PICK#js }" ;;
+  esac
+  # The path goes into the command line below: plain characters only (bin-pick.js checks it too).
+  case "$BIN_FILE" in *[!A-Za-z0-9._@+/-]*) BIN_FILE=""; BIN_PICK=unsafe ;; esac
+  BIN_KIND=${BIN_PICK%% *}
+  case "$BIN_KIND" in js|not_js|unsafe|none) ;; *) BIN_KIND=none ;; esac
+  su sandboxuser -s "$RUNNER_STEP" -c "echo '[BIN] $BIN_KIND' >> /tmp/entrypoint.log"
+  if [ -n "$BIN_FILE" ]; then
+    echo "[SANDBOX] No entry point: running the package bin..." >&2
+    for BIN_ARG in --help --version; do
+      [ -n "$ENTRY_FAKETIMERC" ] && su sandboxuser -s "$RUNNER_STEP" -c "$ENTRY_FAKETIMERC"
+      if [ -n "$MUADDIB_GVISOR" ]; then
+        su sandboxuser -s /bin/sh -c "
+          cd /sandbox/install && LD_PRELOAD= timeout 15 env -u FAKETIME -u FAKETIME_NO_CACHE LD_PRELOAD='$ENTRY_LD_PRELOAD' node -r /opt/bin_setup.js '$BIN_FILE' $BIN_ARG < /dev/null > /tmp/bin.log 2>&1
+        " || true
+      else
+        su sandboxuser -s /bin/sh -c "
+          cd /sandbox/install && LD_PRELOAD= strace -f -e trace=network,process,open,openat,connect,execve,sendto,recvfrom \
+            -o /tmp/strace-bin.log \
+            timeout 15 env -u FAKETIME -u FAKETIME_NO_CACHE LD_PRELOAD='$ENTRY_LD_PRELOAD' node -r /opt/bin_setup.js '$BIN_FILE' $BIN_ARG < /dev/null > /tmp/bin.log 2>&1
+        " || true
+        cat /tmp/strace-bin.log >> /tmp/strace.log 2>/dev/null
+      fi
+      [ -n "$ENTRY_FAKETIMERC" ] && su sandboxuser -s "$RUNNER_STEP" -c "rm -f /home/sandboxuser/.faketimerc"
+      # Bounded: the start marker comes first, the bin output after it. The newline keeps the
+      # next marker at the start of a line when the cut falls inside one.
+      su sandboxuser -s "$RUNNER_STEP" -c "{ head -c 1500 /tmp/bin.log; echo; } >> /tmp/entrypoint.log"
+    done
+  fi
+fi
 
 # ══════════════════════════════════════════════════════════════
 # PHASE 3: Post-install analysis (back as root for full access)

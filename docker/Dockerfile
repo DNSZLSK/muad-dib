@@ -26,9 +26,13 @@ COPY preload.js /opt/node_setup.js
 # Mock network server: DNS proxy + HTTP honeypot for behavioral capture
 COPY mock-network.js /opt/mock-network.js
 
+# Package bin step (sandbox-runner.sh, 3b bis): bin choice, and the start marker loaded before the bin
+COPY bin-pick.js /opt/bin_pick.js
+COPY bin-start.js /opt/bin_setup.js
+
 # COPY keeps the modes of the build context, which may deny "other": set them explicitly
-# (sandboxuser loads node_setup.js at the entry point step).
-RUN chmod 0755 /sandbox/sandbox-runner.sh && chmod 0444 /opt/node_setup.js /opt/mock-network.js /opt/npm-missing.js
+# (sandboxuser loads node_setup.js at the entry point step, bin_pick.js and bin_setup.js at the bin step).
+RUN chmod 0755 /sandbox/sandbox-runner.sh && chmod 0444 /opt/node_setup.js /opt/mock-network.js /opt/npm-missing.js /opt/bin_pick.js /opt/bin_setup.js
 
 # Pre-create install directory with correct ownership
 RUN mkdir -p /sandbox/install && chown sandboxuser:sandboxuser /sandbox/install

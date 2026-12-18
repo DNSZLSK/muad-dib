@@ -123,6 +123,7 @@ const { runPlatformFieldsTests } = require('./sandbox/platform-fields.test');
 const { runScannedTarballTests } = require('./sandbox/scanned-tarball.test');
 const { runScannedTarballMountTests } = require('./sandbox/scanned-tarball-mount.test');
 const { runSandboxEcosystemTests } = require('./sandbox/sandbox-ecosystem.test');
+const { runEntryNoneTests } = require('./sandbox/entry-none.test');
 const { runTarballStagingTests } = require('./sandbox/tarball-staging.test');
 const { runTestHarnessTests } = require('./unit/test-harness.test');
 const { runRemovedVersionTests } = require('./sandbox/removed-version.test');
@@ -312,6 +313,7 @@ runMain(async () => {
   await timed('scanned-tarball', runScannedTarballTests);
   await timed('scanned-tarball-mount', runScannedTarballMountTests);
   await timed('sandbox-ecosystem', runSandboxEcosystemTests);
+  await timed('entry-none', runEntryNoneTests);
   await timed('tarball-staging', runTarballStagingTests);
   await timed('removed-version', runRemovedVersionTests);
   await timed('report-bounds', runReportBoundsTests);
