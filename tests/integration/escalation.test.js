@@ -141,17 +141,17 @@ async function runEscalationTests() {
     } finally { d._setRunSandboxForTest(null); d._resetDeferredQueue(); e._resetEscalationQueue(); }
   });
 
-  // The immediate path (scanPackage, T1b): a sandbox result that asks for escalation queues the
-  // package. Child process: real queue classification, deterministic scan worker and sandbox.
-  test('ESCALATION: scanPackage T1b queues a package whose sandbox run ran out of memory', () => {
+  // The immediate paths of scanPackage (T1b, and the first publish of a new package with no
+  // static finding): a sandbox result that asks for escalation queues the package. Child process:
+  // real queue classification, deterministic scan worker and sandbox.
+  const scanWithEscalation = (pkg, data, registryMeta) => {
     const work = fs.mkdtempSync(path.join(os.tmpdir(), 'muaddib-escalation-'));
     const src = (rel) => JSON.stringify(path.resolve(__dirname, '../../src', rel));
     try {
       fs.mkdirSync(path.join(work, 'package'), { recursive: true });
-      fs.writeFileSync(path.join(work, 'package', 'package.json'), '{"name":"heavy-scan","version":"1.0.0"}');
+      fs.writeFileSync(path.join(work, 'package', 'package.json'), JSON.stringify({ name: pkg, version: '1.0.0' }));
       fs.writeFileSync(path.join(work, 'package', 'index.js'), 'module.exports = 1;\n');
       execFileSync('tar', ['czf', 'fixture.tgz', 'package'], { cwd: work });
-      const data = { threats: [{ type: 'prototype_pollution', severity: 'HIGH', file: 'index.js', message: 'fixture' }], summary: { total: 1, critical: 0, high: 1, medium: 0, low: 0, riskScore: 45 } };
       const workerPath = path.join(work, 'scan-worker.cjs');
       fs.writeFileSync(workerPath, `require('worker_threads').parentPort.postMessage({type:'result',data:${JSON.stringify(data)}});`);
       const driver = `
@@ -159,16 +159,16 @@ async function runEscalationTests() {
         require(${src('monitor/tarball-archive.js')}).archiveSuspectTarball = async () => false;
         const sb = require(${src('sandbox/index.js')});
         sb.tryAcquireSandboxSlot = () => true;
-        sb.runSandbox = async (n, o) => ({ score: -1, severity: 'INCONCLUSIVE', inconclusive: true, findings: [], raw_report: null, suspicious: false, all_runs: [{ run: 1, score: -1 }], escalate: { cause: '137', plannedRuns: o.maxRuns || 3 } });
+        sb.runSandbox = async (n, o) => { console.log('SANDBOX maxRuns=' + o.maxRuns); return { score: -1, severity: 'INCONCLUSIVE', inconclusive: true, findings: [], raw_report: null, suspicious: false, all_runs: [{ run: 1, score: -1 }], escalate: { cause: '137', plannedRuns: o.maxRuns || 3 } }; };
         const state = require(${src('monitor/state.js')});
         const queue = require(${src('monitor/queue.js')});
-        const cache = state.tarballCachePath(state.tarballCacheKey('heavy-scan', '1.0.0'));
+        const cache = state.tarballCachePath(state.tarballCacheKey(${JSON.stringify(pkg)}, '1.0.0'));
         fs.mkdirSync(path.dirname(cache), { recursive: true });
         fs.copyFileSync(process.argv[1], cache);
         const stats = { scanned: 0, clean: 0, suspect: 0, errors: 0, suspectByTier: { t1: 0, t1a: 0, t1b: 0, t2: 0, t3: 0 },
           errorsByType: { too_large: 0, tar_failed: 0, archive_failed: 0, unsupported_format: 0, http_error: 0, timeout: 0, static_timeout: 0, other: 0 },
           totalTimeMs: 0, mlFiltered: 0, lastReportTime: Date.now() };
-        queue.scanPackage('heavy-scan', '1.0.0', 'npm', 'http://127.0.0.1:1/heavy-scan-1.0.0.tgz', {}, stats, [], new Set(), new Map(), [], true)
+        queue.scanPackage(${JSON.stringify(pkg)}, '1.0.0', 'npm', 'http://127.0.0.1:1/x-1.0.0.tgz', ${JSON.stringify(registryMeta)}, stats, [], new Set(), new Map(), [], true)
           .then(() => { console.log('ESCALATION ' + JSON.stringify(require(${src('monitor/escalation.js')}).getEscalationQueue().map(i => [i.name, i.plannedRuns, i.cause]))); process.exit(0); },
             (e) => { console.log('FAIL ' + e.message); process.exit(1); });`;
       const env = { ...process.env,
@@ -177,13 +177,28 @@ async function runEscalationTests() {
         MUADDIB_EVAL_SAMPLE_RATE: '0', MUADDIB_SANDBOX_SCORE_THRESHOLD: '40', MUADDIB_NO_REGISTRY_FETCH: '1',
         MUADDIB_SCAN_WORKER_PATH: workerPath };
       delete env.MUADDIB_MONITOR_SANDBOX;
+      delete env.MUADDIB_FIRST_PUBLISH_SANDBOX;
       const out = spawnSync(process.execPath, ['-e', driver, path.join(work, 'fixture.tgz')], { encoding: 'utf8', env, timeout: 90000 });
       assert(out.status === 0, `scanPackage must finish: ${out.stdout.slice(-400)} ${out.stderr.slice(-400)}`);
-      assert(out.stdout.includes('SUSPECT T1b:'), 'must exercise T1b: ' + out.stdout.slice(-400));
-      assert(out.stdout.includes('ESCALATION [["heavy-scan",1,"137"]]'), 'queued for escalation: ' + out.stdout.slice(-600));
+      return out.stdout;
     } finally {
       fs.rmSync(work, { recursive: true, force: true });
     }
+  };
+
+  test('ESCALATION: scanPackage T1b queues a package whose sandbox run ran out of memory', () => {
+    const out = scanWithEscalation('heavy-scan', { threats: [{ type: 'prototype_pollution', severity: 'HIGH', file: 'index.js', message: 'fixture' }], summary: { total: 1, critical: 0, high: 1, medium: 0, low: 0, riskScore: 45 } }, {});
+    assert(out.includes('SUSPECT T1b:'), 'must exercise T1b: ' + out.slice(-400));
+    assert(out.includes('ESCALATION [["heavy-scan",1,"137"]]'), 'queued for escalation: ' + out.slice(-600));
+  });
+
+  // First publish of a package with no static finding (no registry metadata: high risk by default):
+  // the sandbox runs every offset; out of memory, the package goes to the escalation queue.
+  test('ESCALATION: scanPackage first publish queues a package whose sandbox run ran out of memory', () => {
+    const out = scanWithEscalation('fp-heavy', { threats: [], summary: { total: 0, critical: 0, high: 0, medium: 0, low: 0, riskScore: 0 } }, { _cacheTrigger: { reason: 'first_publish' } });
+    assert(out.includes('FIRST-PUBLISH SANDBOX: fp-heavy@1.0.0'), 'must exercise the first publish sandbox: ' + out.slice(-600));
+    assert(out.includes('SANDBOX maxRuns=undefined'), 'every planned offset: ' + out.slice(-400));
+    assert(out.includes('ESCALATION [["fp-heavy",3,"137"]]'), 'queued for escalation: ' + out.slice(-600));
   });
 
   test('ESCALATION: the queue is saved and restored, expired items dropped', () => {
