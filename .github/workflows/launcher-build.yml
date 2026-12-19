@@ -36,7 +36,9 @@ jobs:
           set -euo pipefail
           test "$(go env GOVERSION)" = go1.27.5
           test "$(node --version)" = v24.24.0
-          go test -count=1 ./...
+          # Three runs in a random order: a test that depends on the order of the tests or on
+          # timing fails here instead of passing once by chance.
+          go test -count=3 -shuffle=on ./...
           go vet ./...
           mkdir "$RUNNER_TEMP/out"
           go build -trimpath -buildvcs=false -o "$RUNNER_TEMP/out/muaddib-launcher-linux-amd64" .

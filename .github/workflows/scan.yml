@@ -32,7 +32,9 @@ jobs:
           GOPROXY: 'off'
           GOTOOLCHAIN: local
         run: |
-          go test -count=1 ./...
+          # Three runs in a random order: a test that depends on the order of the tests or on
+          # timing fails here instead of passing once by chance.
+          go test -count=3 -shuffle=on ./...
           go vet ./...
       # Docker Hub refuses anonymous pulls from shared runners (429). Same image, same digest.
       - name: Verify launcher deployment modes
