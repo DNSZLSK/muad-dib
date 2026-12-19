@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
+	"os"
 	"testing"
+	"time"
 )
 
 // Every container is created in the sandbox slice, right after the runtime (same position as
@@ -46,32 +49,51 @@ func TestEnvelopeLimit(t *testing.T) {
 	}
 }
 
-// execute checks the slice before anything else: no numeric limit, no run.
+// execute checks the slice before anything else: no numeric limit, no run. With a numeric
+// limit the run goes on to the next check, here an invalid source name refused before any file
+// or Docker access, so the test never depends on the host (lock file, slice, Docker).
 func TestExecuteEnvelope(t *testing.T) {
 	old := readEnvelope
 	defer func() { readEnvelope = old }()
 	r, _ := decode([]byte(good))
-	for limit, want := range map[string]string{"max\n": "ENVELOPE", "1992294400\n": "IMAGE"} {
+	bad := "not-a-source"
+	r.Tarball = &bad
+	for limit, want := range map[string]string{"max\n": "ENVELOPE", "1992294400\n": "SOURCE"} {
 		readEnvelope = func(string) ([]byte, error) { return []byte(limit), nil }
-		// With a numeric limit the run goes on, up to the image check (no lock file here).
 		if _, _, reason := execute(context.Background(), r, nil, t.TempDir(), &header{}); reason != want {
 			t.Fatalf("limit %q: %s", limit, reason)
 		}
 	}
 }
 
-// A run refused for the slice is a refusal (the client reports it inconclusive).
+// A run refused for the slice is a refusal (the client reports it inconclusive), and its slot
+// comes back clean, not quarantined. The test waits for the slot: the server returns it after
+// the reply, and a slot left in the channel would be handed to the next test.
 func TestEnvelopeRefused(t *testing.T) {
-	slots <- t.TempDir() + "/slot"
-	defer func() {
-		if len(slots) > 0 {
-			<-slots
-		}
-	}()
+	old := uid
+	defer func() { uid = old }()
+	uid = os.Getuid()
+	slot := t.TempDir() + "/slot"
+	slots <- slot
 	refuse := func(ctx context.Context, r request, tokens map[string]string, path string, h *header) ([]byte, []byte, string) {
 		return nil, nil, "ENVELOPE"
 	}
-	if h := call(t, client(t, refuse), good); h.Status != "refused" || h.Reason != "ENVELOPE" {
+	c := client(t, refuse)
+	h := call(t, c, good)
+	io.Copy(io.Discard, c)
+	c.Close()
+	select {
+	case got := <-slots:
+		if got != slot {
+			t.Fatalf("another slot came back: %s", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("slot not returned (quarantined)")
+	}
+	if _, e := os.Stat(slot); !os.IsNotExist(e) {
+		t.Fatal("slot directory left behind")
+	}
+	if h.Status != "refused" || h.Reason != "ENVELOPE" {
 		t.Fatal(h)
 	}
 }
