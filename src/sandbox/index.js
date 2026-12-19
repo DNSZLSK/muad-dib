@@ -284,15 +284,26 @@ function allRunsInconclusiveFinding(allRuns) {
   };
 }
 
-/** Finding for a multi-run result with no finding where some runs only were INCONCLUSIVE. */
-function someRunsInconclusiveFinding(allRuns) {
+// Alert level of a sandbox score (default webhook threshold, deferred follow-up threshold). A
+// multi-run result under it, with a run that observed nothing, is read as INCONCLUSIVE.
+const PARTIAL_RESULT_ALERT_SCORE = 20;
+
+/**
+ * Finding for a multi-run result where some runs only were INCONCLUSIVE, or were never started
+ * (`planned` runs, the loop stopped by the abort signal).
+ */
+function someRunsInconclusiveFinding(allRuns, planned = allRuns.length) {
   const failed = allRuns.filter(r => r.score === -1);
   const reasons = [...new Set(failed.map(r => r.reason || 'unknown'))];
+  const notRun = Math.max(0, planned - allRuns.length);
+  const parts = [];
+  if (failed.length) parts.push(`${failed.length} of ${planned} runs inconclusive: ${reasons.join(' / ')}`);
+  if (notRun) parts.push(`${notRun} of ${planned} runs not started (aborted)`);
   return {
     type: 'sandbox_incomplete',
     severity: 'MEDIUM',
-    detail: `${failed.length} of ${allRuns.length} runs inconclusive: ${reasons.join(' / ')}`,
-    evidence: `Runs ${failed.map(r => r.run).join(', ')} of ${allRuns.length} inconclusive, no finding in the others`
+    detail: parts.join('; '),
+    evidence: `Runs observed: ${allRuns.filter(r => r.score !== -1).map(r => r.run).join(', ') || 'none'} of ${planned}`
   };
 }
 
@@ -1356,6 +1367,17 @@ async function runSandbox(packageName, options = {}) {
     // counted as a clean run.
     if (bestResult.score === 0 && allRuns.some(r => r.score === -1)) {
       bestResult = someRunsInconclusiveResult(allRuns);
+    } else if (bestResult.score > 0 && bestResult.score < PARTIAL_RESULT_ALERT_SCORE
+      && (allRuns.some(r => r.score === -1) || allRuns.length < effectiveRuns)) {
+      // A finding under the alert level does not stand for the runs that observed nothing or never
+      // started (abort): the score is kept, the missing runs are stated, and the result is read as
+      // INCONCLUSIVE. (The only other early stop, a critical score, is above the alert level.)
+      bestResult = {
+        ...bestResult,
+        severity: 'INCONCLUSIVE',
+        findings: [...(bestResult.findings || []), someRunsInconclusiveFinding(allRuns, effectiveRuns)],
+        inconclusive: true
+      };
     }
 
     // Aborted before any run could conclude → INCONCLUSIVE, never CLEAN.
