@@ -1515,7 +1515,7 @@ async function runSandboxTests() {
       delete require.cache[modPath];
       try {
         const { runSingleSandbox, runSandbox } = require(modPath);
-        if (opts.multi) return await runSandbox('left-pad', { version: '1.3.0', maxRuns: 2, canary: false });
+        if (opts.multi) return await runSandbox('left-pad', { version: '1.3.0', maxRuns: opts.maxRuns || 2, canary: false, signal: opts.signal });
         return await runSingleSandbox('left-pad', { runTimeout: 10000, version: opts.version });
       } finally {
         console.log = realLog;
@@ -1608,6 +1608,162 @@ async function runSandboxTests() {
         p.emit('close', 0);
       }, { multi: true, lines: [] });
       assert(r.all_runs?.[0]?.tarball_fallback?.cause === 'EACCES' && r.all_runs?.[1]?.tarball_fallback?.outcome === 'success', 'missing per-run fallback');
+    });
+
+    // A multi-run verdict without a finding is INCONCLUSIVE when any run is: a run that observed
+    // nothing is not counted as a clean run.
+    // The entry point step reports a date past every time offset, so the +72 h and +168 h runs
+    // confirm their offset; only the behaviour under test makes a run inconclusive.
+    const shifted = { entrypoint_output: `[ENTRY_START] t=${Date.now() + 8 * 86400000}\n` };
+    const emitClean = (p) => { p.stdout.emit('data', Buffer.from('---MUADDIB-REPORT-START---\n' + reportWith(shifted) + '\n')); p.emit('close', 0); };
+    const emitInstallFailed = (p) => {
+      p.stdout.emit('data', Buffer.from('---MUADDIB-REPORT-START---\n' + reportWith({ ...shifted, exit_code: 1, install_output: 'npm error install failed' }) + '\n'));
+      p.emit('close', 0);
+    };
+    const emitFinding = (p) => { p.stdout.emit('data', Buffer.from('---MUADDIB-REPORT-START---\n' + reportWith({ ...shifted, processes: { spawned: [{ command: '/usr/bin/curl', pid: 7 }] } }) + '\n')); p.emit('close', 0); };
+    const runsOf = (...behaviours) => { let i = 0; return (p) => behaviours[Math.min(i++, behaviours.length - 1)](p); };
+
+    await asyncTest('SANDBOX-MULTI: a clean run then a run without a report is INCONCLUSIVE', async () => {
+      const r = await runWithFakeDocker(runsOf(emitClean, (p) => p.emit('close', 137)), { multi: true, lines: [] });
+      assert(r.severity === 'INCONCLUSIVE' && r.score === -1 && r.inconclusive === true, 'expected INCONCLUSIVE, got ' + r.severity + ' score ' + r.score);
+      assert(/1 of 2 runs inconclusive/.test(reasonOf(r)) && /code 137/.test(reasonOf(r)), 'reason: ' + reasonOf(r));
+    });
+
+    await asyncTest('SANDBOX-MULTI: one failed install among three runs is INCONCLUSIVE', async () => {
+      const r = await runWithFakeDocker(runsOf(emitClean, emitInstallFailed, emitClean), { multi: true, maxRuns: 3, lines: [] });
+      assert(r.severity === 'INCONCLUSIVE' && r.score === -1, 'expected INCONCLUSIVE, got ' + r.severity + ' score ' + r.score);
+      assert(/1 of 3 runs inconclusive/.test(reasonOf(r)), 'reason: ' + reasonOf(r));
+      assert(r.all_runs?.length === 3 && r.all_runs[1].score === -1, 'per-run results lost');
+    });
+
+    await asyncTest('SANDBOX-MULTI: three clean runs stay CLEAN', async () => {
+      const r = await runWithFakeDocker(emitClean, { multi: true, maxRuns: 3, lines: [] });
+      assert(r.severity === 'CLEAN' && r.score === 0 && !r.inconclusive, 'expected CLEAN, got ' + r.severity + ' score ' + r.score);
+    });
+
+    await asyncTest('SANDBOX-MULTI: a finding in one run is kept when another run is inconclusive', async () => {
+      const r = await runWithFakeDocker(runsOf(emitFinding, (p) => p.emit('close', 137)), { multi: true, lines: [] });
+      assert(r.score > 0 && r.severity !== 'INCONCLUSIVE', 'expected the finding score, got ' + r.severity + ' score ' + r.score);
+      assert(r.score >= 20 && !r.inconclusive, 'a finding at the alert level stays conclusive, got ' + JSON.stringify({ score: r.score, inconclusive: r.inconclusive }));
+    });
+
+    // A finding under the alert level (20) next to a run that observed nothing: the score is kept,
+    // the result says which runs are missing and is read as INCONCLUSIVE. Attack: one unknown
+    // process at +0 h (MEDIUM 15) and memory saturated at +72 h, where the payload would act.
+    const unknown15 = { ...shifted, processes: { spawned: [{ command: '/usr/local/bin/esbuild', pid: 7 }] } };
+    const emitUnknown15 = (p) => { p.stdout.emit('data', Buffer.from('---MUADDIB-REPORT-START---\n' + reportWith(unknown15) + '\n')); p.emit('close', 0); };
+    const partialLow = () => runWithFakeDocker(runsOf(emitUnknown15, (p) => p.emit('close', 137)), { multi: true, lines: [] });
+
+    await asyncTest('SANDBOX-MULTI: MEDIUM 15 at +0 h then a killed run at +72 h keeps 15 and is INCONCLUSIVE', async () => {
+      const r = await partialLow();
+      assert(r.score === 15, 'score kept, got ' + r.score);
+      assert(r.inconclusive === true && r.severity === 'INCONCLUSIVE', 'expected inconclusive, got ' + JSON.stringify({ severity: r.severity, inconclusive: r.inconclusive }));
+      const types = (r.findings || []).map(f => f.type);
+      assert(types.includes('unknown_process') && types.includes('sandbox_incomplete'), 'findings: ' + types.join(','));
+      assert(/1 of 2 runs inconclusive/.test(reasonOf(r)), 'reason: ' + reasonOf(r));
+    });
+
+    await asyncTest('SANDBOX-MULTI: MEDIUM 15 at +0 h then an abort before +72 h is INCONCLUSIVE', async () => {
+      const ac = new AbortController();
+      // Abort once run 1 has its result (its result line), before run 2 starts: the deferred
+      // ceiling cutting the loop between two runs.
+      const lines = [];
+      lines.push = (l) => { if (/Run result:/.test(l)) ac.abort(); return Array.prototype.push.call(lines, l); };
+      const r = await runWithFakeDocker(emitUnknown15, { multi: true, maxRuns: 3, signal: ac.signal, lines });
+      assert(r.score === 15 && r.inconclusive === true && r.severity === 'INCONCLUSIVE', 'got ' + JSON.stringify({ score: r.score, severity: r.severity, inconclusive: r.inconclusive }));
+      assert(r.all_runs.length === 1 && /2 of 3 runs not started/.test(reasonOf(r)), 'reason: ' + reasonOf(r));
+    });
+
+    await asyncTest('SANDBOX-MULTI: MEDIUM 15 in every run stays a conclusive 15', async () => {
+      const r = await runWithFakeDocker(emitUnknown15, { multi: true, lines: [] });
+      assert(r.score === 15 && !r.inconclusive && r.severity !== 'INCONCLUSIVE', 'got ' + JSON.stringify({ score: r.score, severity: r.severity, inconclusive: r.inconclusive }));
+    });
+
+    await asyncTest('SANDBOX-MULTI: consumers - the partial 15 is never a ML label, a clean marker or a sandbox verdict', async () => {
+      const r = await partialLow();
+      const { classifySandboxOutcome } = require('../../src/monitor/queue.js');
+      for (const staticScore of [5, 25, 75]) {
+        const o = classifySandboxOutcome({ staticClean: false, sandboxResult: r, hasHCThreats: false, isDormant: false, staticScore });
+        assert(o === 'inconclusive_timeout', `static ${staticScore}: got ${o}`);
+      }
+      const { applySandboxVerdict } = require('../../src/scoring.js');
+      const scan = { summary: { riskScore: 25 } };
+      const v = applySandboxVerdict(scan, r);
+      assert(v && v.verdict === 'INCONCLUSIVE' && v.newScore === 25, 'scoring: ' + JSON.stringify(v));
+      const wh = require('../../src/monitor/webhook.js');
+      const result = { threats: [{ type: 'obfuscation_detected', severity: 'MEDIUM', file: 'cli.js' }], summary: { riskScore: 25, total: 1, medium: 1 } };
+      const data = wh.buildAlertData('left-pad', '1.3.0', 'npm', result, r);
+      assert(data.sandbox && data.sandbox.score === 15, 'the sandbox data stays in the alert: ' + JSON.stringify(data.sandbox));
+      const url = process.env.MUADDIB_WEBHOOK_URL;
+      delete process.env.MUADDIB_WEBHOOK_URL;
+      const logs = [];
+      const orig = console.log;
+      console.log = (...a) => { logs.push(a.join(' ')); };
+      try {
+        await wh.trySendWebhook('left-pad', '1.3.0', 'npm', result, r, null, null);
+      } finally {
+        console.log = orig;
+        if (url !== undefined) process.env.MUADDIB_WEBHOOK_URL = url;
+      }
+      assert(!logs.some(l => /sandbox clean|DORMANT SUSPECT/.test(l)), 'read as sandbox clean: ' + logs.join(' | '));
+    });
+
+    // The deferred queue runs the real runSandbox (three runs for a T1a item): a clean run then a
+    // killed run is logged INCONCLUSIVE there too. Child process: the queue and its state files
+    // stay out of this process; `docker run` is simulated as above.
+    const deferredVerdict = (killSecondRun, firstRun = {}) => {
+      const os = require('os');
+      const { spawnSync } = require('child_process');
+      const base = fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-deferred-partial-'));
+      const driver = `
+        const { EventEmitter } = require('events');
+        const cp = require('child_process');
+        cp.execSync = () => '';
+        const report = ${JSON.stringify(reportWith(shifted))};
+        const first = ${JSON.stringify(reportWith({ ...shifted, ...firstRun }))};
+        let n = 0;
+        cp.spawn = (cmd, args) => {
+          const p = new EventEmitter(); p.stdout = new EventEmitter(); p.stderr = new EventEmitter(); p.kill = () => true;
+          const run = ++n;
+          setImmediate(() => {
+            if (cmd === 'docker' && args[0] === 'run' && !(${killSecondRun} && run === 2)) p.stdout.emit('data', Buffer.from('---MUADDIB-REPORT-START---\\n' + (run === 1 ? first : report) + '\\n'));
+            p.emit('close', cmd === 'docker' && args[0] === 'run' && ${killSecondRun} && run === 2 ? 137 : 0);
+          });
+          return p;
+        };
+        const d = require(${JSON.stringify(path.join(__dirname, '../../src/monitor/deferred-sandbox.js'))});
+        d.getDeferredQueue().push({ name: 'left-pad', version: '1.3.0', ecosystem: 'npm', tier: '1a', riskScore: 45, tarballUrl: 'https://r/x.tgz',
+          enqueuedAt: Date.now(), staticResult: { threats: [], summary: {} }, npmRegistryMeta: null, retries: 0 });
+        d.processDeferredItem({}).then(() => process.exit(0), (e) => { console.log('FAIL ' + e.message); process.exit(1); });`;
+      const env = { ...process.env, MUADDIB_DATA_DIR: path.join(base, 'data'), MUADDIB_ARCHIVE_DIR: path.join(base, 'arch'), MUADDIB_MONITOR_CANARY: 'false' };
+      delete env.MUADDIB_LAUNCHER;
+      try {
+        return spawnSync(process.execPath, ['-e', driver], { encoding: 'utf8', env, timeout: 60000 });
+      } finally {
+        fs.rmSync(base, { recursive: true, force: true });
+      }
+    };
+
+    test('SANDBOX-MULTI: deferred queue - three clean runs are logged CLEAN (control)', () => {
+      const out = deferredVerdict(false);
+      assert(out.status === 0, `child failed: ${out.stdout} ${out.stderr}`);
+      assert(/Run 3\/3/.test(out.stdout), 'a T1a item runs the three offsets: ' + out.stdout);
+      assert(/\[DEFERRED\] CLEAN: left-pad@1\.3\.0/.test(out.stdout), 'expected CLEAN: ' + out.stdout);
+    });
+
+    test('SANDBOX-MULTI: deferred queue - a clean run then a killed run is logged INCONCLUSIVE', () => {
+      const out = deferredVerdict(true);
+      assert(out.status === 0, `child failed: ${out.stdout} ${out.stderr}`);
+      assert(/\[DEFERRED\] INCONCLUSIVE: left-pad@1\.3\.0/.test(out.stdout), 'expected INCONCLUSIVE: ' + out.stdout);
+      assert(!/\[DEFERRED\] CLEAN:/.test(out.stdout), 'never CLEAN: ' + out.stdout);
+    });
+
+    test('SANDBOX-MULTI: deferred queue - MEDIUM 15 then a killed run keeps the follow-up path, never CLEAN', () => {
+      const out = deferredVerdict(true, unknown15);
+      assert(out.status === 0, `child failed: ${out.stdout} ${out.stderr}`);
+      assert(/SANDBOX COMPLETE: left-pad@1\.3\.0 -> score=15, severity=INCONCLUSIVE/.test(out.stdout), 'expected 15 INCONCLUSIVE: ' + out.stdout);
+      assert(/\[DEFERRED\] BELOW FOLLOW-UP THRESHOLD: left-pad@1\.3\.0/.test(out.stdout), 'follow-up path kept: ' + out.stdout);
+      assert(!/\[DEFERRED\] CLEAN:/.test(out.stdout), 'never CLEAN: ' + out.stdout);
     });
 
     const lineOf = (lines, re) => lines.find(l => re.test(l)) || '';

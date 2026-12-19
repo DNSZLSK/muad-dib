@@ -284,6 +284,29 @@ function allRunsInconclusiveFinding(allRuns) {
   };
 }
 
+// Alert level of a sandbox score (default webhook threshold, deferred follow-up threshold). A
+// multi-run result under it, with a run that observed nothing, is read as INCONCLUSIVE.
+const PARTIAL_RESULT_ALERT_SCORE = 20;
+
+/**
+ * Finding for a multi-run result where some runs only were INCONCLUSIVE, or were never started
+ * (`planned` runs, the loop stopped by the abort signal).
+ */
+function someRunsInconclusiveFinding(allRuns, planned = allRuns.length) {
+  const failed = allRuns.filter(r => r.score === -1);
+  const reasons = [...new Set(failed.map(r => r.reason || 'unknown'))];
+  const notRun = Math.max(0, planned - allRuns.length);
+  const parts = [];
+  if (failed.length) parts.push(`${failed.length} of ${planned} runs inconclusive: ${reasons.join(' / ')}`);
+  if (notRun) parts.push(`${notRun} of ${planned} runs not started (aborted)`);
+  return {
+    type: 'sandbox_incomplete',
+    severity: 'MEDIUM',
+    detail: parts.join('; '),
+    evidence: `Runs observed: ${allRuns.filter(r => r.score !== -1).map(r => r.run).join(', ') || 'none'} of ${planned}`
+  };
+}
+
 /**
  * A run that could not observe the package (incompleteRunReasons): INCONCLUSIVE, score -1.
  * Nothing executable (no entry point, no package bin run) is a status of its own, flagged
@@ -331,6 +354,22 @@ function allRunsInconclusiveResult(allRuns) {
     suspicious: false,
     inconclusive: true,
     ...(allRuns.every(r => r.nothingExecuted) && { nothing_executed: true })
+  };
+}
+
+/**
+ * The result of a multi-run analysis without a finding where at least one run was
+ * INCONCLUSIVE: a run that observed nothing is not counted as a clean run.
+ */
+function someRunsInconclusiveResult(allRuns) {
+  if (allRuns.every(r => r.score === -1)) return allRunsInconclusiveResult(allRuns);
+  return {
+    score: -1,
+    severity: 'INCONCLUSIVE',
+    findings: [someRunsInconclusiveFinding(allRuns)],
+    raw_report: null,
+    suspicious: false,
+    inconclusive: true
   };
 }
 
@@ -1324,10 +1363,21 @@ async function runSandbox(packageName, options = {}) {
       }
     }
 
-    // If all runs were inconclusive (timeout), propagate inconclusive status
-    // instead of returning CLEAN (which would cause false FP relabeling)
-    if (bestResult.score === 0 && allRuns.length > 0 && allRuns.every(r => r.score === -1)) {
-      bestResult = allRunsInconclusiveResult(allRuns);
+    // Without a finding, one inconclusive run is enough: a run that observed nothing is not
+    // counted as a clean run.
+    if (bestResult.score === 0 && allRuns.some(r => r.score === -1)) {
+      bestResult = someRunsInconclusiveResult(allRuns);
+    } else if (bestResult.score > 0 && bestResult.score < PARTIAL_RESULT_ALERT_SCORE
+      && (allRuns.some(r => r.score === -1) || allRuns.length < effectiveRuns)) {
+      // A finding under the alert level does not stand for the runs that observed nothing or never
+      // started (abort): the score is kept, the missing runs are stated, and the result is read as
+      // INCONCLUSIVE. (The only other early stop, a critical score, is above the alert level.)
+      bestResult = {
+        ...bestResult,
+        severity: 'INCONCLUSIVE',
+        findings: [...(bestResult.findings || []), someRunsInconclusiveFinding(allRuns, effectiveRuns)],
+        inconclusive: true
+      };
     }
 
     // Aborted before any run could conclude → INCONCLUSIVE, never CLEAN.
