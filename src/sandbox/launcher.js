@@ -143,4 +143,4 @@ function stopAll() {
   for (const p of active) p.kill();
   return count;
 }
-module.exports = { enabled, traces, launch, stopAll, unpack };
+module.exports = { enabled, traces, launch, stopAll, unpack, BUSY_WAIT_MS };

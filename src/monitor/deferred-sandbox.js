@@ -34,7 +34,7 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { runSandbox } = require('../sandbox/index.js');
+const { runSandbox, TIME_OFFSETS } = require('../sandbox/index.js');
 const { findArchivedTarball } = require('./tarball-archive.js');
 const { isSandboxEcosystem } = require('./sandbox-eligibility.js');
 const { isCanaryEnabled, TIER1_TYPES } = require('./classify.js');
@@ -61,10 +61,17 @@ const DEFERRED_MIN_SCORE = 5;
 // one unknown process (MEDIUM 15, e.g. a package that runs its own binary at install,
 // esbuild, sharp's `which`) is not a sandbox detection on its own.
 const DEFERRED_FOLLOWUP_MIN_SCORE = 20;
-// Hard ceiling on a single deferred sandbox run so a deferred slot can never
-// wedge. maxRuns=1 self-bounds at ~SINGLE_RUN_TIMEOUT (90s) + the sandbox
-// watchdog grace; this AbortController is belt-and-suspenders.
-const DEFERRED_SANDBOX_TIMEOUT_MS = 150_000;
+// Hard ceiling on a deferred item so a deferred slot can never wedge. It covers every planned
+// run: each run self-bounds at the run timeout (SINGLE_RUN_TIMEOUT, 90 s) + the kill grace
+// (WATCHDOG_GRACE_MS, 15 s) + the busy wait at the launcher (BUSY_WAIT_MS, 15 s), plus ~10 s
+// to read the trace and clean up; a margin covers the archived tarball preparation. One flat
+// 150 s ceiling cut the third run of the three-run items (T1a, first publish): 14% of them.
+const DEFERRED_RUN_BUDGET_MS = 130_000;
+const DEFERRED_MARGIN_MS = 30_000;
+function deferredDeadlineMs(plannedRuns) {
+  return plannedRuns * DEFERRED_RUN_BUDGET_MS + DEFERRED_MARGIN_MS;
+}
+let _deadlineMsFn = deferredDeadlineMs;
 // Number of CONCURRENT deferred sandbox runs. The old design used a single
 // boolean slot (1 at a time), which serialized ALL deferred T1a deep sandboxes
 // — measured at ~1 run / several minutes, so the queue (cap DEFERRED_QUEUE_MAX)
@@ -296,20 +303,25 @@ async function processDeferredItem(stats) {
   // 4. Run sandbox on a pool slot (bypasses shared semaphore)
   _deferredSlotsActive++;
   let sandboxResult;
+  // T1a keeps multi-run time-bomb detection (maxRuns=undefined) — that was its
+  // behavior on the old blocking in-worker path, preserved here for detection
+  // parity (Phase 3 only moves WHERE it runs, not how thoroughly). T1b/T2 stay
+  // single-run (maxRuns=1, ~90s vs ~270s) for fast deferred-queue drain.
+  const maxRuns = item.tier === '1a' || item.firstPublish ? undefined : 1;
+  const plannedRuns = maxRuns || TIME_OFFSETS.length;
+  const deadlineMs = _deadlineMsFn(plannedRuns);
+  const startedAt = Date.now();
+  let outcome = 'error';
   const ac = new AbortController();
-  const deadline = setTimeout(() => ac.abort(), DEFERRED_SANDBOX_TIMEOUT_MS);
+  const deadline = setTimeout(() => ac.abort(), deadlineMs);
   try {
     const canary = isCanaryEnabled();
-    // T1a keeps multi-run time-bomb detection (maxRuns=undefined) — that was its
-    // behavior on the old blocking in-worker path, preserved here for detection
-    // parity (Phase 3 only moves WHERE it runs, not how thoroughly). T1b/T2 stay
-    // single-run (maxRuns=1, ~90s vs ~270s) for fast deferred-queue drain.
-    const maxRuns = item.tier === '1a' || item.firstPublish ? undefined : 1;
     markSandboxed(item.name); // stamp for sandbox-revalidation cadence (matches the synchronous path)
     // The archived scanned tarball, if any: installed only if the registry no longer serves
     // the version by the time this deferred run starts (runner step 3c).
     const tarballPath = findArchivedTarball(item.name, item.version, [item.enqueuedAt || Date.now(), Date.now()]);
     sandboxResult = await _runSandboxFn(item.name, { canary, skipSemaphore: true, maxRuns, signal: ac.signal, version: item.version, tarballPath });
+    outcome = ac.signal.aborted ? 'aborted' : 'completed';
     console.log(`[DEFERRED] SANDBOX COMPLETE: ${key} -> score=${sandboxResult.score}, severity=${sandboxResult.severity}`);
   } catch (err) {
     console.error(`[DEFERRED] SANDBOX ERROR: ${key} — ${err.message}`);
@@ -328,6 +340,9 @@ async function processDeferredItem(stats) {
   } finally {
     clearTimeout(deadline);
     _deferredSlotsActive--;
+    // One line per item: runs started (unknown when the run threw), planned runs, real duration.
+    const started = sandboxResult && Array.isArray(sandboxResult.all_runs) ? sandboxResult.all_runs.length : '-';
+    console.log(`[DEFERRED] RUN STATS: ${key} runs=${started}/${plannedRuns} duration_ms=${Date.now() - startedAt} deadline_ms=${deadlineMs} outcome=${outcome}`);
   }
 
   // 5. Follow-up webhook if sandbox found something
@@ -589,6 +604,11 @@ function _setRunSandboxForTest(fn) {
   _runSandboxFn = fn || runSandbox;
 }
 
+// Test seam: a short deadline to exercise the abort (null restores deferredDeadlineMs).
+function _setDeadlineForTest(fn) {
+  _deadlineMsFn = fn || deferredDeadlineMs;
+}
+
 function _setFollowUpDepsForTest(deps) {
   _followUpDeps = deps ? { sendWebhook: deps.sendWebhook || sendWebhook, persistAlert: deps.persistAlert || persistAlert } : { sendWebhook, persistAlert };
 }
@@ -635,6 +655,9 @@ module.exports = {
   _resetDeferredQueue,
   _setRunSandboxForTest,
   _setFollowUpDepsForTest,
+  _setDeadlineForTest,
+  deferredDeadlineMs,
+  DEFERRED_RUN_BUDGET_MS,
   DEFERRED_QUEUE_MAX,
   DEFERRED_FOLLOWUP_MIN_SCORE,
   DEFERRED_SANDBOX_SLOTS,

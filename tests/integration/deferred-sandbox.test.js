@@ -547,6 +547,74 @@ async function runDeferredSandboxTests() {
     }
   });
 
+  // The deadline of a deferred item covers every planned run: 130 s per run (run timeout, kill
+  // grace, busy wait at the launcher, and the trace read) plus a 30 s margin.
+  test('DEFERRED-DEADLINE: 160 s for one planned run, 420 s for three', () => {
+    const { deferredDeadlineMs } = require('../../src/monitor/deferred-sandbox.js');
+    assert(deferredDeadlineMs(1) === 160000, 'one run: ' + deferredDeadlineMs(1));
+    assert(deferredDeadlineMs(3) === 420000, 'three runs: ' + deferredDeadlineMs(3));
+  });
+
+  test('DEFERRED-DEADLINE: the run budget covers the run timeout, the kill grace and the busy wait', () => {
+    const { DEFERRED_RUN_BUDGET_MS } = require('../../src/monitor/deferred-sandbox.js');
+    const { SINGLE_RUN_TIMEOUT, WATCHDOG_GRACE_MS } = require('../../src/sandbox/index.js');
+    const { BUSY_WAIT_MS } = require('../../src/sandbox/launcher.js');
+    const need = SINGLE_RUN_TIMEOUT + WATCHDOG_GRACE_MS + BUSY_WAIT_MS;
+    assert(Number.isFinite(need) && DEFERRED_RUN_BUDGET_MS >= need, `budget ${DEFERRED_RUN_BUDGET_MS} < ${need}`);
+  });
+
+  // One journal line per deferred item: planned and started runs, real duration, deadline, outcome.
+  const statsLine = async (item, runFn, deadlineMs) => {
+    const d = require('../../src/monitor/deferred-sandbox.js');
+    d._resetDeferredQueue();
+    const lines = [];
+    const log = console.log, err = console.error;
+    console.log = (...a) => lines.push(a.join(' '));
+    console.error = (...a) => lines.push(a.join(' '));
+    try {
+      d._setRunSandboxForTest(runFn);
+      if (deadlineMs) d._setDeadlineForTest(() => deadlineMs);
+      if (item.tier === 'first-publish') d.requeueIfLauncherBusy(Object.assign(new Error('busy'), { code: 'LAUNCHER_BUSY' }), item, {});
+      else d.enqueueDeferred(item);
+      await d.processDeferredItem({});
+    } finally {
+      console.log = log; console.error = err;
+      d._setRunSandboxForTest(null);
+      d._setDeadlineForTest(null);
+      d._resetDeferredQueue();
+    }
+    return lines.find(l => /\[DEFERRED\] RUN STATS: /.test(l)) || '(no RUN STATS line) ' + lines.join(' | ');
+  };
+  const runsOf = (n, score = 0) => () => Promise.resolve({ score, severity: score ? 'MEDIUM' : 'CLEAN', findings: [], all_runs: Array.from({ length: n }, (_, i) => ({ run: i + 1, score })) });
+
+  await asyncTest('DEFERRED-DEADLINE: a T1a item plans three runs under a 420 s deadline', async () => {
+    let seen = null;
+    const l = await statsLine(makeItem({ name: 'dl-1a', tier: '1a', riskScore: 50 }), (n, o) => { seen = o.signal; return runsOf(3)(); });
+    assert(seen && seen.aborted === false, 'an abort signal is passed to the run');
+    assert(/RUN STATS: dl-1a@1\.0\.0 runs=3\/3 duration_ms=\d+ deadline_ms=420000 outcome=completed$/.test(l), l);
+  });
+
+  await asyncTest('DEFERRED-DEADLINE: a T1b item plans one run under a 160 s deadline', async () => {
+    const l = await statsLine(makeItem({ name: 'dl-1b', tier: '1b', riskScore: 50 }), runsOf(1));
+    assert(/RUN STATS: dl-1b@1\.0\.0 runs=1\/1 duration_ms=\d+ deadline_ms=160000 outcome=completed$/.test(l), l);
+  });
+
+  await asyncTest('DEFERRED-DEADLINE: a first publish plans three runs under a 420 s deadline', async () => {
+    const l = await statsLine(makeItem({ name: 'dl-fp', tier: 'first-publish', riskScore: 0 }), runsOf(3));
+    assert(/RUN STATS: dl-fp@1\.0\.0 runs=3\/3 .*deadline_ms=420000 outcome=completed$/.test(l), l);
+  });
+
+  await asyncTest('DEFERRED-DEADLINE: a run cut by the deadline is logged aborted with the runs it started', async () => {
+    const run = (n, o) => new Promise((resolve) => o.signal.addEventListener('abort', () => resolve({ score: -1, severity: 'INCONCLUSIVE', findings: [], all_runs: [{ run: 1, score: 0 }, { run: 2, score: -1 }] })));
+    const l = await statsLine(makeItem({ name: 'dl-cut', tier: '1a', riskScore: 50 }), run, 30);
+    assert(/RUN STATS: dl-cut@1\.0\.0 runs=2\/3 duration_ms=\d+ deadline_ms=30 outcome=aborted$/.test(l), l);
+  });
+
+  await asyncTest('DEFERRED-DEADLINE: a failed run is logged with unknown runs and outcome error', async () => {
+    const l = await statsLine(makeItem({ name: 'dl-err', tier: '1b', riskScore: 50 }), () => Promise.reject(new Error('boom')));
+    assert(/RUN STATS: dl-err@1\.0\.0 runs=-\/1 duration_ms=\d+ deadline_ms=160000 outcome=error$/.test(l), l);
+  });
+
   await asyncTest('deferred sandbox installs the scanned version, not the registry latest', async () => {
     const { enqueueDeferred, processDeferredItem, _resetDeferredQueue, _setRunSandboxForTest } = require('../../src/monitor/deferred-sandbox.js');
     _resetDeferredQueue();
