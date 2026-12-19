@@ -1222,6 +1222,31 @@ async function runSandboxTests() {
     assert(i > 0 && args[i + 1] === '--cgroup-parent=muaddib-sandbox.slice', 'args=' + JSON.stringify(args));
   });
 
+  // Two fixed resource profiles; the escalation one is for a package that ran out of memory or
+  // disk in an ordinary run (same arguments, same positions as the launcher profile).
+  test('SANDBOX-PROFILE: escalation = 1024m, 768m for the install, first victim of the slice', () => {
+    const a = buildDockerArgs({ gvisorMode: true, profile: 'escalation', containerName: 't', fakeHostname: 'h' });
+    assert(a.includes('--memory=1024m') && !a.includes('--memory=512m'), 'memory: ' + JSON.stringify(a));
+    assert(a.includes('/sandbox/install:rw,exec,nosuid,size=768m'), 'install: ' + JSON.stringify(a));
+    const g = a.indexOf('MUADDIB_GVISOR=1');
+    assert(g > 0 && a[g + 1] === '--oom-score-adj=1000', 'oom-score-adj right after the gVisor env: ' + JSON.stringify(a));
+  });
+
+  test('SANDBOX-PROFILE: ordinary (the default) is unchanged', () => {
+    for (const profile of [undefined, 'ordinary']) {
+      const a = buildDockerArgs({ gvisorMode: true, profile, containerName: 't', fakeHostname: 'h' });
+      assert(a.includes('--memory=512m') && a.includes('/sandbox/install:rw,exec,nosuid,size=256m') && !a.some(x => /oom-score-adj/.test(x)), JSON.stringify(a));
+    }
+  });
+
+  test('SANDBOX-PROFILE: an unknown profile is refused', () => {
+    for (const profile of ['', 'Escalation', 'big', 1024]) {
+      let threw = false;
+      try { buildDockerArgs({ gvisorMode: true, profile, containerName: 't', fakeHostname: 'h' }); } catch { threw = true; }
+      assert(threw, 'accepted profile ' + JSON.stringify(profile));
+    }
+  });
+
   test('SANDBOX-ENVELOPE: a runc run (no gVisor) keeps the default cgroup parent', () => {
     const args = buildDockerArgs({ gvisorMode: false, containerName: 't', fakeHostname: 'h' });
     assert(!args.some(a => /^--cgroup-parent/.test(a)), 'args=' + JSON.stringify(args));
@@ -1522,13 +1547,13 @@ async function runSandboxTests() {
         p.stdout = new EventEmitter();
         p.stderr = new EventEmitter();
         p.kill = () => true;
-        setImmediate(() => behave(p));
+        setImmediate(() => behave(p, args));
         return p;
       };
       delete require.cache[modPath];
       try {
         const { runSingleSandbox, runSandbox } = require(modPath);
-        if (opts.multi) return await runSandbox('left-pad', { version: '1.3.0', maxRuns: opts.maxRuns || 2, canary: false, signal: opts.signal });
+        if (opts.multi) return await runSandbox('left-pad', { version: '1.3.0', maxRuns: opts.maxRuns || 2, canary: false, signal: opts.signal, profile: opts.profile });
         return await runSingleSandbox('left-pad', { runTimeout: 10000, version: opts.version });
       } finally {
         console.log = realLog;
@@ -1777,6 +1802,72 @@ async function runSandboxTests() {
       assert(/SANDBOX COMPLETE: left-pad@1\.3\.0 -> score=15, severity=INCONCLUSIVE/.test(out.stdout), 'expected 15 INCONCLUSIVE: ' + out.stdout);
       assert(/\[DEFERRED\] BELOW FOLLOW-UP THRESHOLD: left-pad@1\.3\.0/.test(out.stdout), 'follow-up path kept: ' + out.stdout);
       assert(!/\[DEFERRED\] CLEAN:/.test(out.stdout), 'never CLEAN: ' + out.stdout);
+    });
+
+    // Out of memory (code 137) or of disk (ENOSPC at the install) in an ordinary run: the next
+    // runs would fail the same way at the same limits. The ordinary analysis stops there and the
+    // package goes to the escalation profile, which runs the planned time offsets again.
+    const emitEnospc = (p) => {
+      p.stdout.emit('data', Buffer.from('---MUADDIB-REPORT-START---\n' + reportWith({ ...shifted, exit_code: 1, install_output: 'npm error code ENOSPC\nnpm error syscall write\nnpm error errno -28\nnpm error nospc ENOSPC: no space left on device, write' }) + '\n'));
+      p.emit('close', 0);
+    };
+    const kill137 = (p) => p.emit('close', 137);
+    const memOf = (args) => (args.find(a => /^--memory=/.test(a)) || '').slice(9);
+
+    await asyncTest('SANDBOX-ESCALATE: out of memory at run 1 stops the ordinary runs and asks for escalation', async () => {
+      const seen = [];
+      const r = await runWithFakeDocker((p, args) => { seen.push(memOf(args)); kill137(p); }, { multi: true, maxRuns: 3, lines: [] });
+      assert(seen.length === 1, 'runs started: ' + seen.length);
+      assert(r.severity === 'INCONCLUSIVE' && r.score === -1, 'got ' + r.severity);
+      assert(r.escalate && r.escalate.cause === '137' && r.escalate.plannedRuns === 3, 'escalate: ' + JSON.stringify(r.escalate));
+    });
+
+    await asyncTest('SANDBOX-ESCALATE: out of disk at run 2 (after a clean run) asks for escalation', async () => {
+      const r = await runWithFakeDocker(runsOf(emitClean, emitEnospc, emitClean), { multi: true, maxRuns: 3, lines: [] });
+      assert(r.all_runs.length === 2 && r.severity === 'INCONCLUSIVE', 'runs ' + r.all_runs.length + ' ' + r.severity);
+      assert(r.escalate && r.escalate.cause === 'ENOSPC' && r.escalate.plannedRuns === 3, 'escalate: ' + JSON.stringify(r.escalate));
+    });
+
+    await asyncTest('SANDBOX-ESCALATE: a finding at the alert level stands, no escalation', async () => {
+      const r = await runWithFakeDocker(runsOf(emitFinding, kill137), { multi: true, lines: [] });
+      assert(r.score >= 20 && !r.escalate, 'got ' + r.score + ' ' + JSON.stringify(r.escalate));
+    });
+
+    await asyncTest('SANDBOX-ESCALATE: another inconclusive run (no report, exit 1) does not ask for escalation', async () => {
+      const r = await runWithFakeDocker(runsOf(emitClean, (p) => p.emit('close', 1)), { multi: true, lines: [] });
+      assert(r.severity === 'INCONCLUSIVE' && !r.escalate, JSON.stringify(r.escalate));
+    });
+
+    await asyncTest('SANDBOX-ESCALATE: in the escalation profile an exhausted run is marked, never escalated again', async () => {
+      const seen = [];
+      const r = await runWithFakeDocker((p, args) => { seen.push(memOf(args)); kill137(p); }, { multi: true, maxRuns: 3, profile: 'escalation', lines: [] });
+      assert(seen.length === 1 && seen[0] === '1024m', 'runs ' + JSON.stringify(seen));
+      assert(r.severity === 'INCONCLUSIVE' && r.resourceLimited === '137' && !r.escalate, JSON.stringify({ rl: r.resourceLimited, e: r.escalate }));
+    });
+
+    // The attack: memory saturated on purpose at +0 h, the payload acts at +72 h only. The
+    // ordinary analysis is INCONCLUSIVE and asks for escalation; the escalation runs every planned
+    // offset at the high limits and sees the +72 h behaviour.
+    await asyncTest('SANDBOX-ESCALATE: attack - saturation at +0 h, payload at +72 h, seen by the escalation', async () => {
+      const ordinary = await runWithFakeDocker((p, args) => (memOf(args) === '512m' ? kill137(p) : emitClean(p)), { multi: true, maxRuns: 3, lines: [] });
+      assert(ordinary.severity === 'INCONCLUSIVE' && ordinary.escalate, 'ordinary: ' + ordinary.severity);
+      let run = 0;
+      const escalated = await runWithFakeDocker((p, args) => {
+        run++;
+        assert(memOf(args) === '1024m' && args.includes('--oom-score-adj=1000'), 'escalation args: ' + memOf(args));
+        if (run === 2) emitFinding(p); else emitClean(p);
+      }, { multi: true, maxRuns: ordinary.escalate.plannedRuns, profile: 'escalation', lines: [] });
+      assert(run === 3 || escalated.score >= 80, 'offsets run: ' + run);
+      assert(escalated.score >= 20 && !escalated.inconclusive, 'escalation result: ' + escalated.severity + ' ' + escalated.score);
+    });
+
+    test('SANDBOX-ESCALATE: a deadline kill (timeout) is not a resource limit', () => {
+      const { resourceLimitedRun } = require('../../src/sandbox/index.js');
+      assert(resourceLimitedRun({ score: -1, findings: [{ type: 'timeout', detail: 'Container exceeded 90s timeout', evidence: 'Killed after 90000ms' }] }) === null, 'timeout');
+      assert(resourceLimitedRun({ score: -1, findings: [{ type: 'sandbox_incomplete', detail: 'Container exited with code 137 without a report - behavioral analysis incomplete', evidence: 'no output' }] }) === '137', '137');
+      assert(resourceLimitedRun({ score: -1, findings: [{ type: 'sandbox_incomplete', detail: 'npm install failed (exit 1) - behavioral analysis incomplete', evidence: 'npm error nospc ENOSPC: no space left on device' }] }) === 'ENOSPC', 'ENOSPC');
+      assert(resourceLimitedRun({ score: -1, findings: [{ type: 'sandbox_incomplete', detail: 'npm install failed (exit 1) - behavioral analysis incomplete', evidence: 'npm error code E404' }] }) === null, 'E404');
+      assert(resourceLimitedRun({ score: 0, findings: [] }) === null, 'clean');
     });
 
     const lineOf = (lines, re) => lines.find(l => re.test(l)) || '';

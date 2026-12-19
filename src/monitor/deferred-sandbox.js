@@ -347,6 +347,18 @@ async function processDeferredItem(stats) {
 
   // 5. Follow-up webhook if sandbox found something
   if (stats) stats.deferredProcessed = (stats.deferredProcessed || 0) + 1;
+  // A run out of memory or disk asks for the escalation profile (the result stays INCONCLUSIVE).
+  if (sandboxResult && sandboxResult.escalate) require('./escalation.js').escalateIfNeeded(sandboxResult, item);
+  await followUpSandboxResult(item, sandboxResult, 'DEFERRED');
+  return sandboxResult;
+}
+
+/**
+ * After a deferred or escalated sandbox run: follow-up webhook from the alert threshold, alert
+ * updated with the sandbox data, or a CLEAN / INCONCLUSIVE line. `tag` names the journal prefix.
+ */
+async function followUpSandboxResult(item, sandboxResult, tag = 'DEFERRED') {
+  const key = `${item.name}@${item.version}`;
 
   if (sandboxResult && sandboxResult.score > 0) {
     const deferredDedupKey = 'deferred_sandbox';
@@ -355,7 +367,7 @@ async function processDeferredItem(stats) {
 
     const belowFollowUp = sandboxResult.score < DEFERRED_FOLLOWUP_MIN_SCORE;
     if (belowFollowUp) {
-      console.log(`[DEFERRED] BELOW FOLLOW-UP THRESHOLD: ${key} (sandbox score=${sandboxResult.score} < ${DEFERRED_FOLLOWUP_MIN_SCORE}) - alert updated, no webhook`);
+      console.log(`[${tag}] BELOW FOLLOW-UP THRESHOLD: ${key} (sandbox score=${sandboxResult.score} < ${DEFERRED_FOLLOWUP_MIN_SCORE}) - alert updated, no webhook`);
     }
     if (!alreadySentFollowUp) {
       const url = belowFollowUp ? null : getWebhookUrl();
@@ -367,7 +379,7 @@ async function processDeferredItem(stats) {
             item.riskScore
           );
           await _followUpDeps.sendWebhook(url, embed, { rawPayload: true });
-          console.log(`[DEFERRED] FOLLOW-UP WEBHOOK: ${key} (sandbox score=${sandboxResult.score})`);
+          console.log(`[${tag}] FOLLOW-UP WEBHOOK: ${key} (sandbox score=${sandboxResult.score})`);
 
           // Track in dedup map
           if (previousRules) {
@@ -376,7 +388,7 @@ async function processDeferredItem(stats) {
             alertedPackageRules.set(item.name, new Set([deferredDedupKey]));
           }
         } catch (webhookErr) {
-          console.error(`[DEFERRED] FOLLOW-UP WEBHOOK FAILED: ${key} — ${webhookErr.message}`);
+          console.error(`[${tag}] FOLLOW-UP WEBHOOK FAILED: ${key} — ${webhookErr.message}`);
         }
       }
 
@@ -387,18 +399,17 @@ async function processDeferredItem(stats) {
           item.staticResult, sandboxResult
         );
         _followUpDeps.persistAlert(item.name, item.version, item.ecosystem, alertData);
-        console.log(`[DEFERRED] ALERT PERSISTED: ${key} (with sandbox data)`);
+        console.log(`[${tag}] ALERT PERSISTED: ${key} (with sandbox data)`);
       } catch (persistErr) {
-        console.error(`[DEFERRED] ALERT PERSIST FAILED: ${key} — ${persistErr.message}`);
+        console.error(`[${tag}] ALERT PERSIST FAILED: ${key} — ${persistErr.message}`);
       }
     } else {
-      console.log(`[DEFERRED] DEDUP: follow-up already sent for ${item.name}`);
+      console.log(`[${tag}] DEDUP: follow-up already sent for ${item.name}`);
     }
   } else {
-    console.log(`[DEFERRED] ${sandboxResult && sandboxResult.score < 0 ? 'INCONCLUSIVE' : 'CLEAN'}: ${key} (sandbox score=${sandboxResult ? sandboxResult.score : 'none'}, static score=${item.riskScore})`);
+    console.log(`[${tag}] ${sandboxResult && sandboxResult.score < 0 ? 'INCONCLUSIVE' : 'CLEAN'}: ${key} (sandbox score=${sandboxResult ? sandboxResult.score : 'none'}, static score=${item.riskScore})`);
   }
 
-  return sandboxResult;
 }
 
 /**
@@ -657,6 +668,7 @@ module.exports = {
   _setFollowUpDepsForTest,
   _setDeadlineForTest,
   deferredDeadlineMs,
+  followUpSandboxResult,
   DEFERRED_RUN_BUDGET_MS,
   DEFERRED_QUEUE_MAX,
   DEFERRED_FOLLOWUP_MIN_SCORE,

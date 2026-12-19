@@ -27,6 +27,13 @@ var traces = "/var/lib/muaddib-launcher-traces"
 // waiting for the client to close the connection after reading the trace.
 var releaseWait = 60 * time.Second
 
+// frameWait bounds the wait for the request frame after the connection: a busy client (the
+// monitor parsing a trace) may write it late. With a longer wait, connections stay pending
+// longer, hence the bound maxClients and its distinct refusal (accept).
+var frameWait = 30 * time.Second
+
+const maxClients = 16
+
 // clearTraces empties the trace directory at start: a trace left by a crash has no client.
 // RemoveAll does not follow symbolic links.
 func clearTraces(dir string) error {
@@ -173,7 +180,7 @@ func serveFor(c *net.UnixConn, run executor, limit time.Duration) {
 	if peer(c) != uid {
 		return
 	}
-	c.SetReadDeadline(start.Add(2 * time.Second))
+	c.SetReadDeadline(start.Add(frameWait))
 	r, reason := frame(c)
 	if reason != "" {
 		h.Reason = reason
@@ -230,6 +237,8 @@ func serveFor(c *net.UnixConn, run executor, limit time.Duration) {
 		h.Tokens = tokens
 	} else if h.Reason == "SOURCE" || h.Reason == "IMAGE" || h.Reason == "RUNTIME" || h.Reason == "ENVELOPE" {
 		h.Status = "refused"
+	} else if h.Reason == "ENVELOPE_BUSY" {
+		h.Status = "busy"
 	}
 }
 
@@ -397,17 +406,33 @@ func main() {
 	if len(slots) == 0 {
 		log.Fatal("no slots")
 	}
-	clients := make(chan struct{}, 16)
+	clients := make(chan struct{}, maxClients)
 	for {
 		c, e := listener.Accept()
 		if e != nil {
 			log.Fatal(e)
 		}
-		select {
-		case clients <- struct{}{}:
-			go func() { defer func() { <-clients }(); serve(c.(*net.UnixConn), execute) }()
-		default:
-			c.Close()
-		}
+		accept(c.(*net.UnixConn), clients, execute)
+	}
+}
+
+// accept serves a connection while fewer than maxClients are pending or running; past that the
+// client gets a busy answer (CLIENTS) instead of a silent close, and retries.
+func accept(c *net.UnixConn, clients chan struct{}, run executor) {
+	select {
+	case clients <- struct{}{}:
+		go func() { defer func() { <-clients }(); serve(c, run) }()
+	default:
+		go refuseClient(c)
+	}
+}
+func refuseClient(c *net.UnixConn) {
+	defer c.Close()
+	h := header{V: 1, RunID: id(16), Status: "busy", Reason: "CLIENTS"}
+	logDecision(h, request{}, false, 0, 0)
+	b, _ := json.Marshal(h)
+	c.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	if binary.Write(c, binary.BigEndian, uint32(len(b))) == nil {
+		c.Write(b)
 	}
 }

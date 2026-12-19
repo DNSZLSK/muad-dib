@@ -37,6 +37,7 @@ const { computeTarget, ADJUST_INTERVAL_MS, BASE_CONCURRENCY } = require('./adapt
 const { startHealthcheck } = require('./healthcheck.js');
 const { startLagSampler, runInstrumented } = require('./event-loop-monitor.js');
 const { startDeferredWorker, stopDeferredWorker, persistDeferredQueue, restoreDeferredQueue, clearDeferredQueue } = require('./deferred-sandbox.js');
+const { startEscalationWorker, stopEscalationWorker, persistEscalationQueue, restoreEscalationQueue } = require('./escalation.js');
 const { evictFromScanQueueBulk, enqueueScan, registerRestoredQueue } = require('./scan-queue.js');
 const { isSpillEnabled, shouldDrain, drainBacklog, getBacklogSize } = require('./spill.js');
 const { startGhsaPoller, stopGhsaPoller } = require('../ioc/ghsa-poller.js');
@@ -1034,6 +1035,7 @@ async function startMonitor(options, stats, dailyAlerts, recentlyScanned, downlo
   if (deferredRestored > 0) {
     console.log(`[MONITOR] ${deferredRestored} deferred sandbox items restored from previous session`);
   }
+  restoreEscalationQueue();
 
   // Graceful shutdown handler (shared by SIGINT and SIGTERM)
   // Daily report is NEVER sent on shutdown — it only fires at 08:00 Paris time.
@@ -1100,6 +1102,8 @@ async function startMonitor(options, stats, dailyAlerts, recentlyScanned, downlo
     // Stop deferred sandbox worker and persist its queue
     stopDeferredWorker();
     persistDeferredQueue();
+    stopEscalationWorker();
+    persistEscalationQueue();
     stopGhsaPoller();
     healthcheck.stop();
     // Flush all pending scope groups before exit
@@ -1124,6 +1128,7 @@ async function startMonitor(options, stats, dailyAlerts, recentlyScanned, downlo
   if (isSandboxEnabled() && sandboxAvailableRef.value) {
     startDeferredWorker(stats);
     console.log('[MONITOR] Deferred sandbox worker started (30s interval, dedicated slot)');
+    startEscalationWorker(stats);
   }
 
   // Phase 2c part 2: active GHSA malware-advisory poller (~15 min). Independent of the
@@ -1245,6 +1250,7 @@ async function startMonitor(options, stats, dailyAlerts, recentlyScanned, downlo
     persistQueue(scanQueue, state);
     saveRecentlyScanned(recentlyScanned); // Piggyback: persist dedup set on the same 60s interval
     persistDeferredQueue(); // Piggyback: persist deferred sandbox queue on same interval
+    persistEscalationQueue();
   }, QUEUE_PERSIST_INTERVAL);
 
   // ─── Continuous processing loop ───
