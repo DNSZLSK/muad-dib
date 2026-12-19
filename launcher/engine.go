@@ -202,6 +202,9 @@ func persist(path string, v any) bool {
 	return d.Sync() == nil
 }
 func execute(ctx context.Context, r request, tokens map[string]string, dir string, reply *header) (out, err []byte, reason string) {
+	if !envelopeLimit(readEnvelope) {
+		return nil, nil, "ENVELOPE"
+	}
 	path := ""
 	if r.Tarball != nil {
 		path = dir + "/target.tgz"

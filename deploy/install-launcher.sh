@@ -118,7 +118,7 @@ for unit in monitor scrape scrape-light coverage-audit; do
   install -m 0644 "deploy/launcher-$policy.conf" "$dir/launcher.conf"
 done
 }
-install -m 0644 deploy/muaddib-launcher.{socket,service} "$units/"
+install -m 0644 deploy/muaddib-launcher.{socket,service} deploy/muaddib-sandbox.slice "$units/"
 # Published traces: read by the monitor (group muaddib-submit), never a link.
 [[ ! -L /var/lib/muaddib-launcher-traces ]]
 install -d -o root -g muaddib-submit -m 0750 /var/lib/muaddib-launcher-traces
@@ -141,6 +141,12 @@ if [[ ! -f $bin || -L $bin || $(stat -c '%u:%g:%a:%h' "$bin") != 0:0:755:1 ]] ||
 fi
 if [[ $action != stage ]]; then configure_clients; fi
 systemctl daemon-reload
+# The slice of all the sandbox containers, with its memory limit, before the launcher starts.
+systemctl enable --now muaddib-sandbox.slice
+[[ $(systemctl show -p MemoryMax --value muaddib-sandbox.slice) =~ ^[0-9]+$ ]] || {
+  echo 'muaddib-sandbox.slice has no numeric MemoryMax' >&2
+  exit 1
+}
 systemctl enable --now muaddib-launcher.socket
 if (( changed )); then systemctl restart muaddib-launcher.service; else systemctl start muaddib-launcher.service; fi
 systemctl is-active --quiet muaddib-launcher.socket

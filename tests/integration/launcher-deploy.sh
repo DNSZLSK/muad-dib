@@ -38,7 +38,9 @@ case "$cmd" in
  id) echo 'muaddib docker' ;;
  getent) echo muaddib-submit ;;
  systemctl)
-  if [[ "$*" == 'restart muaddib-monitor' && -e /tmp/restart-fail ]]; then exit 1; fi ;;
+  if [[ "$*" == 'restart muaddib-monitor' && -e /tmp/restart-fail ]]; then exit 1; fi
+  # The memory limit of the sandbox slice, as systemd reports it (/tmp/envelope-max overrides).
+  if [[ "$*" == 'show -p MemoryMax --value muaddib-sandbox.slice' ]]; then cat /tmp/envelope-max 2>/dev/null || echo 1992294400; fi ;;
  npm|sleep) : ;;
  *) exit 88 ;;
 esac
@@ -77,8 +79,22 @@ chmod 600 "$conf/launcher.sha256"
 echo 'MUADDIB_LAUNCHER=0' > .env
 if launcher activate; then exit 1; fi
 rm .env
+# A sandbox slice without a numeric memory limit stops the installation before the launcher
+# starts: Docker would create the slice on the fly, without a limit.
+echo infinity > /tmp/envelope-max
+: >/tmp/calls
+if launcher stage; then exit 1; fi
+if grep -q 'muaddib-launcher.service' /tmp/calls; then exit 1; fi
+rm -f /tmp/envelope-max "$conf/profile" "$conf/staged"
+: >/tmp/calls
 launcher stage
 [[ -f $conf/staged && ! -e $drop ]]
+cmp /etc/systemd/system/muaddib-sandbox.slice deploy/muaddib-sandbox.slice
+grep -qx 'MemoryMax=1900M' deploy/muaddib-sandbox.slice
+slice=$(grep -nx 'systemctl enable --now muaddib-sandbox.slice' /tmp/calls | cut -d: -f1)
+service=$(grep -nE '^systemctl (start|restart) muaddib-launcher.service$' /tmp/calls | cut -d: -f1)
+[[ -n $slice && -n $service && $slice -lt $service ]]
+echo 'PASS sandbox slice before the launcher'
 [[ ! -L /var/lib/muaddib-launcher-traces && $(stat -c '%U:%G:%a' /var/lib/muaddib-launcher-traces) == root:muaddib-submit:750 ]]
 launcher activate
 cmp "$drop" deploy/launcher-monitor.conf

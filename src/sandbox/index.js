@@ -727,8 +727,12 @@ function buildDockerArgs(opts = {}) {
   // --directfs: bypass gofer process for direct filesystem access (fewer RPCs, faster I/O)
   // --overlay2=all:memory: sandbox writes go to tmpfs instead of host (faster, isolated)
   // These flags require gVisor >= 2023-06-01.
+  // --cgroup-parent: every gVisor sandbox runs in the systemd slice of
+  // deploy/muaddib-sandbox.slice, whose memory limit bounds all the sandboxes together (each
+  // keeps its own --memory). Same argument, same position as the launcher profile.
   if (gvisorMode) {
     dockerArgs.push('--runtime=runsc');
+    dockerArgs.push('--cgroup-parent=muaddib-sandbox.slice');
     dockerArgs.push('-e', 'MUADDIB_GVISOR=1');
   }
 

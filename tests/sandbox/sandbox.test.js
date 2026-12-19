@@ -1214,6 +1214,19 @@ async function runSandboxTests() {
       'offset=0 must NOT mark libfaketime active');
   });
 
+  // All gVisor sandboxes share one memory limit: the systemd slice of deploy/muaddib-sandbox.slice
+  // (same position as the launcher profile, checked by its parity test).
+  test('SANDBOX-ENVELOPE: a gVisor run is created in the sandbox slice, right after the runtime', () => {
+    const args = buildDockerArgs({ gvisorMode: true, containerName: 't', fakeHostname: 'h' });
+    const i = args.indexOf('--runtime=runsc');
+    assert(i > 0 && args[i + 1] === '--cgroup-parent=muaddib-sandbox.slice', 'args=' + JSON.stringify(args));
+  });
+
+  test('SANDBOX-ENVELOPE: a runc run (no gVisor) keeps the default cgroup parent', () => {
+    const args = buildDockerArgs({ gvisorMode: false, containerName: 't', fakeHostname: 'h' });
+    assert(!args.some(a => /^--cgroup-parent/.test(a)), 'args=' + JSON.stringify(args));
+  });
+
   // ============================================
   // NETWORK ALLOWLIST + OUTLIER DETECTION TESTS
   // ============================================
