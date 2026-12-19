@@ -1,0 +1,14 @@
+[Unit]
+Description=MUAD'DIB sandbox containers (one memory limit for all of them)
+Before=slices.target
+
+[Slice]
+# Every gVisor sandbox container runs here (docker run --cgroup-parent=muaddib-sandbox.slice);
+# each one keeps its own --memory limit. The launcher refuses a run while this slice has no
+# numeric limit. Budget for all the sandboxes together: host memory minus the monitor peak,
+# the other services, the system and a free margin of 1.5 GiB.
+MemoryMax=1900M
+MemorySwapMax=0
+
+[Install]
+WantedBy=multi-user.target

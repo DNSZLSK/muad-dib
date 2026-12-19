@@ -18,6 +18,23 @@ const storage = "/var/lib/muaddib-launcher"
 const image = "muaddib-sandbox"
 const maxSource = 50 << 20
 
+// Every sandbox container runs in this systemd slice (deploy/muaddib-sandbox.slice), whose
+// memory limit bounds all the sandboxes together. Docker creates a missing slice on the fly,
+// without a limit, so a run starts only when the slice has a numeric limit (envelopeLimit).
+const envelope = "muaddib-sandbox.slice"
+const envelopeMax = "/sys/fs/cgroup/muaddib.slice/" + envelope + "/memory.max"
+
+var readEnvelope = os.ReadFile
+
+func envelopeLimit(read func(string) ([]byte, error)) bool {
+	b, e := read(envelopeMax)
+	if e != nil {
+		return false
+	}
+	n, e := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
+	return e == nil && n > 0
+}
+
 // Compare mount IDs, including bind mounts with the same device number.
 func mountID(fd int) string {
 	b, _ := os.ReadFile("/proc/self/fdinfo/" + strconv.Itoa(fd))
@@ -83,7 +100,7 @@ func profile(r request, name, host, dns, path string, t map[string]string) []str
 		a = append(a, "--dns", "127.0.0.1", "--dns-search", ".")
 		env("MUADDIB_UPSTREAM_DNS=" + dns)
 	}
-	a = append(a, "--runtime=runsc")
+	a = append(a, "--runtime=runsc", "--cgroup-parent="+envelope)
 	env("MUADDIB_GVISOR=1")
 	var file string
 	for _, k := range keys {

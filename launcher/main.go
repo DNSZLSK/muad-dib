@@ -228,7 +228,7 @@ func serveFor(c *net.UnixConn, run executor, limit time.Duration) {
 	} else if h.Reason == "" {
 		h.Status = "completed"
 		h.Tokens = tokens
-	} else if h.Reason == "SOURCE" || h.Reason == "IMAGE" || h.Reason == "RUNTIME" {
+	} else if h.Reason == "SOURCE" || h.Reason == "IMAGE" || h.Reason == "RUNTIME" || h.Reason == "ENVELOPE" {
 		h.Status = "refused"
 	}
 }
