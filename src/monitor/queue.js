@@ -118,6 +118,7 @@ const { archiveSuspectTarball, captureForEvaluation, getArchiveTgzMinScore } = r
 
 // From ./deferred-sandbox.js
 const { enqueueDeferred, requeueIfLauncherBusy } = require('./deferred-sandbox.js');
+const { escalateIfNeeded } = require('./escalation.js');
 const { isSandboxEcosystem } = require('./sandbox-eligibility.js');
 
 // --- Adaptive concurrency ---
@@ -1171,6 +1172,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
           console.log(`[MONITOR] SANDBOX (first-publish): launching for ${name}@${version}${canary ? ' (canary: on)' : ''}...`);
           sandboxResult = await runSandbox(name, { canary, signal, version, tarballPath: evalCapture.tgzPath });
           console.log(`[MONITOR] SANDBOX: ${name}@${version} → score: ${sandboxResult.score}, severity: ${sandboxResult.severity}`);
+          escalateIfNeeded(sandboxResult, { name, version, ecosystem, tier: 'first-publish', riskScore: 0, staticResult: result });
         } catch (err) {
           console.error(`[MONITOR] SANDBOX ERROR: ${name}@${version} — ${err.message}`);
           requeueIfLauncherBusy(err, { name, version, ecosystem, tier: 'first-publish', riskScore: 0, tarballUrl, staticResult: result, npmRegistryMeta }, stats);
@@ -1476,6 +1478,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
               console.log(`[MONITOR] SANDBOX${reason}: launching for ${name}@${version}${canary ? ' (canary: on)' : ''}...`);
               markSandboxed(name); // stamp before the await: an aborted/inconclusive run still spent the time
               sandboxResult = await runSandbox(name, { canary, maxRuns, skipSemaphore: true, signal, version, tarballPath: evalCapture.tgzPath });
+              escalateIfNeeded(sandboxResult, { name, version, ecosystem, tier, riskScore, staticResult: result });
             } else {
               // T1b/T2: all sandbox slots busy — defer instead of blocking worker
               console.log(`[MONITOR] SANDBOX DEFER (slots full): ${name}@${version} (tier=${tier}, score=${riskScore})`);

@@ -225,6 +225,7 @@ const { runBlueTeamV8bTests } = require('./integration/blue-team-v8b.test');
 const { runHealthcheckTests } = require('./integration/healthcheck.test');
 const { runMonitorWiringTests } = require('./integration/monitor-wiring.test');
 const { runDeferredSandboxTests } = require('./integration/deferred-sandbox.test');
+const { runEscalationTests } = require('./integration/escalation.test');
 const { runMonitorMemoryTests } = require('./integration/monitor-memory.test');
 const { runMonitorPreResolveTests } = require('./integration/monitor-pre-resolve.test');
 const { runTriageTests } = require('./integration/triage.test');
@@ -534,6 +535,7 @@ runMain(async () => {
 
   // Deferred sandbox queue tests (v2.10.46)
   await timed('deferred-sandbox', runDeferredSandboxTests);
+  await timed('escalation', runEscalationTests);
 
   // Sandbox waste-cut decision tests (memory-skip + native-binary-shard skip)
   await timed('sandbox-decision', runSandboxDecisionTests);

@@ -75,7 +75,7 @@ test('one framed request per run, without session or Docker options', async t =>
     for (const run of r.all_runs) assert.equal(run.tarball_fallback.reason, 'E404');
     assert.deepEqual(received, [0,72,168].map(offsetHours => ({
       v:1, op:'RunSandbox', package:'fixture', version:'1.0.0', tarballPath:null,
-      mode:'permissive', timeoutMs:90000, offsetHours
+      mode:'permissive', timeoutMs:90000, offsetHours, profile:'ordinary'
     })));
   } finally {
     if (original === undefined) delete process.env.MUADDIB_LAUNCHER;
@@ -275,6 +275,27 @@ test('another refusal is not retried, and an abort ends the wait', async t => {
   assert.ok(Date.now() - start < 1500);
 });
 
+test('the request names its profile: ordinary by default, escalation when asked', async t => {
+  const sent = scripted(t, ['report', 'report']);
+  assert.deepEqual(await launched(), { code: 0 });
+  assert.deepEqual(await launched({ profile: 'escalation' }), { code: 0 });
+  assert.equal(sent[0].profile, 'ordinary');
+  assert.equal(sent[1].profile, 'escalation');
+  assert.ok(!('memory' in sent[1]) && !('installSize' in sent[1]), 'no numeric limit in the request');
+});
+
+test('an unknown profile is never sent', async t => {
+  const sent = scripted(t, ['report']);
+  assert.deepEqual(await launched({ profile: 'big' }), { error: 'PROFILE' });
+  assert.equal(sent.length, 0);
+});
+
+test('a refusal for pending clients or for the slice is retried like a busy slot', async t => {
+  const sent = scripted(t, [{ ...incomplete('CLIENTS'), status: 'busy' }, { ...incomplete('ENVELOPE_BUSY'), status: 'busy' }, 'report']);
+  assert.deepEqual(await launched({ profile: 'escalation' }), { code: 0 });
+  assert.equal(sent.length, 3);
+});
+
 // Still busy after the bounded wait (a quarantined slot, for instance): the run never took
 // place. runSandbox says so instead of returning a neutral result, so the caller requeues.
 async function runsWith(t, outcomes) {
@@ -297,6 +318,8 @@ async function runsWith(t, outcomes) {
 test('a launcher still busy rejects with LAUNCHER_BUSY, whatever the run', async t => {
   await assert.rejects(runsWith(t, ['launcher CAPACITY']), { code: 'LAUNCHER_BUSY' });
   await assert.rejects(runsWith(t, ['launcher ENGINE', 'launcher CAPACITY']), { code: 'LAUNCHER_BUSY' });
+  await assert.rejects(runsWith(t, ['launcher CLIENTS']), { code: 'LAUNCHER_BUSY' });
+  await assert.rejects(runsWith(t, ['launcher ENVELOPE_BUSY']), { code: 'LAUNCHER_BUSY' });
 });
 test('a finding already obtained is kept when a later run is busy', async t => {
   const r = await runsWith(t, ['launcher OUTPUT_LIMIT', 'launcher CAPACITY', 'launcher CAPACITY']);

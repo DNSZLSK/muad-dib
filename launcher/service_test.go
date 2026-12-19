@@ -63,8 +63,9 @@ func call(t *testing.T, c *net.UnixConn, msg string) header {
 	return h
 }
 func TestSocket(t *testing.T) {
-	old := uid
-	defer func() { uid = old }()
+	old, oldWait := uid, frameWait
+	defer func() { uid, frameWait = old, oldWait }()
+	frameWait = time.Second // a client that sends nothing gets FRAME once the frame wait is over
 	uid = os.Getuid() + 1
 	if h := call(t, client(t, fake), ""); h.Reason != "PEER" {
 		t.Fatal(h)

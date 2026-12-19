@@ -40,29 +40,32 @@ func TestParity(t *testing.T) {
 	if e != nil {
 		t.Skip("requires Node")
 	}
-	for _, offset := range []int{0, 72, 168} {
-		for _, path := range []string{"", "/private/target.tgz"} {
-			r, _ := decode([]byte(good))
-			r.Offset = offset
-			c := canaries()
-			got := profile(r, "test", "dev-laptop-abcd", "8.8.8.8", path, c)
-			args := map[string]any{"containerName": "test", "fakeHostname": "dev-laptop-abcd", "gvisorMode": true, "mode": r.Mode, "timeOffset": offset * 3600000, "scannedTarball": path, "upstreamDns": "8.8.8.8", "packageName": r.Package, "version": r.Version, "canaryTokens": c}
-			data, _ := json.Marshal(args)
-			b, e := exec.Command(node, "-e", `const a=JSON.parse(process.argv[1]);a.canaryTokens=Object.fromEntries(Object.keys(require('../src/integrations/canary-tokens').generateCanaryTokens().tokens).map(k=>[k,a.canaryTokens[k]]));process.stdout.write(JSON.stringify(require('../src/sandbox').buildDockerArgs(a)))`, string(data)).Output()
-			if e != nil {
-				t.Fatal(e)
-			}
-			var want []string
-			if json.Unmarshal(b, &want) != nil {
-				t.Fatal("reference")
-			}
-			for i, v := range want {
-				if strings.HasPrefix(v, "CANARY_SSH_KEY=") && len(v) == len(got[i]) && strings.HasPrefix(got[i], "CANARY_SSH_KEY=") {
-					want[i] = got[i]
+	for _, prof := range []string{"ordinary", "escalation"} {
+		for _, offset := range []int{0, 72, 168} {
+			for _, path := range []string{"", "/private/target.tgz"} {
+				r, _ := decode([]byte(good))
+				r.Offset = offset
+				r.Profile = prof
+				c := canaries()
+				got := profile(r, "test", "dev-laptop-abcd", "8.8.8.8", path, c)
+				args := map[string]any{"containerName": "test", "fakeHostname": "dev-laptop-abcd", "gvisorMode": true, "mode": r.Mode, "timeOffset": offset * 3600000, "scannedTarball": path, "upstreamDns": "8.8.8.8", "packageName": r.Package, "version": r.Version, "canaryTokens": c, "profile": prof}
+				data, _ := json.Marshal(args)
+				b, e := exec.Command(node, "-e", `const a=JSON.parse(process.argv[1]);a.canaryTokens=Object.fromEntries(Object.keys(require('../src/integrations/canary-tokens').generateCanaryTokens().tokens).map(k=>[k,a.canaryTokens[k]]));process.stdout.write(JSON.stringify(require('../src/sandbox').buildDockerArgs(a)))`, string(data)).Output()
+				if e != nil {
+					t.Fatal(e)
 				}
-			}
-			if !reflect.DeepEqual(got, want) {
-				t.Fatalf("profile mismatch %q %q", got, want)
+				var want []string
+				if json.Unmarshal(b, &want) != nil {
+					t.Fatal("reference")
+				}
+				for i, v := range want {
+					if strings.HasPrefix(v, "CANARY_SSH_KEY=") && len(v) == len(got[i]) && strings.HasPrefix(got[i], "CANARY_SSH_KEY=") {
+						want[i] = got[i]
+					}
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("profile mismatch %q %q", got, want)
+				}
 			}
 		}
 	}

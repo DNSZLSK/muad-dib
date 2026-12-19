@@ -209,7 +209,7 @@ function launcherFailureResult(err, label) {
   }
   const result = unusableRunResult('launcher_error', 'Sandbox launcher incomplete', err.message, label);
   // Still busy after the client's bounded retries: the run never took place (see runSandbox).
-  if (String(err && err.message) === 'launcher CAPACITY') result.launcherBusy = true;
+  if (launcher.BUSY_REASONS.has(String(err && err.message))) result.launcherBusy = true;
   return result;
 }
 
@@ -287,6 +287,21 @@ function allRunsInconclusiveFinding(allRuns) {
 // Alert level of a sandbox score (default webhook threshold, deferred follow-up threshold). A
 // multi-run result under it, with a run that observed nothing, is read as INCONCLUSIVE.
 const PARTIAL_RESULT_ALERT_SCORE = 20;
+
+/**
+ * Why a run that observed nothing ran out of resources, or null: out of memory ('137', the
+ * container killed with no report) or out of disk at the install ('ENOSPC'). A deadline kill is a
+ * timeout finding, not a resource limit. Pure.
+ */
+function resourceLimitedRun(runResult) {
+  if (!runResult || runResult.score !== -1) return null;
+  for (const f of runResult.findings || []) {
+    if (!f || f.type !== 'sandbox_incomplete') continue;
+    if (/exited with code 137\b/.test(f.detail || '')) return '137';
+    if (/npm install failed/.test(f.detail || '') && /ENOSPC|no space left on device/i.test(f.evidence || '')) return 'ENOSPC';
+  }
+  return null;
+}
 
 /**
  * Finding for a multi-run result where some runs only were INCONCLUSIVE, or were never started
@@ -684,7 +699,21 @@ async function buildSandboxImage() {
 // runtime, and the libfaketime/time-offset wiring are all behaviorally testable without spawning
 // Docker. Callers compute containerName + fakeHostname (the kill-ladder needs the former) and pass
 // them in. KEEP IN SYNC with sandbox-runner.sh (caps, tmpfs, env contract).
+// Two fixed resource profiles (same values as the launcher profile, launcher/profile.go): ordinary,
+// and escalation for a package that ran out of memory or disk in an ordinary run. Never a limit
+// taken from elsewhere.
+const SANDBOX_PROFILES = {
+  ordinary: { memory: '512m', install: '256m' },
+  escalation: { memory: '1024m', install: '768m' }
+};
+function sandboxProfile(name = 'ordinary') {
+  if (typeof name !== 'string' || !Object.prototype.hasOwnProperty.call(SANDBOX_PROFILES, name)) throw new Error('PROFILE');
+  return SANDBOX_PROFILES[name];
+}
+
 function buildDockerArgs(opts = {}) {
+  const res = sandboxProfile(opts.profile === undefined ? 'ordinary' : opts.profile);
+  const escalation = opts.profile === 'escalation';
   const {
     strict = false, canaryTokens = null, timeOffset = 0, gvisorMode = false,
     containerName, fakeHostname, local = false, localAbsPath = null, packageName, mode,
@@ -697,7 +726,7 @@ function buildDockerArgs(opts = {}) {
     `--name=${containerName}`,
     `--hostname=${fakeHostname}`,
     '--network=bridge',
-    '--memory=512m',
+    `--memory=${res.memory}`,
     '--cpus=1',
     '--pids-limit=100',
     '--cap-drop=ALL'
@@ -735,6 +764,8 @@ function buildDockerArgs(opts = {}) {
     dockerArgs.push('--cgroup-parent=muaddib-sandbox.slice');
     dockerArgs.push('-e', 'MUADDIB_GVISOR=1');
   }
+  // The escalation container is the first victim when the slice runs out of memory.
+  if (escalation) dockerArgs.push('--oom-score-adj=1000');
 
   // Inject canary tokens as environment variables
   if (canaryTokens) {
@@ -785,7 +816,7 @@ function buildDockerArgs(opts = {}) {
   // exec: Docker mounts a --tmpfs noexec unless told otherwise, so a package that runs a
   // binary it ships (esbuild, swc...) failed to install (EACCES) and was never analyzed.
   // The container (and gVisor) is the isolation boundary, not this mount option.
-  dockerArgs.push('--tmpfs', '/sandbox/install:rw,exec,nosuid,size=256m');
+  dockerArgs.push('--tmpfs', `/sandbox/install:rw,exec,nosuid,size=${res.install}`);
   dockerArgs.push('--tmpfs', '/home/sandboxuser:rw,noexec,nosuid,size=16m');
   dockerArgs.push('--read-only');
 
@@ -843,6 +874,7 @@ async function runSingleSandbox(packageName, options = {}) {
   const gvisorMode = managed || options.gvisor || false;
   const signal = options.signal || null;
   const scannedTarball = version ? (options.scannedTarball || null) : null;
+  const profile = options.profile || 'ordinary';
 
   return new Promise((_resolve) => {
     let stdout = '';
@@ -906,7 +938,7 @@ async function runSingleSandbox(packageName, options = {}) {
     const fakeHostname = generateFakeHostname();
 
     const dockerArgs = managed ? null : buildDockerArgs({
-      strict, canaryTokens, timeOffset, gvisorMode,
+      strict, canaryTokens, timeOffset, gvisorMode, profile,
       containerName, fakeHostname, local, localAbsPath, packageName, mode, version, scannedTarball,
       upstreamDns: resolveSandboxUpstreamDns()
     });
@@ -914,7 +946,7 @@ async function runSingleSandbox(packageName, options = {}) {
     // The date the package must see at a time-offset run is measured from here.
     const runStartMs = Date.now();
     const proc = managed
-      ? launcher.launch({ packageName, version, mode, runTimeout, timeOffset, scannedTarball, canaryTokens })
+      ? launcher.launch({ packageName, version, mode, runTimeout, timeOffset, scannedTarball, canaryTokens, profile })
       : spawn('docker', dockerArgs);
     if (!managed) _liveContainers.add(containerName);
     if (signal) signal.addEventListener('abort', onAbort, { once: true });
@@ -1323,6 +1355,8 @@ async function runSandbox(packageName, options = {}) {
     console.log(`[SANDBOX] Analyzing "${displayName}${!local && options.version ? "@" + options.version : ""}" in isolated container (mode: ${mode}, runtime: ${runtimeLabel}${canaryEnabled ? ', canary: on' : ''}${local ? ', local' : ''}, runs: ${effectiveRuns}, slots: ${slotInfo})...`);
 
     const allRuns = [];
+    const profile = options.profile || 'ordinary';
+    let resourceStop = null;
     let bestResult = cleanResult;
 
     for (let i = 0; i < effectiveRuns; i++) {
@@ -1344,7 +1378,8 @@ async function runSandbox(packageName, options = {}) {
         timeOffset: offset,
         runTimeout: SINGLE_RUN_TIMEOUT,
         gvisor: useGvisor,
-        signal: options.signal || null
+        signal: options.signal || null,
+        profile: options.profile || 'ordinary'
       });
 
       // No slot for this run: nothing was observed. Without a finding from an earlier run, the
@@ -1358,6 +1393,17 @@ async function runSandbox(packageName, options = {}) {
       // Keep the result with the highest score
       if (runResult.score > bestResult.score) {
         bestResult = runResult;
+      }
+
+      // Out of memory or disk without a finding at the alert level: the next runs would fail the
+      // same way at the same limits. An ordinary analysis stops and asks for the escalation
+      // profile (the planned offsets again, higher limits); an escalation run that runs out is
+      // marked, and its queue decides whether to try again.
+      const limited = resourceLimitedRun(runResult);
+      if (limited && bestResult.score < PARTIAL_RESULT_ALERT_SCORE) {
+        resourceStop = limited;
+        console.log(`[SANDBOX] Run ${i + 1}/${effectiveRuns}: out of ${limited === '137' ? 'memory (code 137)' : 'disk (ENOSPC)'} at the ${profile} limits - remaining runs skipped`);
+        break;
       }
 
       // Early exit: CRITICAL found, skip remaining runs
@@ -1374,8 +1420,9 @@ async function runSandbox(packageName, options = {}) {
     } else if (bestResult.score > 0 && bestResult.score < PARTIAL_RESULT_ALERT_SCORE
       && (allRuns.some(r => r.score === -1) || allRuns.length < effectiveRuns)) {
       // A finding under the alert level does not stand for the runs that observed nothing or never
-      // started (abort): the score is kept, the missing runs are stated, and the result is read as
-      // INCONCLUSIVE. (The only other early stop, a critical score, is above the alert level.)
+      // started (abort, or a run out of resources): the score is kept, the missing runs are
+      // stated, and the result is read as INCONCLUSIVE. (A critical score also stops early, above
+      // the alert level.)
       bestResult = {
         ...bestResult,
         severity: 'INCONCLUSIVE',
@@ -1391,6 +1438,10 @@ async function runSandbox(packageName, options = {}) {
 
     // Attach multi-run metadata
     bestResult.all_runs = allRuns;
+    if (resourceStop) {
+      if (profile === 'ordinary') bestResult.escalate = { cause: resourceStop, plannedRuns: effectiveRuns };
+      else bestResult.resourceLimited = resourceStop;
+    }
 
     displayResults(bestResult);
     return bestResult;
@@ -1759,4 +1810,4 @@ function displayResults(result) {
   }
 }
 
-module.exports = { SINGLE_RUN_TIMEOUT, WATCHDOG_GRACE_MS, buildSandboxImage, runSandbox, runSingleSandbox, buildDockerArgs, incompleteRunReasons, inconclusiveRunResult, runSummary, allRunsInconclusiveResult, isSafeVersion, pickUpstreamNameserver, resolveSandboxUpstreamDns, generateFakeHostname, scoreFindings, generateNetworkReport, EXFIL_PATTERNS, SAFE_DOMAINS, getSeverity, displayResults, isDockerAvailable, imageExists, isGvisorAvailable, resolveSandboxRuntime, STATIC_CANARY_TOKENS, detectStaticCanaryExfiltration, analyzePreloadLog, TIME_OFFSETS, SAFE_SANDBOX_CMDS, SANDBOX_CONCURRENCY_MAX, acquireSandboxSlot, tryAcquireSandboxSlot, releaseSandboxSlot, resetSandboxLimiter, getSandboxSemaphore, killAllSandboxContainers, formatSandboxFindings, allRunsInconclusiveFinding, inconclusiveRunReason, launcherFailureResult };
+module.exports = { SINGLE_RUN_TIMEOUT, WATCHDOG_GRACE_MS, SANDBOX_PROFILES, resourceLimitedRun, buildSandboxImage, runSandbox, runSingleSandbox, buildDockerArgs, incompleteRunReasons, inconclusiveRunResult, runSummary, allRunsInconclusiveResult, isSafeVersion, pickUpstreamNameserver, resolveSandboxUpstreamDns, generateFakeHostname, scoreFindings, generateNetworkReport, EXFIL_PATTERNS, SAFE_DOMAINS, getSeverity, displayResults, isDockerAvailable, imageExists, isGvisorAvailable, resolveSandboxRuntime, STATIC_CANARY_TOKENS, detectStaticCanaryExfiltration, analyzePreloadLog, TIME_OFFSETS, SAFE_SANDBOX_CMDS, SANDBOX_CONCURRENCY_MAX, acquireSandboxSlot, tryAcquireSandboxSlot, releaseSandboxSlot, resetSandboxLimiter, getSandboxSemaphore, killAllSandboxContainers, formatSandboxFindings, allRunsInconclusiveFinding, inconclusiveRunReason, launcherFailureResult };

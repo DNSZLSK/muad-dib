@@ -23,6 +23,24 @@ const maxSource = 50 << 20
 // without a limit, so a run starts only when the slice has a numeric limit (envelopeLimit).
 const envelope = "muaddib-sandbox.slice"
 const envelopeMax = "/sys/fs/cgroup/muaddib.slice/" + envelope + "/memory.max"
+const envelopeCurrent = "/sys/fs/cgroup/muaddib.slice/" + envelope + "/memory.current"
+
+// An escalation run (1024 MiB) starts only while all the sandboxes together use at most this
+// much of the slice (1900 MiB): 1900 - 1024 - 256 of margin.
+const escalationAdmission = 620 << 20
+
+// escalationAdmitted reads the current use of the slice; unreadable means not admitted.
+func escalationAdmitted(read func(string) ([]byte, error)) (admitted, readable bool) {
+	b, e := read(envelopeCurrent)
+	if e != nil {
+		return false, false
+	}
+	n, e := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
+	if e != nil {
+		return false, false
+	}
+	return n <= escalationAdmission, true
+}
 
 var readEnvelope = os.ReadFile
 
@@ -94,7 +112,14 @@ func copyChecked(dir, name, dest string, uid int, mount func(int) string, copyBy
 }
 
 func profile(r request, name, host, dns, path string, t map[string]string) []string {
-	a := []string{"run", "--rm", "--name=" + name, "--hostname=" + host, "--network=bridge", "--memory=512m", "--cpus=1", "--pids-limit=100", "--cap-drop=ALL"}
+	// Two fixed profiles (decode refuses any other name): ordinary, and escalation for a package
+	// that ran out of memory or disk in an ordinary run.
+	escalation := r.Profile == "escalation"
+	memory, install := "512m", "256m"
+	if escalation {
+		memory, install = "1024m", "768m"
+	}
+	a := []string{"run", "--rm", "--name=" + name, "--hostname=" + host, "--network=bridge", "--memory=" + memory, "--cpus=1", "--pids-limit=100", "--cap-drop=ALL"}
 	env := func(s string) { a = append(a, "-e", s) }
 	if dns != "" {
 		a = append(a, "--dns", "127.0.0.1", "--dns-search", ".")
@@ -102,6 +127,11 @@ func profile(r request, name, host, dns, path string, t map[string]string) []str
 	}
 	a = append(a, "--runtime=runsc", "--cgroup-parent="+envelope)
 	env("MUADDIB_GVISOR=1")
+	// The escalation container is the first victim when the slice runs out of memory: the
+	// ordinary runs, the fresh detections, go on.
+	if escalation {
+		a = append(a, "--oom-score-adj=1000")
+	}
 	var file string
 	for _, k := range keys {
 		v := k + "=" + t[k]
@@ -119,7 +149,7 @@ func profile(r request, name, host, dns, path string, t map[string]string) []str
 		env(fmt.Sprintf("MUADDIB_FAKETIME=+%dd x1000", r.Offset/24))
 		env("MUADDIB_FAKETIME_ACTIVE=1")
 	}
-	a = append(a, "--cap-add=SETUID", "--cap-add=SETGID", "--cap-add=CHOWN", "--tmpfs", "/tmp:rw,nosuid,size=64m", "--tmpfs", "/sandbox/install:rw,exec,nosuid,size=256m", "--tmpfs", "/home/sandboxuser:rw,noexec,nosuid,size=16m", "--read-only", "--security-opt", "no-new-privileges")
+	a = append(a, "--cap-add=SETUID", "--cap-add=SETGID", "--cap-add=CHOWN", "--tmpfs", "/tmp:rw,nosuid,size=64m", "--tmpfs", "/sandbox/install:rw,exec,nosuid,size="+install, "--tmpfs", "/home/sandboxuser:rw,noexec,nosuid,size=16m", "--read-only", "--security-opt", "no-new-privileges")
 	if path != "" {
 		a = append(a, "--mount", "type=bind,src="+path+",dst=/sandbox/target.tgz,readonly")
 	}

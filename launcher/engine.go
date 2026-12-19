@@ -205,6 +205,15 @@ func execute(ctx context.Context, r request, tokens map[string]string, dir strin
 	if !envelopeLimit(readEnvelope) {
 		return nil, nil, "ENVELOPE"
 	}
+	if r.Profile == "escalation" {
+		admitted, readable := escalationAdmitted(readEnvelope)
+		if !readable {
+			return nil, nil, "ENVELOPE"
+		}
+		if !admitted {
+			return nil, nil, "ENVELOPE_BUSY"
+		}
+	}
 	path := ""
 	if r.Tarball != nil {
 		path = dir + "/target.tgz"

@@ -100,6 +100,9 @@ function exchange(request, signal) {
 // refusal is a line in the launcher journal); every other refusal is final. Then the caller
 // queues the package again (sandbox/index.js, LAUNCHER_BUSY).
 const BUSY_WAIT_MS = 15000;
+// Busy answers: no free slot, too many pending clients, or the slice too full for an escalation run.
+const BUSY_REASONS = new Set(['launcher CAPACITY', 'launcher CLIENTS', 'launcher ENVELOPE_BUSY']);
+const PROFILES = new Set(['ordinary', 'escalation']);
 const BUSY_RETRY_MS = 100;
 const BUSY_RETRY_MAX_MS = 2000;
 async function submit(request, signal, busyWait = BUSY_WAIT_MS) {
@@ -107,7 +110,7 @@ async function submit(request, signal, busyWait = BUSY_WAIT_MS) {
   for (let wait = BUSY_RETRY_MS; ; wait = Math.min(wait * 2, BUSY_RETRY_MAX_MS)) {
     if (signal.aborted) throw new Error('DISCONNECT');
     try { return await exchange(request, signal); } catch (e) {
-      if (e.message !== 'launcher CAPACITY' || Date.now() >= end) throw e;
+      if (!BUSY_REASONS.has(e.message) || Date.now() >= end) throw e;
     }
     await delay(wait, undefined, { signal }).catch(() => {});
   }
@@ -121,12 +124,14 @@ function launch(opts) {
   });
   active.add(proc);
   (async () => {
+    const profile = opts.profile === undefined ? 'ordinary' : opts.profile;
+    if (!PROFILES.has(profile)) throw new Error('PROFILE');
     const key = await stage(opts.scannedTarball);
     let h, conn;
     try {
       ({ h, conn } = await submit({ op: 'RunSandbox', v: 1, package: opts.packageName,
         version: opts.version, tarballPath: key, mode: opts.mode, timeoutMs: opts.runTimeout,
-        offsetHours: opts.timeOffset / 3600000 }, controller.signal, opts.busyWait));
+        offsetHours: opts.timeOffset / 3600000, profile }, controller.signal, opts.busyWait));
       proc.runId = h.runId;
       // The launcher draws the canaries of each run; leaks are matched against those.
       Object.assign(opts.canaryTokens, h.tokens);
@@ -143,4 +148,4 @@ function stopAll() {
   for (const p of active) p.kill();
   return count;
 }
-module.exports = { enabled, traces, launch, stopAll, unpack, BUSY_WAIT_MS };
+module.exports = { enabled, traces, launch, stopAll, unpack, BUSY_WAIT_MS, BUSY_REASONS };
