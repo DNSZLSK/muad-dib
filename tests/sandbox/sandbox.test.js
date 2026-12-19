@@ -1646,6 +1646,55 @@ async function runSandboxTests() {
       assert(r.score > 0 && r.severity !== 'INCONCLUSIVE', 'expected the finding score, got ' + r.severity + ' score ' + r.score);
     });
 
+    // The deferred queue runs the real runSandbox (three runs for a T1a item): a clean run then a
+    // killed run is logged INCONCLUSIVE there too. Child process: the queue and its state files
+    // stay out of this process; `docker run` is simulated as above.
+    const deferredVerdict = (killSecondRun) => {
+      const os = require('os');
+      const { spawnSync } = require('child_process');
+      const base = fs.mkdtempSync(path.join(os.tmpdir(), 'sandbox-deferred-partial-'));
+      const driver = `
+        const { EventEmitter } = require('events');
+        const cp = require('child_process');
+        cp.execSync = () => '';
+        const report = ${JSON.stringify(reportWith(shifted))};
+        let n = 0;
+        cp.spawn = (cmd, args) => {
+          const p = new EventEmitter(); p.stdout = new EventEmitter(); p.stderr = new EventEmitter(); p.kill = () => true;
+          const run = ++n;
+          setImmediate(() => {
+            if (cmd === 'docker' && args[0] === 'run' && !(${killSecondRun} && run === 2)) p.stdout.emit('data', Buffer.from('---MUADDIB-REPORT-START---\\n' + report + '\\n'));
+            p.emit('close', cmd === 'docker' && args[0] === 'run' && ${killSecondRun} && run === 2 ? 137 : 0);
+          });
+          return p;
+        };
+        const d = require(${JSON.stringify(path.join(__dirname, '../../src/monitor/deferred-sandbox.js'))});
+        d.getDeferredQueue().push({ name: 'left-pad', version: '1.3.0', ecosystem: 'npm', tier: '1a', riskScore: 45, tarballUrl: 'https://r/x.tgz',
+          enqueuedAt: Date.now(), staticResult: { threats: [], summary: {} }, npmRegistryMeta: null, retries: 0 });
+        d.processDeferredItem({}).then(() => process.exit(0), (e) => { console.log('FAIL ' + e.message); process.exit(1); });`;
+      const env = { ...process.env, MUADDIB_DATA_DIR: path.join(base, 'data'), MUADDIB_ARCHIVE_DIR: path.join(base, 'arch'), MUADDIB_MONITOR_CANARY: 'false' };
+      delete env.MUADDIB_LAUNCHER;
+      try {
+        return spawnSync(process.execPath, ['-e', driver], { encoding: 'utf8', env, timeout: 60000 });
+      } finally {
+        fs.rmSync(base, { recursive: true, force: true });
+      }
+    };
+
+    test('SANDBOX-MULTI: deferred queue - three clean runs are logged CLEAN (control)', () => {
+      const out = deferredVerdict(false);
+      assert(out.status === 0, `child failed: ${out.stdout} ${out.stderr}`);
+      assert(/Run 3\/3/.test(out.stdout), 'a T1a item runs the three offsets: ' + out.stdout);
+      assert(/\[DEFERRED\] CLEAN: left-pad@1\.3\.0/.test(out.stdout), 'expected CLEAN: ' + out.stdout);
+    });
+
+    test('SANDBOX-MULTI: deferred queue - a clean run then a killed run is logged INCONCLUSIVE', () => {
+      const out = deferredVerdict(true);
+      assert(out.status === 0, `child failed: ${out.stdout} ${out.stderr}`);
+      assert(/\[DEFERRED\] INCONCLUSIVE: left-pad@1\.3\.0/.test(out.stdout), 'expected INCONCLUSIVE: ' + out.stdout);
+      assert(!/\[DEFERRED\] CLEAN:/.test(out.stdout), 'never CLEAN: ' + out.stdout);
+    });
+
     const lineOf = (lines, re) => lines.find(l => re.test(l)) || '';
 
     await asyncTest('SANDBOX-LOG: the run result line names the package and version', async () => {
