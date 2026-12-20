@@ -15,12 +15,15 @@ const UNIT = path.join(ROOT, 'deploy', 'muaddib-serve.service');
 const fwd = p => p.replace(/\\/g, '/');
 const OLD_UNIT = '[Unit]\nDescription=old\n[Service]\nUser=ubuntu\nWorkingDirectory=/opt/muaddib\nExecStart=/usr/bin/node bin/muaddib.js serve --port 3000\n';
 
-// FAKE: state directory. Scenario files: groups-docker, nnp0, mount-rw, wide, route500, notroot,
-// verifyfail, envwarn.
+// FAKE: state directory. Scenario files: groups-docker (the process has the docker group),
+// user-docker (the muaddib user is still in docker, before the switch to the launcher only),
+// nosockmask (/run/docker.sock not masked), nnp0, mount-rw, wide, route500, notroot, verifyfail,
+// envwarn.
 const FAKES = {
   id: `case "$*" in
   "-u") [ -f "$FAKE/notroot" ] && echo 1000 || echo 0 ;;
   "-u muaddib") echo 998 ;;
+  "-nG muaddib") [ -f "$FAKE/user-docker" ] && echo "muaddib docker" || echo "muaddib" ;;
   "muaddib") echo "uid=998(muaddib)" ;;
   *) exit 1 ;;
 esac`,
@@ -32,6 +35,8 @@ case "$1" in
     d="$SERVE_PROC/$pid"; mkdir -p "$d"
     if grep -qx 'User=muaddib' "$SERVE_UNIT_DIR/muaddib-serve.service"; then
       uid=998; groups=998; nnp=1; ro=ro; envline="1 2 0:5 / /opt/muaddib/.env ro,nosuid - tmpfs tmpfs ro"; echo new > "$FAKE/running"
+      [ -f "$FAKE/nosockmask" ] || envline="$envline
+3 2 0:6 / /run/docker.sock ro,nosuid - tmpfs tmpfs ro"
       [ -f "$FAKE/groups-docker" ] && groups="998 999"
       [ -f "$FAKE/nnp0" ] && nnp=0
       [ -f "$FAKE/mount-rw" ] && ro=rw
@@ -118,6 +123,23 @@ function runInstallServeTests() {
     });
   }
 
+  // Until the switch, the muaddib user is still in the docker group: the group is tolerated and
+  // shown, provided /run/docker.sock is masked for the process. After the switch it blocks again.
+  test('INSTALL-SERVE: docker group tolerated while muaddib is still in it, with the socket masked', () => {
+    const d = setup(['user-docker', 'groups-docker'], 'GITHUB_TOKEN=x\n');
+    const r = run(d);
+    assert(r.status === 0 && /SERVE OK/.test(r.out) && /docker group tolerated/.test(r.out), r.out);
+    assert(r.installed === unit, 'installed');
+  });
+
+  test('INSTALL-SERVE: /run/docker.sock not masked for the process restores the old unit', () => {
+    for (const sc of [['user-docker', 'groups-docker', 'nosockmask'], ['nosockmask']]) {
+      const d = setup(sc, 'GITHUB_TOKEN=x\n');
+      const r = run(d);
+      assert(r.status === 1 && /docker\.sock/.test(r.out) && /ROLLBACK OK/.test(r.out) && r.installed === OLD_UNIT, sc.join('+') + ': ' + r.out);
+    }
+  });
+
   test('INSTALL-SERVE: a .env that moves the data or sets the token is refused before any change', () => {
     for (const env of ['MUADDIB_DATA_DIR=/srv/x\n', 'export MUADDIB_FEED_TOKEN=abc\n', ' MUADDIB_DETECTIONS_FILE=/x\n']) {
       const d = setup([], env);
@@ -145,4 +167,59 @@ function runInstallServeTests() {
   });
 }
 
-module.exports = { runInstallServeTests };
+
+// The variables of .env that change what the server answers, measured on the real server: the
+// names it reads while answering, and the names whose value becomes a path the routes open (each
+// read name is set to a distinct path once). install-serve.sh must refuse each of them in .env,
+// since the installed unit masks .env; a name read only at load for other purposes (gVisor logs,
+// queues, registry rates) must not block the installation.
+function probeServe(env) {
+  const port = 40000 + Math.floor(Math.random() * 9000);
+  const r = spawnSync(process.execPath, [path.join(ROOT, 'tests', 'fixtures', 'serve-env-probe.js'), ROOT, String(port)],
+    { encoding: 'utf8', env, timeout: 60000 });
+  const line = (r.stdout || '').split('\n').find(l => l.startsWith('PROBE '));
+  if (!line) throw new Error('probe failed: ' + (r.stdout || '') + (r.stderr || ''));
+  return JSON.parse(line.slice(6));
+}
+
+function servedByEnv() {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'muaddib-serve-env-'));
+  const base = { ...process.env, MUADDIB_DATA_DIR: path.join(tmp, 'data') };
+  for (const k of Object.keys(base)) if (k.startsWith('MUADDIB_') && k !== 'MUADDIB_DATA_DIR') delete base[k];
+  const first = probeServe(base);
+  const affecting = new Set(Object.keys(first.reads).filter(k => first.reads[k].includes('request') && k !== 'MUADDIB_DATA_DIR'));
+  // A token set to a test value would refuse every route: it is known from the request phase.
+  const sentinels = { ...base };
+  for (const k of Object.keys(first.reads)) if (!affecting.has(k)) sentinels[k] = path.join(tmp, 'sentinel-' + k);
+  const second = probeServe(sentinels);
+  for (const p of second.opened) {
+    const m = /sentinel-(MUADDIB_[A-Z0-9_]+)/.exec(p);
+    if (m) affecting.add(m[1]);
+  }
+  return { first, second, affecting: [...affecting].sort() };
+}
+
+function runServeEnvTests() {
+  if (!hasBash()) { addSkipped(1, 'install-serve env: bash not available'); return; }
+  test('INSTALL-SERVE: .env is refused for exactly the variables that change what serve answers', () => {
+    const { first, second, affecting } = servedByEnv();
+    assert(Object.values(first.codes).every(c => c === 200) && Object.values(second.codes).every(c => c === 200),
+      'routes answer in both probes: ' + JSON.stringify([first.codes, second.codes]));
+    // The probe sees the data directory and the token: it is not blind.
+    assert(affecting.includes('MUADDIB_DATA_DIR') && affecting.includes('MUADDIB_FEED_TOKEN'), affecting.join(' '));
+    // Every path opened by the routes comes from one of these variables.
+    const stray = second.opened.filter(p => !/sentinel-MUADDIB_/.test(p));
+    assert(stray.length === 0, 'paths opened outside the measured variables: ' + stray.join(' '));
+    for (const k of affecting) {
+      const d = setup([], k + '=x\n');
+      const r = run(d);
+      assert(r.status === 1 && r.out.includes(k) && r.installed === OLD_UNIT, k + ' not refused: ' + r.out);
+    }
+    assert(!affecting.includes('MUADDIB_GVISOR_LOG_DIR') && first.reads.MUADDIB_GVISOR_LOG_DIR === undefined, 'gVisor log dir read by serve');
+    const d = setup([], 'MUADDIB_GVISOR_LOG_DIR=/var/log/runsc\nMUADDIB_ARCHIVE_DIR=/opt/muaddib/archive\n');
+    const r = run(d);
+    assert(r.status === 0 && /SERVE OK/.test(r.out), 'variables serve does not use block the install: ' + r.out);
+  });
+}
+
+module.exports = { runInstallServeTests: () => { runInstallServeTests(); runServeEnvTests(); } };
