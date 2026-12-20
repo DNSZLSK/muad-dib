@@ -40,7 +40,26 @@ test "$(stat -c %a data/eval-sample.key)" = 600
 for d in data logs archive src/ioc/data .muaddib; do
   as_service touch "$d/keep"
 done
+# The workstation pull (as ubuntu) removes an archive day once copied: days written before and
+# after the permissions are applied, and nothing more than the archive.
+as_service mkdir -p archive/2026-01-01 data/day logs/day
+as_service touch archive/2026-01-01/a.tgz
+as_service setfacl -b -k archive/2026-01-01 # as left by the previous version
 bash scripts/fix-permissions.sh
+as_service mkdir archive/2026-01-02 data/later
+as_service touch archive/2026-01-02/b.tgz
+for d in 2026-01-01 2026-01-02; do
+  runuser -u ubuntu -- rm -rf -- "archive/$d" 2>/dev/null || true
+  if test -e "archive/$d"; then echo "ubuntu cannot remove a pulled archive day: $d"; exit 1; fi
+done
+for d in data/day data/later logs/day; do
+  if runuser -u ubuntu -- test -w "$d"; then echo "unexpected access: $d"; exit 1; fi
+done
+if runuser -u nobody -- test -r archive; then echo 'archive readable by others'; exit 1; fi
+as_service mkdir archive/real && as_service ln -s ../scripts archive/2026-01-03
+bash scripts/fix-permissions.sh
+if getfacl -cp scripts | grep -q '^user:ubuntu:'; then echo 'archive link followed'; exit 1; fi
+as_service rm archive/2026-01-03
 runuser -u ubuntu -- touch scripts/new-file
 ! as_service test -w scripts/new-file || exit 1
 test -f .muaddib/keep
