@@ -141,6 +141,7 @@ const { runIncompletenessTests } = require('./unit/incompleteness.test');
 const { runScannerBudgetTests } = require('./unit/scanner-budget.test');
 const { runDataDirTests } = require('./unit/data-dir.test');
 const { runRefreshSandboxImageTests } = require('./unit/refresh-sandbox-image.test');
+const { runInstallServeTests } = require('./unit/install-serve.test');
 const { runGvisorFetchTests } = require('./unit/gvisor-fetch-runsc.test');
 const { runRunscLogCleanupTests } = require('./unit/runsc-log-cleanup.test');
 const { runIocDbTests } = require('./unit/ioc-db.test');
@@ -450,6 +451,7 @@ runMain(async () => {
   await timed('scanner-budget', runScannerBudgetTests);
   await timed('data-dir', runDataDirTests);
   await timed('refresh-sandbox-image', runRefreshSandboxImageTests);
+  await timed('install-serve', runInstallServeTests);
   await timed('gvisor-fetch-runsc', runGvisorFetchTests);
   await timed('runsc-log-cleanup', runRunscLogCleanupTests);
   await timed('ioc-db', runIocDbTests);
