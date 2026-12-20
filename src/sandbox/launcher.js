@@ -105,14 +105,21 @@ const BUSY_REASONS = new Set(['launcher CAPACITY', 'launcher CLIENTS', 'launcher
 const PROFILES = new Set(['ordinary', 'escalation']);
 const BUSY_RETRY_MS = 100;
 const BUSY_RETRY_MAX_MS = 2000;
-async function submit(request, signal, busyWait = BUSY_WAIT_MS) {
+// The slice use moves with the other sandboxes, by tens of MiB within seconds: a refusal for a
+// full slice is retried after a few seconds, so that the slice can actually change, not within
+// milliseconds. Same bounded wait (busyWait).
+const ENVELOPE_RETRY_MS = 3000;
+async function submit(request, signal, busyWait = BUSY_WAIT_MS, envelopeRetry = ENVELOPE_RETRY_MS) {
   const end = Date.now() + busyWait;
   for (let wait = BUSY_RETRY_MS; ; wait = Math.min(wait * 2, BUSY_RETRY_MAX_MS)) {
     if (signal.aborted) throw new Error('DISCONNECT');
+    let pause = wait;
     try { return await exchange(request, signal); } catch (e) {
       if (!BUSY_REASONS.has(e.message) || Date.now() >= end) throw e;
+      if (e.message === 'launcher ENVELOPE_BUSY') pause = envelopeRetry;
     }
-    await delay(wait, undefined, { signal }).catch(() => {});
+    // The last pause ends with the wait: one more attempt at the end, never later.
+    await delay(Math.max(0, Math.min(pause, end - Date.now())), undefined, { signal }).catch(() => {});
   }
 }
 
@@ -131,7 +138,7 @@ function launch(opts) {
     try {
       ({ h, conn } = await submit({ op: 'RunSandbox', v: 1, package: opts.packageName,
         version: opts.version, tarballPath: key, mode: opts.mode, timeoutMs: opts.runTimeout,
-        offsetHours: opts.timeOffset / 3600000, profile }, controller.signal, opts.busyWait));
+        offsetHours: opts.timeOffset / 3600000, profile }, controller.signal, opts.busyWait, opts.envelopeRetry));
       proc.runId = h.runId;
       // The launcher draws the canaries of each run; leaks are matched against those.
       Object.assign(opts.canaryTokens, h.tokens);
@@ -148,4 +155,4 @@ function stopAll() {
   for (const p of active) p.kill();
   return count;
 }
-module.exports = { enabled, traces, launch, stopAll, unpack, BUSY_WAIT_MS, BUSY_REASONS };
+module.exports = { enabled, traces, launch, stopAll, unpack, BUSY_WAIT_MS, BUSY_REASONS, ENVELOPE_RETRY_MS };

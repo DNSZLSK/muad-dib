@@ -83,6 +83,68 @@ async function runEscalationTests() {
     } finally { e._setRunSandboxForTest(null); e._resetEscalationQueue(); }
   });
 
+  // Killed by the slice limit (all the sandboxes together), not by its own 1024 MiB limit: not a
+  // failure of the package, requeued without counting like a busy refusal. The slice's own
+  // out-of-memory count (memory.events.local) is read before and after the escalation run.
+  const oomReader = (values) => { let i = 0; return () => values[Math.min(i++, values.length - 1)]; };
+  await asyncTest('ESCALATION: out of memory while the slice reached its limit requeues without counting', async () => {
+    e._resetEscalationQueue();
+    let calls = 0;
+    try {
+      e._setRunSandboxForTest(() => { calls++; return Promise.resolve(exhausted('137')); });
+      e._setEnvelopeOomReaderForTest(oomReader([4, 5, 5, 6, 6, 7]));
+      e.escalateIfNeeded(escalated(), item());
+      const lines = await quiet(async () => { for (let i = 0; i < 3; i++) await e.processEscalationItem({}); });
+      const q = e.getEscalationQueue();
+      assert(calls === 3 && q.length === 1 && q[0].retries === 0, 'requeued, not counted: ' + calls + ' ' + JSON.stringify(q.map(x => x.retries)));
+      assert(lines.some(l => /\[ESCALATION\] ENVELOPE OOM: heavy-pkg@1\.0\.0 .*not counted/.test(l)), lines.join(' | '));
+      assert(!lines.some(l => /EXHAUSTED/.test(l)), 'never exhausted by the slice');
+    } finally { e._setRunSandboxForTest(null); e._setEnvelopeOomReaderForTest(null); e._resetEscalationQueue(); }
+  });
+
+  await asyncTest('ESCALATION: out of memory at its own limit (slice count unchanged) counts', async () => {
+    e._resetEscalationQueue();
+    try {
+      e._setRunSandboxForTest(() => Promise.resolve(exhausted('137')));
+      e._setEnvelopeOomReaderForTest(oomReader([4]));
+      e.escalateIfNeeded(escalated(), item());
+      await quiet(() => e.processEscalationItem({}));
+      assert(e.getEscalationQueue()[0].retries === 1, 'counted');
+    } finally { e._setRunSandboxForTest(null); e._setEnvelopeOomReaderForTest(null); e._resetEscalationQueue(); }
+  });
+
+  await asyncTest('ESCALATION: out of memory with the slice count unreadable counts, and says so', async () => {
+    e._resetEscalationQueue();
+    try {
+      e._setRunSandboxForTest(() => Promise.resolve(exhausted('137')));
+      e._setEnvelopeOomReaderForTest(oomReader([4, null]));
+      e.escalateIfNeeded(escalated(), item());
+      const lines = await quiet(() => e.processEscalationItem({}));
+      assert(e.getEscalationQueue()[0].retries === 1, 'counted');
+      assert(lines.some(l => /slice out-of-memory count unreadable/.test(l)), lines.join(' | '));
+    } finally { e._setRunSandboxForTest(null); e._setEnvelopeOomReaderForTest(null); e._resetEscalationQueue(); }
+  });
+
+  await asyncTest('ESCALATION: out of disk counts even when the slice reached its limit', async () => {
+    e._resetEscalationQueue();
+    try {
+      e._setRunSandboxForTest(() => Promise.resolve(exhausted('ENOSPC')));
+      e._setEnvelopeOomReaderForTest(oomReader([4, 5]));
+      e.escalateIfNeeded(escalated(), item());
+      await quiet(() => e.processEscalationItem({}));
+      assert(e.getEscalationQueue()[0].retries === 1, 'counted');
+    } finally { e._setRunSandboxForTest(null); e._setEnvelopeOomReaderForTest(null); e._resetEscalationQueue(); }
+  });
+
+  test('ESCALATION: the slice out-of-memory count is read from memory.events.local, null when absent', () => {
+    const { envelopeOomCount, ENVELOPE_EVENTS } = require('../../src/sandbox/envelope.js');
+    assert(ENVELOPE_EVENTS === '/sys/fs/cgroup/muaddib.slice/muaddib-sandbox.slice/memory.events.local', ENVELOPE_EVENTS);
+    const events = 'low 0\nhigh 0\nmax 12\noom 3\noom_kill 0\noom_group_kill 0\n';
+    assert(envelopeOomCount(() => events) === 3, 'oom line');
+    assert(envelopeOomCount(() => 'low 0\noom_kill 2\n') === null, 'no oom line');
+    assert(envelopeOomCount(() => { throw new Error('ENOENT'); }) === null, 'unreadable');
+  });
+
   await asyncTest('ESCALATION: a package busy for more than 24 h leaves the queue (lifetime)', async () => {
     e._resetEscalationQueue();
     let calls = 0;

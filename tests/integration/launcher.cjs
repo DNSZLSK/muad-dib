@@ -292,8 +292,26 @@ test('an unknown profile is never sent', async t => {
 
 test('a refusal for pending clients or for the slice is retried like a busy slot', async t => {
   const sent = scripted(t, [{ ...incomplete('CLIENTS'), status: 'busy' }, { ...incomplete('ENVELOPE_BUSY'), status: 'busy' }, 'report']);
-  assert.deepEqual(await launched({ profile: 'escalation' }), { code: 0 });
+  assert.deepEqual(await launched({ profile: 'escalation', envelopeRetry: 50 }), { code: 0 });
   assert.equal(sent.length, 3);
+});
+
+// The slice use moves with the other sandboxes: a refusal for a full slice is retried after a
+// few seconds, not within milliseconds, in the same bounded wait.
+test('a refusal for the slice is retried after a pause of seconds, in the same bounded wait', async t => {
+  const envelopeBusy = { ...incomplete('ENVELOPE_BUSY'), status: 'busy' };
+  const sent = scripted(t, [envelopeBusy, envelopeBusy, 'report']);
+  const start = Date.now();
+  assert.deepEqual(await launched({ profile: 'escalation', envelopeRetry: 400 }), { code: 0 });
+  assert.equal(sent.length, 3);
+  assert.ok(Date.now() - start >= 800, 'retried after ' + (Date.now() - start) + ' ms');
+  assert.ok(client.ENVELOPE_RETRY_MS >= 2000 && client.ENVELOPE_RETRY_MS < client.BUSY_WAIT_MS, String(client.ENVELOPE_RETRY_MS));
+  t.mock.restoreAll();
+  scripted(t, [envelopeBusy]);
+  const t0 = Date.now();
+  // The last pause stops at the end of the wait: the busy wait stays a bound.
+  assert.deepEqual(await launched({ profile: 'escalation', envelopeRetry: 900, busyWait: 1000 }), { error: 'launcher ENVELOPE_BUSY' });
+  assert.ok(Date.now() - t0 < 1500, 'bounded: ' + (Date.now() - t0) + ' ms');
 });
 
 // Still busy after the bounded wait (a quarantined slot, for instance): the run never took
