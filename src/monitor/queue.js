@@ -120,6 +120,7 @@ const { archiveSuspectTarball, captureForEvaluation, getArchiveTgzMinScore } = r
 const { enqueueDeferred, requeueIfLauncherBusy } = require('./deferred-sandbox.js');
 const { escalateIfNeeded } = require('./escalation.js');
 const { isSandboxEcosystem } = require('./sandbox-eligibility.js');
+const { noSandboxRoute } = require('./sandbox-route.js');
 
 // --- Adaptive concurrency ---
 
@@ -1549,8 +1550,6 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
           // Below SANDBOX_SCORE_THRESHOLD — no sandbox, no defer.
           console.log(`[MONITOR] SANDBOX GATED (T1b, score=${riskScore} < ${SANDBOX_SCORE_THRESHOLD}): ${name}@${version}`);
           stats.sandboxGated = (stats.sandboxGated || 0) + 1;
-        } else if (tier === '1b') {
-          console.log(`[MONITOR] SANDBOX SKIPPED (T1b, no Docker): ${name}@${version}`);
         } else if (tier === 2 && sandboxAvailable && riskScore >= SANDBOX_SCORE_THRESHOLD) {
           console.log(`[MONITOR] SANDBOX DEFERRED (T2, score=${riskScore}, queue ${scanQueue.length}): ${name}@${version}`);
           enqueueDeferred({
@@ -1566,8 +1565,25 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
           // static-only matches the existing T3 behaviour.
           console.log(`[MONITOR] SANDBOX GATED (T2, score=${riskScore} < ${SANDBOX_SCORE_THRESHOLD}): ${name}@${version}`);
           stats.sandboxGated = (stats.sandboxGated || 0) + 1;
-        } else if (tier === 2) {
-          console.log(`[MONITOR] SANDBOX SKIPPED (T2, no Docker): ${name}@${version}`);
+        } else if ((tier === '1b' || tier === 2) && isSandboxEnabled()) {
+          // No sandbox for this package now: not applicable (ecosystem) or deferred until the
+          // sandbox is back (sandbox-route.js). Never a silent skip.
+          const route = noSandboxRoute({ ecosystem, tier, riskScore, threshold: SANDBOX_SCORE_THRESHOLD });
+          console.log(`[MONITOR] ${route.line}: ${name}@${version}`);
+          if (route.action === 'not-applicable') {
+            stats.sandboxNotApplicable = (stats.sandboxNotApplicable || 0) + 1;
+          } else if (route.action === 'defer') {
+            enqueueDeferred({
+              name, version, ecosystem, tier, riskScore, tarballUrl,
+              enqueuedAt: Date.now(),
+              staticResult: result,
+              npmRegistryMeta,
+              retries: 0
+            });
+            stats.sandboxDeferred = (stats.sandboxDeferred || 0) + 1;
+          } else {
+            stats.sandboxGated = (stats.sandboxGated || 0) + 1;
+          }
         }
 
         stats.scanned++;
