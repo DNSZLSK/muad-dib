@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-INSTALL_DIR="/opt/muaddib"
-LOG_FILE="/var/log/muaddib-update.log"
+INSTALL_DIR="${MUADDIB_DIR:-/opt/muaddib}"
+LOG_FILE="${MUADDIB_UPDATE_LOG:-/var/log/muaddib-update.log}"
 BRANCH="master"
 
 log() {
@@ -42,8 +42,17 @@ fi
 
 log "Update found: ${LOCAL_SHA:0:8} -> ${REMOTE_SHA:0:8}"
 
+# Sandbox image: the candidate is built from the docker/ tree of the target commit BEFORE the
+# code is pulled; a failed build stops the update with nothing changed (code, image, monitor).
+# It is promoted (image tag and launcher pin) right before the restart. Never a monitor on new
+# code with an image built from an older docker/.
+if ! bash "$INSTALL_DIR/deploy/refresh-sandbox-image.sh" "$INSTALL_DIR" "$LOG_FILE" build "$REMOTE_SHA"; then
+  log "REFUSED: sandbox image build failed for ${REMOTE_SHA:0:8} - nothing changed (code not pulled, current image kept)"
+  exit 1
+fi
+
 # Fast-forward only (the fetch already ran above); never create a merge commit on the prod checkout.
-as_owner git merge --ff-only "origin/$BRANCH" >> "$LOG_FILE" 2>&1
+as_owner git merge --ff-only "$REMOTE_SHA" >> "$LOG_FILE" 2>&1
 # --ignore-scripts: NEVER run dependency lifecycle scripts (pre/postinstall) as root during an
 # unattended update — the core E1 RCE vector. This project vendors its native asset (tree-sitter
 # WASM) so no dep needs a build step; re-verify on the VPS if the dependency set changes.
@@ -51,11 +60,12 @@ as_owner npm ci --omit=dev --ignore-scripts >> "$LOG_FILE" 2>&1
 
 bash scripts/fix-permissions.sh >> "$LOG_FILE" 2>&1
 
-# Sandbox image: rebuilt when docker/ changed since the image was built (it was never
-# rebuilt on update before, so runner/preload fixes never reached the running sandbox).
-# A failed build keeps the current image and does not block the code update.
-bash "$INSTALL_DIR/deploy/refresh-sandbox-image.sh" "$INSTALL_DIR" "$LOG_FILE" \
-  || log "WARNING: sandbox image refresh failed (current image kept)"
+if ! bash "$INSTALL_DIR/deploy/refresh-sandbox-image.sh" "$INSTALL_DIR" "$LOG_FILE" promote; then
+  log "ERROR: sandbox image promotion failed - code put back to ${LOCAL_SHA:0:8}, current image kept, monitor not restarted"
+  as_owner git reset --quiet --keep "$LOCAL_SHA" >> "$LOG_FILE" 2>&1
+  as_owner npm ci --omit=dev --ignore-scripts >> "$LOG_FILE" 2>&1
+  exit 1
+fi
 
 bash deploy/install-launcher.sh update >> "$LOG_FILE" 2>&1
 systemctl restart muaddib-monitor

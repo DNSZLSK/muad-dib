@@ -24,6 +24,7 @@ const os = require('os');
 const { cleanupStagedTarballs } = require('../sandbox/tarball-staging.js');
 const v8 = require('v8');
 const { isDockerAvailable, SANDBOX_CONCURRENCY_MAX, killAllSandboxContainers } = require('../sandbox/index.js');
+const { resolveSandboxAvailability } = require('./sandbox-availability.js');
 const launcher = require('../sandbox/launcher');
 const { banner } = require('../utils.js');
 const { setVerboseMode, isSandboxEnabled, isCanaryEnabled, isLlmDetectiveEnabled, getLlmDetectiveMode, DOWNLOADS_CACHE_TTL } = require('./classify.js');
@@ -877,6 +878,14 @@ async function startMonitor(options, stats, dailyAlerts, recentlyScanned, downlo
     setVerboseMode(true);
   }
 
+  // Sandbox availability first: without the launcher nor Docker (sandbox enabled), the monitor
+  // refuses to start before any other step (sandbox-availability.js).
+  const sandbox = resolveSandboxAvailability({
+    enabled: isSandboxEnabled(), launcherEnabled: launcher.enabled(), dockerAvailable: isDockerAvailable
+  });
+  sandboxAvailableRef.value = sandbox.available;
+  console.log(sandbox.line);
+
   // Disk space check — early warning before ENOSPC cascading failure
   checkDiskSpace();
   // Cleanup temp dirs from previous runs (SIGTERM/crash may leave orphans)
@@ -928,18 +937,6 @@ async function startMonitor(options, stats, dailyAlerts, recentlyScanned, downlo
       const sizeMB = (fs.statSync(oldAlertsJson).size / 1024 / 1024).toFixed(0);
       console.log(`[MONITOR] Legacy ${path.basename(oldAlertsJson)} found (${sizeMB}MB). Safe to archive — alerts now use JSONL.`);
     } catch {}
-  }
-
-  // Check sandbox availability
-  if (isSandboxEnabled()) {
-    sandboxAvailableRef.value = launcher.enabled() || isDockerAvailable();
-    if (sandboxAvailableRef.value) {
-      console.log(launcher.enabled() ? '[MONITOR] Sandbox launcher selected' : '[MONITOR] Docker detected — sandbox enabled for HIGH/CRITICAL findings');
-    } else {
-      console.log('[MONITOR] WARNING: Docker not available — running static analysis only');
-    }
-  } else {
-    console.log('[MONITOR] Sandbox disabled (MUADDIB_MONITOR_SANDBOX=false)');
   }
 
   // Canary tokens status

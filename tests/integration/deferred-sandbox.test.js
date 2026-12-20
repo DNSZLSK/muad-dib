@@ -342,6 +342,41 @@ async function runDeferredSandboxTests() {
     _resetDeferredQueue();
   });
 
+  // A restart while a run is in progress: the item is off the queue but not done. The saved
+  // queue holds it, so it runs again after the restart instead of being lost.
+  await asyncTest('an item in progress is saved and comes back after a restart', async () => {
+    const d = require('../../src/monitor/deferred-sandbox.js');
+    d._resetDeferredQueue();
+    try { fs.unlinkSync(d.DEFERRED_STATE_FILE); } catch { /* absent */ }
+    const log = console.log, err = console.error;
+    console.log = () => {}; console.error = () => {};
+    const releases = [];
+    try {
+      d._setRunSandboxForTest(() => new Promise((resolve) => { releases.push(() => resolve({ score: 0, severity: 'NONE' })); }));
+      d.enqueueDeferred(makeItem({ name: 'inflight-a', tier: '1a', riskScore: 50, retries: 1 }));
+      d.enqueueDeferred(makeItem({ name: 'waiting-b', riskScore: 30 }));
+      const launched = d.processDeferredBatch({});
+      await new Promise((r) => setImmediate(r));
+      assert(launched >= 1 && d.getDeferredQueue().length === 2 - launched, 'items taken off the queue while running: ' + launched);
+      d.persistDeferredQueue();
+      // Restart: the process memory is gone, the file stays.
+      d._resetDeferredQueue();
+      const restored = d.restoreDeferredQueue();
+      const names = d.getDeferredQueue().map((i) => i.name).sort();
+      assert(restored === 2 && names.join(',') === 'inflight-a,waiting-b', 'restored ' + restored + ': ' + names.join(','));
+      const back = d.getDeferredQueue().find((i) => i.name === 'inflight-a');
+      assert(back.tier === '1a' && back.retries === 1, 'tier and attempts kept: ' + JSON.stringify(back));
+    } finally {
+      // End the simulated runs (their deadline timers would keep the process alive).
+      releases.forEach((r) => r());
+      await new Promise((r) => setImmediate(r));
+      await new Promise((r) => setImmediate(r));
+      console.log = log; console.error = err;
+      try { fs.unlinkSync(d.DEFERRED_STATE_FILE); } catch { /* absent */ }
+      d._resetDeferredQueue();
+    }
+  });
+
   test('restoreDeferredQueue discards file older than 24h', () => {
     const { restoreDeferredQueue, _resetDeferredQueue, DEFERRED_STATE_FILE } = require('../../src/monitor/deferred-sandbox.js');
     _resetDeferredQueue();
