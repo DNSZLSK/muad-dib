@@ -25,10 +25,11 @@
  * planned for it. Until then its result stays INCONCLUSIVE: a package cannot escape the +72 h
  * and +168 h runs by filling the memory at +0 h.
  *
- * One escalation run at a time. Requeues: only an escalation run that runs out again counts
- * (ESCALATION_MAX_RETRIES); a busy launcher (no slot, too many clients, the slice too full for an
- * escalation run) is not a failure of the package and requeues without counting, bounded by the
- * lifetime ESCALATION_TTL_MS. Bounded queue (ESCALATION_QUEUE_MAX), persisted across restarts.
+ * One escalation run at a time. Requeues: only an escalation run that runs out again at its own
+ * limits counts (ESCALATION_MAX_RETRIES); a busy launcher (no slot, too many clients, the slice too
+ * full for an escalation run) and a run killed by the slice limit (the slice's own out-of-memory
+ * count rose during the run, sandbox/envelope.js) are not failures of the package and requeue
+ * without counting, bounded by the lifetime ESCALATION_TTL_MS. Bounded queue (ESCALATION_QUEUE_MAX), persisted across restarts.
  */
 
 const fs = require('fs');
@@ -39,6 +40,7 @@ const { isCanaryEnabled } = require('./classify.js');
 const { atomicWriteFileSync } = require('./state.js');
 const { dataPath } = require('../shared/data-dir.js');
 const { deferredDeadlineMs, followUpSandboxResult } = require('./deferred-sandbox.js');
+const { envelopeOomCount } = require('../sandbox/envelope.js');
 
 const ESCALATION_QUEUE_MAX = 200;
 const ESCALATION_TTL_MS = 24 * 60 * 60 * 1000;
@@ -51,6 +53,7 @@ const _seen = new Set();
 let _busy = false;
 let _timer = null;
 let _runSandboxFn = runSandbox;
+let _envelopeOomFn = envelopeOomCount;
 
 const keyOf = (item) => `${item.name}@${item.version}`;
 
@@ -112,6 +115,8 @@ async function processEscalationItem(stats) {
   let result = null;
   let outcome = 'error';
   console.log(`[ESCALATION] PROCESSING: ${key} (cause=${item.cause}, runs=${item.plannedRuns}, requeues=${item.retries}/${ESCALATION_MAX_RETRIES})`);
+  const oomBefore = _envelopeOomFn();
+  let oomAfter;
   try {
     const tarballPath = findArchivedTarball(item.name, item.version, [item.enqueuedAt, Date.now()]);
     result = await _runSandboxFn(item.name, {
@@ -119,6 +124,7 @@ async function processEscalationItem(stats) {
       version: item.version, tarballPath, profile: 'escalation'
     });
     outcome = ac.signal.aborted ? 'aborted' : 'completed';
+    oomAfter = _envelopeOomFn();
   } catch (err) {
     if (err && err.code === 'LAUNCHER_BUSY') {
       outcome = 'busy';
@@ -137,6 +143,19 @@ async function processEscalationItem(stats) {
   if (stats) stats.escalationProcessed = (stats.escalationProcessed || 0) + 1;
 
   if (result && result.resourceLimited) {
+    // Out of memory while the slice (all the sandboxes) reached its limit: the escalation run is
+    // the slice's first victim (oom-score-adj), so the package did not reach its own 1024 MiB.
+    // The count covers the whole call, not one run: when both happen, the requeue is not counted
+    // (more attempts, bounded by the lifetime). Out of disk is the run's own install limit.
+    if (result.resourceLimited === '137') {
+      if (oomBefore === null || oomAfter === null) {
+        console.log(`[ESCALATION] ${key}: slice out-of-memory count unreadable, out of memory counted as its own limit`);
+      } else if (oomAfter > oomBefore) {
+        requeue(item);
+        console.log(`[ESCALATION] ENVELOPE OOM: ${key} killed while the sandbox slice reached its limit (slice oom +${oomAfter - oomBefore}), requeued (not counted, requeues ${item.retries}/${ESCALATION_MAX_RETRIES})`);
+        return result;
+      }
+    }
     if (item.retries < ESCALATION_MAX_RETRIES) {
       item.retries++;
       requeue(item);
@@ -199,6 +218,7 @@ function restoreEscalationQueue() {
 function getEscalationQueue() { return _queue; }
 function _resetEscalationQueue() { _queue.length = 0; _seen.clear(); _busy = false; }
 function _setRunSandboxForTest(fn) { _runSandboxFn = fn || runSandbox; }
+function _setEnvelopeOomReaderForTest(fn) { _envelopeOomFn = fn || envelopeOomCount; }
 
 module.exports = {
   escalateIfNeeded,
@@ -210,6 +230,7 @@ module.exports = {
   getEscalationQueue,
   _resetEscalationQueue,
   _setRunSandboxForTest,
+  _setEnvelopeOomReaderForTest,
   ESCALATION_QUEUE_MAX,
   ESCALATION_TTL_MS,
   ESCALATION_MAX_RETRIES,
