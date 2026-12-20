@@ -45,17 +45,24 @@ rollback() {
 # The witness, on the running process: identity, groups, privileges, mounts, listening address,
 # routes, journal. Prints the first failure and returns 1.
 witness() {
-  local p=$1 since=$2 uid gdocker gsudo g st mi opt r code size before
+  local p=$1 since=$2 uid gdocker gsudo g st mi opt r code size before note=', no docker group'
   st=$PROC/$p/status
   mi=$PROC/$p/mountinfo
   uid=$(id -u muaddib)
   [[ $(awk '/^Uid:/ {print $2 "/" $3}' "$st") == "$uid/$uid" ]] || { echo "process $p does not run as muaddib ($(grep '^Uid:' "$st"))"; return 1; }
   gdocker=$(getent group docker | cut -d: -f3)
   gsudo=$(getent group sudo | cut -d: -f3)
+  # Until the switch to the launcher only, the muaddib user is still in the docker group: the
+  # group is tolerated and shown (the socket is masked below). Once muaddib has left it, a
+  # process that still carries it fails.
   for g in $(awk '/^Groups:/ {$1=""; print}' "$st"); do
-    [[ -n $gdocker && $g == "$gdocker" ]] && { echo "process $p has the docker group"; return 1; }
+    if [[ -n $gdocker && $g == "$gdocker" ]]; then
+      id -nG muaddib | tr ' ' '\n' | grep -qx docker || { echo "process $p has the docker group"; return 1; }
+      note=", docker group tolerated (muaddib still in it until the switch)"
+    fi
     [[ -n $gsudo && $g == "$gsudo" ]] && { echo "process $p has the sudo group"; return 1; }
   done
+  awk '$5 == "/run/docker.sock"' "$mi" | grep -q . || { echo "/run/docker.sock is not masked for process $p"; return 1; }
   [[ $(awk '/^NoNewPrivs:/ {print $2}' "$st") == 1 ]] || { echo "process $p without NoNewPrivs"; return 1; }
   [[ $(awk '/^CapEff:/ {print $2}' "$st") =~ ^0+$ ]] || { echo "process $p has capabilities"; return 1; }
   # The mount that holds /opt/muaddib (longest mount point prefix) must be read-only.
@@ -79,7 +86,7 @@ witness() {
   if journalctl -u "$SVC" --since "@$since" --no-pager -o cat 2>/dev/null | grep -F 'Invalid environment' >/dev/null; then
     echo "journal: Invalid environment assignment in the unit"; return 1
   fi
-  echo "uid muaddib, no docker or sudo group, NoNewPrivs 1, no capability, /opt/muaddib read-only, .env masked, 127.0.0.1:3000 only, $(wc -w <<< "$ROUTES") routes 200"
+  echo "uid muaddib, no sudo group$note, NoNewPrivs 1, no capability, /opt/muaddib read-only, .env and /run/docker.sock masked, 127.0.0.1:3000 only, $(wc -w <<< "$ROUTES") routes 200"
 }
 
 [[ $(id -u) == 0 ]] || fail "run as root"
@@ -92,10 +99,16 @@ cd "$REPO" || fail "no checkout at $REPO"
 NEW=deploy/$SVC.service
 [[ -f $NEW && ! -L $NEW ]] || fail "missing $NEW"
 id muaddib >/dev/null || fail "no muaddib user"
-# The server no longer reads .env: a variable there that changes what it serves or how it
-# authenticates must move to the unit first.
+# The server no longer reads .env: a variable there that changes what it answers must move to
+# the unit first. The list is measured on the server itself (tests/unit/install-serve.test.js):
+# the data directory and the detections file (the paths its routes open), and the feed token
+# (read on each request). Other MUADDIB_* names are read at load for the monitor only.
+SERVE_ENV='MUADDIB_DATA_DIR MUADDIB_DETECTIONS_FILE MUADDIB_FEED_TOKEN'
 if [[ -f .env ]]; then
-  keys=$(grep -oE '^[[:space:]]*(export[[:space:]]+)?MUADDIB_[A-Z_]*(_DIR|_FILE|FEED_TOKEN)[[:space:]]*=' .env | sed -E 's/^[[:space:]]*(export[[:space:]]+)?//; s/[[:space:]]*=$//' | sort -u | tr '\n' ' ')
+  keys=''
+  for k in $SERVE_ENV; do
+    grep -qE "^[[:space:]]*(export[[:space:]]+)?$k[[:space:]]*=" .env && keys="$keys$k "
+  done
   [[ -z $keys ]] || fail ".env sets $keys- move them to the unit before installing it"
 fi
 if command -v systemd-analyze >/dev/null; then
