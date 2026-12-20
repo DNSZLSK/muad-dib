@@ -1,0 +1,58 @@
+[Unit]
+Description=MUAD'DIB Threat Feed Server (read-only, 127.0.0.1:3000)
+Documentation=https://github.com/DNSZLSK/muad-dib
+After=muaddib-monitor.service
+
+# Installed, checked and rolled back by deploy/install-serve.sh. The server answers GET requests
+# from the data the monitor writes; it needs no write access, no Docker and no privilege.
+[Service]
+Type=simple
+User=muaddib
+Group=muaddib
+WorkingDirectory=/opt/muaddib
+ExecStart=/usr/bin/node bin/muaddib.js serve --port 3000
+Restart=always
+RestartSec=5
+Environment=NODE_ENV=production
+UMask=0077
+
+# Read-only: nothing under /opt/muaddib (or anywhere else but its private /tmp) is writable.
+# .env holds the secrets of the other services: the server does not need it (bin/muaddib.js
+# ignores an unreadable .env). Docker, containerd and the sandbox launcher are out of reach.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+InaccessiblePaths=-/opt/muaddib/.env -/run/docker.sock -/run/containerd -/run/muaddib-launcher -/var/log/runsc -/var/lib/muaddib-launcher -/var/lib/muaddib-launcher-traces
+ExecStartPre=/usr/bin/test ! -w /run/docker.sock
+
+# No privilege: sudo and setuid binaries cannot raise it, no capability at all.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+# Local only, even if the listen address ever changed.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+# About 55 MB resident in production.
+MemoryMax=256M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target
