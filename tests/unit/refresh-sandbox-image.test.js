@@ -12,20 +12,32 @@ const { test, assert, addSkipped } = require('../test-utils');
 const SCRIPT = path.join(__dirname, '..', '..', 'deploy', 'refresh-sandbox-image.sh');
 const fwd = p => p.replace(/\\/g, '/');
 
+// The candidate (muaddib-sandbox:candidate) is kept apart from the image; a build records the
+// checkout HEAD at that moment (FAKE_INSTALL), so a test can tell a build before the pull.
 const FAKE_DOCKER = `#!/usr/bin/env bash
 S="$FAKE_DOCKER_STATE"
 echo "$*" >> "$S/calls"
 case "$1" in
   image)
+    img="\${@: -1}"
+    if [ "$img" = "muaddib-sandbox:candidate" ]; then
+      [ -f "$S/candidate_label" ] || exit 1
+      if [ "\${3:-}" = "--format" ]; then cat "$S/candidate_label"; echo; fi
+      exit 0
+    fi
     [ -f "$S/exists" ] || exit 1
     if [ "\${3:-}" = "--format" ]; then cat "$S/label" 2>/dev/null; echo; fi
     exit 0 ;;
   build)
+    [ -n "\${FAKE_INSTALL:-}" ] && git -C "$FAKE_INSTALL" rev-parse HEAD > "$S/build-head"
     [ -f "$S/fail" ] && exit 1
     for a in "$@"; do case "$a" in muaddib.docker-tree=*) echo "\${a#muaddib.docker-tree=}" > "$S/candidate_label" ;; esac; done
     exit 0 ;;
   tag)
-    if [ "$2" = "muaddib-sandbox:candidate" ]; then cp "$S/candidate_label" "$S/label"; touch "$S/exists"; fi
+    if [ "$2" = "muaddib-sandbox:candidate" ]; then
+      [ -f "$S/tagfail" ] && exit 1
+      cp "$S/candidate_label" "$S/label"; touch "$S/exists"
+    fi
     exit 0 ;;
 esac
 exit 0
@@ -108,6 +120,19 @@ function runRefreshSandboxImageTests() {
     assert(/build FAILED/.test(r.log), 'the failure must be logged');
   }));
 
+  test('SANDBOX-IMAGE: promote refuses a candidate built from another docker/ tree', withEnv(env => {
+    fs.writeFileSync(path.join(env.state, 'exists'), '');
+    fs.writeFileSync(path.join(env.state, 'label'), 'oldtree\n');
+    fs.writeFileSync(path.join(env.state, 'candidate_label'), 'othertree\n');
+    const log = path.join(env.dir, 'promote.log');
+    const r = spawnSync('bash', [fwd(SCRIPT), fwd(env.repo), fwd(log), 'promote'], {
+      encoding: 'utf8', env: { ...process.env, DOCKER: fwd(env.fake), FAKE_DOCKER_STATE: fwd(env.state) }
+    });
+    const label = fs.readFileSync(path.join(env.state, 'label'), 'utf8').trim();
+    assert(r.status === 1 && label === 'oldtree', `exit ${r.status}, label ${label}`);
+    assert(/promotion FAILED: candidate built from docker\/ tree othertree/.test(fs.readFileSync(log, 'utf8')), 'logged');
+  }));
+
   // scripts/deploy.sh builds the image through refresh-sandbox-image.sh: one build path, the
   // label always set. The deploy runs against a clone of a temporary origin, with fake sudo,
   // systemctl and docker on PATH.
@@ -138,7 +163,7 @@ function runRefreshSandboxImageTests() {
     fs.mkdirSync(path.join(origin, 'scripts'));
     fs.writeFileSync(path.join(origin, 'scripts', 'fix-permissions.sh'), 'echo permissions >> "$FAKE_DOCKER_STATE/calls"\n');
     const git = (cwd, ...a) => spawnSync('git', ['-C', cwd, '-c', 'user.email=t@t', '-c', 'user.name=t', '-c', 'commit.gpgsign=false', ...a], { encoding: 'utf8' });
-    git(origin, 'init', '-q');
+    git(origin, 'init', '-q', '-b', 'master');
     git(origin, 'add', '-A');
     git(origin, 'commit', '-q', '-m', 'v1');
     const install = path.join(dir, 'install');
@@ -159,24 +184,33 @@ function runRefreshSandboxImageTests() {
   function deploy(env) {
     const r = spawnSync('bash', [fwd(DEPLOY)], {
       encoding: 'utf8',
-      env: { ...process.env, PATH: fwd(env.bin) + path.delimiter + process.env.PATH, MUADDIB_DIR: fwd(env.install), FAKE_DOCKER_STATE: fwd(env.state) },
+      env: { ...process.env, PATH: fwd(env.bin) + path.delimiter + process.env.PATH, MUADDIB_DIR: fwd(env.install), FAKE_DOCKER_STATE: fwd(env.state), FAKE_INSTALL: fwd(env.install) },
       timeout: 60000
     });
-    const calls = fs.existsSync(path.join(env.state, 'calls')) ? fs.readFileSync(path.join(env.state, 'calls'), 'utf8') : '';
-    const label = fs.existsSync(path.join(env.state, 'label')) ? fs.readFileSync(path.join(env.state, 'label'), 'utf8').trim() : null;
-    return { status: r.status, calls, label, out: (r.stdout || '') + (r.stderr || '') };
+    return outcome(env, r);
   }
+  function outcome(env, r) {
+    const read = (f) => fs.existsSync(path.join(env.state, f)) ? fs.readFileSync(path.join(env.state, f), 'utf8').trim() : null;
+    const head = spawnSync('git', ['-C', env.install, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+    return { status: r.status, calls: read('calls') || '', label: read('label'), buildHead: read('build-head'), head, out: (r.stdout || '') + (r.stderr || '') };
+  }
+  const originHead = (env) => spawnSync('git', ['-C', env.origin, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
   const withDeploy = fn => () => { const env = setupDeploy(); cases.push(env.dir); fn(env); };
 
   test('SANDBOX-IMAGE: deploy with docker/ changed builds the image with its tree label and keeps the previous one', withDeploy(env => {
     fs.writeFileSync(path.join(env.state, 'exists'), '');
     fs.writeFileSync(path.join(env.state, 'label'), env.v1Tree + '\n');
     env.commit('docker/Dockerfile', 'FROM scratch\nLABEL x=2\n');
+    const before = spawnSync('git', ['-C', env.install, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
     const r = deploy(env);
     assert(r.status === 0, `deploy exit 0 expected, got ${r.status}: ${r.out.slice(-1200)}`);
     assert(r.label === env.tree(), `image label must be the new docker/ tree ${env.tree()}, got ${r.label}`);
     assert(/tag muaddib-sandbox muaddib-sandbox:previous/.test(r.calls), 'the replaced image must be kept as :previous, calls=' + r.calls);
     assert(/systemctl restart muaddib-monitor/.test(r.calls), 'the monitor must be restarted');
+    // Built from the target commit before the code was pulled; promoted before the restart.
+    assert(r.buildHead === before && r.head === originHead(env), `build at ${r.buildHead}, checkout ${before} -> ${r.head}`);
+    const promote = r.calls.indexOf('tag muaddib-sandbox:candidate muaddib-sandbox');
+    assert(promote >= 0 && promote < r.calls.indexOf('launcher update') && promote < r.calls.indexOf('systemctl restart'), 'promote before the launcher pin check and the restart: ' + r.calls);
   }));
 
   test('SANDBOX-IMAGE: deploy without docker/ change still labels an unlabelled image', withDeploy(env => {
@@ -203,11 +237,26 @@ function runRefreshSandboxImageTests() {
     fs.writeFileSync(path.join(env.state, 'label'), env.v1Tree + '\n');
     fs.writeFileSync(path.join(env.state, 'fail'), '');
     env.commit('docker/Dockerfile', 'FROM scratch\nLABEL x=3\n');
+    const before = spawnSync('git', ['-C', env.install, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
     const r = deploy(env);
     assert(r.status !== 0, 'deploy must fail when the image build fails');
     assert(!/systemctl restart/.test(r.calls), 'the monitor must not be restarted on new code with the old image, calls=' + r.calls);
     assert(r.label === env.v1Tree, 'the current image stays, label ' + r.label);
     assert(/\[deploy\].*build FAILED/.test(r.out), 'the build failure must be in the deploy output, out=' + r.out.slice(-800));
+    // Nothing changed: the code was not pulled.
+    assert(r.head === before && !/permissions|launcher update/.test(r.calls), `checkout moved or steps ran: ${before} -> ${r.head}, calls=${r.calls}`);
+  }));
+
+  test('SANDBOX-IMAGE: deploy whose promotion fails puts the code back and does not restart', withDeploy(env => {
+    fs.writeFileSync(path.join(env.state, 'exists'), '');
+    fs.writeFileSync(path.join(env.state, 'label'), env.v1Tree + '\n');
+    fs.writeFileSync(path.join(env.state, 'tagfail'), '');
+    env.commit('docker/Dockerfile', 'FROM scratch\nLABEL x=4\n');
+    const before = spawnSync('git', ['-C', env.install, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+    const r = deploy(env);
+    assert(r.status !== 0 && !/systemctl restart/.test(r.calls), 'no restart after a failed promotion: ' + r.calls);
+    assert(r.head === before, `code put back: ${before} -> ${r.head}`);
+    assert(r.label === env.v1Tree, 'the current image stays, label ' + r.label);
   }));
 
   test('DEPLOY: reconcile permissions even without new commits', withDeploy(env => {
@@ -227,6 +276,60 @@ function runRefreshSandboxImageTests() {
     env.commit('scripts/fix-permissions.sh', 'exit 1\n');
     const r = deploy(env);
     assert(r.status !== 0 && !r.calls.includes('systemctl restart'), 'ignored permission failure');
+  }));
+
+  // deploy/auto-update.sh (the unattended update, as root): same order as deploy.sh. Fake
+  // runuser and npm on PATH; the checkout and the log are the test's (MUADDIB_DIR,
+  // MUADDIB_UPDATE_LOG).
+  const AUTO = path.join(__dirname, '..', '..', 'deploy', 'auto-update.sh');
+  function autoUpdate(env) {
+    fs.writeFileSync(path.join(env.bin, 'runuser'), '#!/usr/bin/env bash\nshift 3\nexec "$@"\n', { mode: 0o755 });
+    fs.writeFileSync(path.join(env.bin, 'npm'), '#!/usr/bin/env bash\necho "npm $*" >> "$FAKE_DOCKER_STATE/calls"\n', { mode: 0o755 });
+    const logFile = path.join(env.state, 'update.log');
+    const r = spawnSync('bash', [fwd(AUTO)], {
+      encoding: 'utf8', cwd: env.install, timeout: 60000,
+      env: { ...process.env, PATH: fwd(env.bin) + path.delimiter + process.env.PATH, MUADDIB_DIR: fwd(env.install),
+        MUADDIB_UPDATE_LOG: fwd(logFile), FAKE_DOCKER_STATE: fwd(env.state), FAKE_INSTALL: fwd(env.install) }
+    });
+    const o = outcome(env, r);
+    o.log = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8') : '';
+    return o;
+  }
+
+  test('AUTO-UPDATE: docker/ changed -> image built from the target before the pull, promoted before the restart', withDeploy(env => {
+    fs.writeFileSync(path.join(env.state, 'exists'), '');
+    fs.writeFileSync(path.join(env.state, 'label'), env.v1Tree + '\n');
+    env.commit('docker/Dockerfile', 'FROM scratch\nLABEL x=5\n');
+    const before = spawnSync('git', ['-C', env.install, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+    const r = autoUpdate(env);
+    assert(r.status === 0, `exit 0 expected, got ${r.status}: ${r.out.slice(-800)} ${r.log.slice(-800)}`);
+    assert(r.buildHead === before && r.head === originHead(env), `build at ${r.buildHead}, checkout ${before} -> ${r.head}`);
+    assert(r.label === env.tree(), 'image promoted, label ' + r.label);
+    const promote = r.calls.indexOf('tag muaddib-sandbox:candidate muaddib-sandbox');
+    assert(promote >= 0 && promote < r.calls.indexOf('launcher update') && promote < r.calls.indexOf('systemctl restart'), 'promote before the pin check and the restart: ' + r.calls);
+  }));
+
+  test('AUTO-UPDATE: a failed image build stops the update with nothing changed', withDeploy(env => {
+    fs.writeFileSync(path.join(env.state, 'exists'), '');
+    fs.writeFileSync(path.join(env.state, 'label'), env.v1Tree + '\n');
+    fs.writeFileSync(path.join(env.state, 'fail'), '');
+    env.commit('docker/Dockerfile', 'FROM scratch\nLABEL x=6\n');
+    const before = spawnSync('git', ['-C', env.install, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+    const r = autoUpdate(env);
+    assert(r.status !== 0 && /REFUSED: sandbox image build failed/.test(r.log), 'refused and logged: ' + r.log.slice(-600));
+    assert(r.head === before && !/systemctl restart|npm ci|permissions/.test(r.calls), `nothing changed: ${before} -> ${r.head}, calls=${r.calls}`);
+    assert(r.label === env.v1Tree, 'current image kept, label ' + r.label);
+  }));
+
+  test('AUTO-UPDATE: a failed promotion puts the code back and does not restart', withDeploy(env => {
+    fs.writeFileSync(path.join(env.state, 'exists'), '');
+    fs.writeFileSync(path.join(env.state, 'label'), env.v1Tree + '\n');
+    fs.writeFileSync(path.join(env.state, 'tagfail'), '');
+    env.commit('docker/Dockerfile', 'FROM scratch\nLABEL x=7\n');
+    const before = spawnSync('git', ['-C', env.install, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+    const r = autoUpdate(env);
+    assert(r.status !== 0 && !/systemctl restart/.test(r.calls) && r.head === before, `code put back, no restart: ${before} -> ${r.head}, calls=${r.calls}`);
+    assert(/promotion failed/.test(r.log) && r.label === env.v1Tree, 'logged, image kept: ' + r.log.slice(-600));
   }));
 
   for (const d of cases) { try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* ignore */ } }

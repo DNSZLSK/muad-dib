@@ -110,6 +110,9 @@ const _deferredQueue = [];
 const _deferredSeen = new Set(); // name@version dedup
 let _workerHandle = null;
 let _stats = null; // reference to shared stats object
+// Items being processed (off the queue, run or follow-up not done), by name@version. Saved with
+// the queue, so that a restart during a run runs it again instead of losing it.
+const _deferredInFlight = new Map();
 let _deferredSlotsActive = 0;    // Concurrent deferred sandbox runs in flight (0..DEFERRED_SANDBOX_SLOTS)
 // Indirection so tests can inject a controllable async sandbox without Docker
 // (the concurrency contract is verified behaviorally, not by source-grep).
@@ -297,7 +300,17 @@ async function processDeferredItem(stats) {
     console.log(`[DEFERRED] DROPPED: ${key} - no sandbox for ecosystem ${item.ecosystem}`);
     return null;
   }
+  // runTaken runs synchronously up to its first await (slot increment included): the batch
+  // launcher still sees each slot taken before it launches the next item.
+  _deferredInFlight.set(key, item);
+  try {
+    return await runTaken(item, key, stats);
+  } finally {
+    _deferredInFlight.delete(key);
+  }
+}
 
+async function runTaken(item, key, stats) {
   console.log(`[DEFERRED] PROCESSING: ${key} (tier=${_tierLabel(item.tier)}, score=${item.riskScore}, retries=${item.retries}, slots=${_deferredSlotsActive + 1}/${DEFERRED_SANDBOX_SLOTS})`);
 
   // 4. Run sandbox on a pool slot (bypasses shared semaphore)
@@ -510,14 +523,16 @@ function stopDeferredWorker() {
 
 function persistDeferredQueue() {
   try {
-    if (_deferredQueue.length === 0) {
+    const queued = new Set(_deferredQueue);
+    const all = [..._deferredInFlight.values()].filter((item) => !queued.has(item)).concat(_deferredQueue);
+    if (all.length === 0) {
       // Remove stale file
       try { fs.unlinkSync(DEFERRED_STATE_FILE); } catch { /* ignore missing */ }
       return;
     }
     // Strip staticResult to reduce file size (can be large)
     // Keep only essential fields for persistence
-    const items = _deferredQueue.map(item => ({
+    const items = all.map(item => ({
       name: item.name,
       version: item.version,
       ecosystem: item.ecosystem,
@@ -603,6 +618,7 @@ function restoreDeferredQueue() {
 
 function _resetDeferredQueue() {
   _deferredQueue.length = 0;
+  _deferredInFlight.clear();
   _deferredSeen.clear();
   _stats = null;
   _deferredSlotsActive = 0;

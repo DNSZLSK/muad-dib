@@ -51,6 +51,9 @@ const ESCALATION_STATE_FILE = dataPath('escalation-queue.json');
 const _queue = [];
 const _seen = new Set();
 let _busy = false;
+// The item being processed: off the queue but not done. Saved with the queue, so that a restart
+// during its run (or its follow-up) runs it again instead of losing it.
+let _inflight = null;
 let _timer = null;
 let _runSandboxFn = runSandbox;
 let _envelopeOomFn = envelopeOomCount;
@@ -107,6 +110,15 @@ async function processEscalationItem(stats) {
   const item = _queue.shift();
   const key = keyOf(item);
   _seen.delete(key);
+  _inflight = item;
+  try {
+    return await runTaken(item, key, stats);
+  } finally {
+    _inflight = null;
+  }
+}
+
+async function runTaken(item, key, stats) {
   _busy = true;
   const deadlineMs = deferredDeadlineMs(item.plannedRuns);
   const ac = new AbortController();
@@ -183,12 +195,13 @@ function stopEscalationWorker() {
 
 function persistEscalationQueue() {
   try {
-    if (_queue.length === 0) {
+    const items = _inflight && !_queue.includes(_inflight) ? [_inflight, ..._queue] : _queue;
+    if (items.length === 0) {
       if (fs.existsSync(ESCALATION_STATE_FILE)) fs.unlinkSync(ESCALATION_STATE_FILE);
       return;
     }
     fs.mkdirSync(path.dirname(ESCALATION_STATE_FILE), { recursive: true });
-    atomicWriteFileSync(ESCALATION_STATE_FILE, JSON.stringify({ savedAt: new Date().toISOString(), items: _queue }));
+    atomicWriteFileSync(ESCALATION_STATE_FILE, JSON.stringify({ savedAt: new Date().toISOString(), items }));
   } catch (err) {
     console.error(`[ESCALATION] WARNING: could not persist the queue: ${err.message}`);
   }
@@ -216,7 +229,7 @@ function restoreEscalationQueue() {
 }
 
 function getEscalationQueue() { return _queue; }
-function _resetEscalationQueue() { _queue.length = 0; _seen.clear(); _busy = false; }
+function _resetEscalationQueue() { _queue.length = 0; _seen.clear(); _busy = false; _inflight = null; }
 function _setRunSandboxForTest(fn) { _runSandboxFn = fn || runSandbox; }
 function _setEnvelopeOomReaderForTest(fn) { _envelopeOomFn = fn || envelopeOomCount; }
 

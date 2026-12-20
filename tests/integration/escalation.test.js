@@ -169,6 +169,40 @@ async function runEscalationTests() {
     } finally { e._setRunSandboxForTest(null); e._resetEscalationQueue(); }
   });
 
+  // A restart during an escalation run: the item is off the queue but not done. The saved queue
+  // holds it with its requeue count, so it runs again after the restart instead of being lost.
+  await asyncTest('ESCALATION: an escalation in progress is saved and comes back after a restart', async () => {
+    e._resetEscalationQueue();
+    try { fs.unlinkSync(e.ESCALATION_STATE_FILE); } catch { /* absent */ }
+    const log = console.log, err = console.error;
+    console.log = () => {}; console.error = () => {};
+    let release = null;
+    let running = null;
+    try {
+      e._setRunSandboxForTest(() => new Promise((resolve) => { release = () => resolve(exhausted()); }));
+      e.escalateIfNeeded(escalated(3), item());
+      e.getEscalationQueue()[0].retries = 1;
+      running = e.processEscalationItem({});
+      await new Promise((r) => setImmediate(r));
+      assert(e.getEscalationQueue().length === 0, 'taken off the queue while running');
+      e.persistEscalationQueue();
+      // Restart: the process memory is gone, the file stays.
+      e._resetEscalationQueue();
+      const restored = e.restoreEscalationQueue();
+      const q = e.getEscalationQueue();
+      assert(restored === 1 && q.length === 1 && q[0].name === 'heavy-pkg', 'restored ' + restored);
+      assert(q[0].retries === 1 && q[0].plannedRuns === 3, 'requeues and planned runs kept: ' + JSON.stringify(q[0]));
+    } finally {
+      // End the simulated run (its deadline timer would keep the process alive).
+      if (release) release();
+      if (running) await running.catch(() => {});
+      console.log = log; console.error = err;
+      e._setRunSandboxForTest(null);
+      try { fs.unlinkSync(e.ESCALATION_STATE_FILE); } catch { /* absent */ }
+      e._resetEscalationQueue();
+    }
+  });
+
   test('ESCALATION: the queue is bounded (200) and holds a package once', () => {
     e._resetEscalationQueue();
     try {
