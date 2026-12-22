@@ -3,6 +3,10 @@
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
+const https = require('https');
+const { EventEmitter } = require('events');
+const { computeGroupScore, calculateRiskScore } = require('../../src/scoring.js');
+const { isSuspectClassification } = require('../../src/monitor/classify.js');
 const { test, asyncTest, assert, cleanupTemp } = require('../test-utils');
 const {
   scanTrustedDepDiff,
@@ -10,6 +14,45 @@ const {
   checkTrustedDepDiff,
   TRUSTED_DEP_AGE_THRESHOLD_MS
 } = require('../../src/scanner/trusted-dep-diff.js');
+
+async function scanWithRegistry(downloads, created) {
+  const original = https.get;
+  const offline = process.env.MUADDIB_NO_REGISTRY_FETCH;
+  const log = console.log;
+  const messages = [];
+  let requests = 0;
+  try {
+    delete process.env.MUADDIB_NO_REGISTRY_FETCH;
+    console.log = message => messages.push(message);
+    https.get = (url, opts, callback) => {
+      requests++;
+      const req = new EventEmitter();
+      setImmediate(() => {
+        const parent = url.endsWith('/fixture-parent');
+        if (!parent && created === null) return req.emit('error', new Error('timeout'));
+        const res = new EventEmitter();
+        res.statusCode = 200;
+        callback(res);
+        res.emit('data', Buffer.from(JSON.stringify(parent ? {
+          time: { '1.0.0': '2025-01-01', '1.0.1': '2025-01-02' },
+          versions: { '1.0.0': {}, '1.0.1': { dependencies: { child: '*' } } }
+        } : { time: { created } })));
+        res.emit('end');
+      });
+      return req;
+    };
+    const findings = await scanTrustedDepDiff('.', {
+      monitorMode: true, name: 'fixture-parent', version: '1.0.1',
+      npmRegistryMeta: { weekly_downloads: downloads }
+    });
+    return { findings, requests, messages };
+  } finally {
+    console.log = log;
+    https.get = original;
+    if (offline === undefined) delete process.env.MUADDIB_NO_REGISTRY_FETCH;
+    else process.env.MUADDIB_NO_REGISTRY_FETCH = offline;
+  }
+}
 
 async function runTrustedDepDiffTests() {
   console.log('\n=== TRUSTED DEP DIFF SCANNER TESTS ===\n');
@@ -34,7 +77,7 @@ async function runTrustedDepDiffTests() {
   await asyncTest('TRUSTED-DEP-DIFF: releases the shared registry slot on 404 (no leak)', async () => {
     const lim = require('../../src/shared/http-limiter.js');
     const before = lim.getActiveSemaphore().active;
-    const findings = await checkDepDiff('__muaddib_test_pkg_does_not_exist__', '0.0.1');
+    const findings = await checkDepDiff('__muaddib_test_pkg_does_not_exist__', '0.0.1', 50001);
     assert(Array.isArray(findings) && findings.length === 0, 'returns [] on 404');
     assert(lim.getActiveSemaphore().active === before,
       `registry slot must be released in finally (no leak): active=${lim.getActiveSemaphore().active} != baseline=${before}`);
@@ -107,7 +150,7 @@ async function runTrustedDepDiffTests() {
 
   await asyncTest('TRUSTED-DEP-DIFF: returns [] gracefully on registry 404 / network error', async () => {
     // The nonexistent name returns HTTP 404 from npm; the function must catch and return []
-    const findings = await checkDepDiff('__muaddib_nonexistent_test_pkg_xyz__', '1.0.0');
+    const findings = await checkDepDiff('__muaddib_nonexistent_test_pkg_xyz__', '1.0.0', 50001);
     assert(Array.isArray(findings), 'Should return an array');
     assert(findings.length === 0,
       `On registry 404, the function must catch and return []. Got ${findings.length} findings.`);
@@ -128,12 +171,73 @@ async function runTrustedDepDiffTests() {
       trustedDepDiff: true,
       ecosystem: 'npm',
       name: '__muaddib_test_pkg_does_not_exist__',
-      version: '0.0.1'
+      version: '0.0.1', npmRegistryMeta: { weekly_downloads: 50001 }
     });
     assert(Array.isArray(findings),
       'With opt-in + overrides, scanner must invoke checkDepDiff and return [] on 404');
     assert(findings.length === 0,
       `Nonexistent override package must return [] gracefully. Got ${findings.length}.`);
+  });
+
+  await asyncTest('TRUSTED: require over 50000 weekly downloads before registry I/O', async () => {
+    for (const n of [49999, 50000, undefined, NaN, Infinity]) {
+      const { findings, requests } = await scanWithRegistry(n, new Date().toISOString());
+      assert(!requests && !findings.length, 'unexpected trust for downloads=' + n);
+    }
+  });
+
+  await asyncTest('TRUSTED: missing downloads are diagnostic only, zero is measured', async () => {
+    for (const n of [undefined, null, -1, 0]) {
+      const { findings, requests, messages } = await scanWithRegistry(n, null);
+      assert(!requests && !findings.length, 'no impact on scoring');
+      const skipped = messages.filter(m => m.includes('trusted_check_skipped: downloads_inconnus'));
+      assert(skipped.length === (n === 0 ? 0 : 1), 'diagnostic for ' + n);
+    }
+  });
+
+  test('TRUSTED: unknown age is registered outside high-confidence types', () => {
+    const type = 'trusted_dependency_age_unknown';
+    const rule = require('../../src/rules').getRule(type);
+    assert(rule.id === 'MUADDIB-TRUSTED-003' && rule.confidence === 'low', 'context rule');
+    assert(!require('../../src/monitor/classify').HIGH_CONFIDENCE_MALICE_TYPES.has(type), 'no HC');
+  });
+
+  await asyncTest('TRUSTED: age_inconnu on network failure or invalid date', async () => {
+    for (const date of [null, undefined, 'invalid', '2999-01-01']) {
+      const { findings: [t] } = await scanWithRegistry(50001, date);
+      assert(t?.type === 'trusted_dependency_age_unknown' && t.reason === 'age_inconnu'
+        && t.confidence === 'low' && t.severity === 'MEDIUM', JSON.stringify(t));
+    }
+  });
+
+  test('TRUSTED: scanner confidence reaches both scoring paths', () => {
+    const prev = process.env.MUADDIB_DECAY;
+    try {
+      for (const mode of ['0', '1']) {
+        process.env.MUADDIB_DECAY = mode;
+        const t = { type: 'trusted_new_unknown_dependency', file: 'package.json', severity: 'CRITICAL' };
+        assert(computeGroupScore([t]) === 25, 'rule default');
+        assert(computeGroupScore([{ ...t, confidence: 'low' }]) === 15, 'scanner override mode=' + mode);
+      }
+    } finally {
+      if (prev === undefined) delete process.env.MUADDIB_DECAY;
+      else process.env.MUADDIB_DECAY = prev;
+    }
+  });
+
+  await asyncTest('TRUSTED: isolated context stays below alert and outside the critical floor', async () => {
+    for (const date of [null, '2020-01-01']) {
+      const { findings: threats } = await scanWithRegistry(50001, date);
+      const summary = calculateRiskScore(threats);
+      assert(threats.length === 1 && summary.riskScore < 20 &&
+        !isSuspectClassification({ threats, summary }).suspect, 'isolated context ' + date);
+    }
+  });
+
+  await asyncTest('TRUSTED: verified fresh dependency on popular parent keeps critical floor', async () => {
+    const { findings } = await scanWithRegistry(50001, new Date().toISOString());
+    assert(findings[0]?.rule_id === 'MUADDIB-TRUSTED-001' && calculateRiskScore(findings).packageScore === 50,
+      'expected 50 for verified fresh dependency');
   });
 }
 

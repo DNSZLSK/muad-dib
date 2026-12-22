@@ -242,13 +242,7 @@ async function getPackageMetadata(packageName) {
     return count;
   }
 
-  // Downloads-count (api.npmjs.org) is a SEPARATE, aggressively rate-limited host and
-  // is OFF the detection path — it only feeds the reputation/ML weekly_downloads
-  // feature. The ingest pre-resolve already fetches + 24h-caches it (classify.js
-  // downloadsCache). So prefer the warm cache; if cold AND api.npmjs.org is in 429
-  // backoff, SKIP rather than park the scan on the token gate (a level-12 60s pause
-  // was stalling every cold scan ~20s). Same graceful degradation as the author-count
-  // kill-switch: weekly_downloads stays absent, never blocks throughput.
+  // Reuse the ingest cache. Keep popularity unknown during 429 backoff.
   let cachedDownloads;
   try {
     const { downloadsCache, DOWNLOADS_CACHE_TTL } = require('../monitor/classify.js');
@@ -269,7 +263,8 @@ async function getPackageMetadata(packageName) {
     getAuthorPackageCount()          // registry.npmjs.org search — cached + kill-switchable
   ]);
 
-  const weeklyDownloads = downloadsData?.downloads ?? 0;
+  const weeklyDownloads = Number.isSafeInteger(downloadsData?.downloads) && downloadsData.downloads >= 0
+    ? downloadsData.downloads : null;
   const versionCount = meta.versions ? Object.keys(meta.versions).length : 0;
   const description = (typeof latestMeta?.description === 'string' ? latestMeta.description
     : (typeof meta.description === 'string' ? meta.description : ''));

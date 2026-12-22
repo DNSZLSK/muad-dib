@@ -239,7 +239,7 @@ async function fetchRegistryMeta(pkgName) {
 
     const entry = {
       age_days: meta.age_days || 0,
-      weekly_downloads: meta.weekly_downloads || 0,
+      weekly_downloads: meta.weekly_downloads ?? null,
       version_count: meta.version_count || 0,
       author_package_count: meta.author_package_count || 0,
       has_repository: meta.has_repository || false,
@@ -2001,7 +2001,7 @@ async function evaluateMLClassifier(benignResults, gtResults, adrResults) {
       registryMeta: {},
       npmRegistryMeta: {
         age_days: regMeta.age_days || 0,
-        weekly_downloads: regMeta.weekly_downloads || 0,
+        weekly_downloads: regMeta.weekly_downloads ?? null,
         version_count: regMeta.version_count || 0,
         author_package_count: regMeta.author_package_count || 0,
         has_repository: regMeta.has_repository || false,

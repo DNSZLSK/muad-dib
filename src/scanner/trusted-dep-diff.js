@@ -34,18 +34,13 @@
  * node_modules. It only runs when explicitly enabled via
  *   options.trustedDepDiff === true  OR
  *   options.monitorMode === true
- * The monitor pipeline sets both via the worker thread context.
- *
- * Findings emitted (rule IDs already registered in src/rules/index.js:2598-2621):
- *   - trusted_new_unknown_dependency  (CRITICAL) — added dep < 7d old OR age unknown
- *   - trusted_new_dependency          (HIGH)     — added dep ≥ 7d old
- *
- * Both types are in HIGH_CONFIDENCE_MALICE_TYPES (classify.js:60), which means
- * downstream reputation attenuation is bypassed — the finding's severity reaches
- * the webhook decision uncapped.
+ * Requires a measured weekly download count above the popularity threshold.
+ * Only a verified age below seven days qualifies for TRUSTED-001. Established
+ * dependencies and unavailable ages are contextual findings.
  */
 
 const fs = require('fs');
+const { getRule } = require('../rules/index.js');
 const path = require('path');
 const https = require('https');
 const { acquireRegistrySlot, releaseRegistrySlot, signal429 } = require('../shared/http-limiter.js');
@@ -87,17 +82,20 @@ function httpsGet(url, timeoutMs = 30_000) {
 }
 
 /**
- * Core dep-diff logic — extracted verbatim from monitor/ingestion.js#checkTrustedDepDiff
- * with no behavioural change: same findings shape, same rule_ids, same severity
- * mapping, same 7-day age cutoff. Tests covering the original implementation
- * (tests/integration/monitor.test.js:8929-9067) cover this directly via the
- * `checkTrustedDepDiff` alias export below.
+ * Diagnostics stay outside the findings array so they cannot affect scoring.
  *
  * @param {string} name - Package name
  * @param {string} newVersion - Newly published version
+ * @param {number} weeklyDownloads - Host downloads from the registry metadata
  * @returns {Promise<Array>} findings (empty on error or no new deps)
  */
-async function checkDepDiff(name, newVersion) {
+async function checkDepDiff(name, newVersion, weeklyDownloads) {
+  const { POPULAR_THRESHOLD } = require('../monitor/classify.js');
+  if (!Number.isSafeInteger(weeklyDownloads) || weeklyDownloads < 0) {
+    console.log(`[SCANNER] trusted_check_skipped: downloads_inconnus package=${name}@${newVersion}`);
+    return [];
+  }
+  if (weeklyDownloads <= POPULAR_THRESHOLD) return [];
   const findings = [];
   try {
     // Route through the shared http-limiter (concurrency + token bucket + 429
@@ -146,50 +144,35 @@ async function checkDepDiff(name, newVersion) {
         }
         const depData = JSON.parse(depBody);
         const created = depData.time && depData.time.created;
-        if (created) {
-          ageMs = Date.now() - new Date(created).getTime();
+        if (typeof created === 'string') {
+          const elapsed = Date.now() - Date.parse(created);
+          if (Number.isFinite(elapsed) && elapsed >= 0) ageMs = elapsed;
         }
       } catch (err) {
         if (/HTTP 429/.test(err.message)) { try { signal429(); } catch { /* limiter best-effort */ } }
         console.log(`[SCANNER] trusted-dep-diff: could not check age of dependency ${dep}: ${err.message}`);
       }
 
-      if (ageMs === null || ageMs < TRUSTED_DEP_AGE_THRESHOLD_MS) {
-        const ageDays = ageMs !== null ? Math.floor(ageMs / 86400000) : 'unknown';
-        findings.push({
-          type: 'trusted_new_unknown_dependency',
-          severity: 'CRITICAL',
-          confidence: ageMs === null ? 'medium' : 'high',
-          file: 'package.json',
-          message: `TRUSTED package ${name} added unknown dependency ${dep} (age: ${ageDays}d) in version ${prevVersion} → ${newVersion}`,
-          rule_id: 'MUADDIB-TRUSTED-001',
-          mitre: 'T1195.002',
-          dep,
-          depAgeDays: ageDays,
-          prevVersion,
-          newVersion
-        });
-      } else {
-        const ageDays = Math.floor(ageMs / 86400000);
-        findings.push({
-          type: 'trusted_new_dependency',
-          // FPR audit 2026-06: a trusted package adding an ESTABLISHED (>=7d) dependency
-          // is an audit/surface-change signal ("a verifier"), not malice — it produced
-          // ~169 FPs. Downgraded HIGH->MEDIUM so it no longer alone meets the tier-1b
-          // corroboration bar. The real account-takeover case (new/unknown dep <7d) is
-          // the separate CRITICAL `trusted_new_unknown_dependency` (HC type) and is intact.
-          severity: 'MEDIUM',
-          confidence: 'medium',
-          file: 'package.json',
-          message: `TRUSTED package ${name} added new dependency ${dep} (age: ${ageDays}d) in version ${prevVersion} → ${newVersion}`,
-          rule_id: 'MUADDIB-TRUSTED-002',
-          mitre: 'T1195.002',
-          dep,
-          depAgeDays: ageDays,
-          prevVersion,
-          newVersion
-        });
-      }
+      const unknown = ageMs === null;
+      const fresh = !unknown && ageMs < TRUSTED_DEP_AGE_THRESHOLD_MS;
+      const ageDays = unknown ? 'unknown' : Math.floor(ageMs / 86400000);
+      const type = unknown ? 'trusted_dependency_age_unknown'
+        : fresh ? 'trusted_new_unknown_dependency' : 'trusted_new_dependency';
+      const rule = getRule(type);
+      findings.push({
+        type,
+        severity: rule.severity,
+        confidence: rule.confidence,
+        ...(unknown ? { reason: 'age_inconnu' } : {}),
+        file: 'package.json',
+        message: `TRUSTED package ${name} added new dependency ${dep} (age: ${unknown ? 'age_inconnu' : ageDays + 'd'}) in version ${prevVersion} → ${newVersion}`,
+        rule_id: rule.id,
+        mitre: rule.mitre,
+        dep,
+        depAgeDays: ageDays,
+        prevVersion,
+        newVersion
+      });
     }
 
     return findings;
@@ -240,7 +223,7 @@ async function scanTrustedDepDiff(targetPath, options = {}) {
 
   if (!name || !version) return [];
 
-  return await checkDepDiff(name, version);
+  return await checkDepDiff(name, version, options.npmRegistryMeta?.weekly_downloads);
 }
 
 module.exports = {

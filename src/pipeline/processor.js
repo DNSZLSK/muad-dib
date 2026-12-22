@@ -24,7 +24,7 @@ const { getPlaybook } = require('../response/playbooks.js');
 const { computeReachableFiles, computeReachableFunctions } = require('../scanner/reachability.js');
 const { correlatePhantomGyp } = require('../scanner/phantom-gyp.js');
 const { correlateInstallNativeDropExec } = require('../scanner/native-drop-exec.js');
-const { applyFPReductions, applyCompoundBoosts, calculateRiskScore, getSeverityWeights, applyContextualFPCaps, applySingleFireCriticalFloor, applyReputationFactor, applyMatureStableCap, applySandboxVerdict, applyDeltaMultiplier, applyStringIocCorroboration } = require('../scoring.js');
+const { applyFPReductions, applyCompoundBoosts, calculateRiskScore, getSeverityWeights, getFindingConfidence, CONFIDENCE_FACTORS, applyContextualFPCaps, applySingleFireCriticalFloor, applyReputationFactor, applyMatureStableCap, applySandboxVerdict, applyDeltaMultiplier, applyStringIocCorroboration } = require('../scoring.js');
 const { loadPriorVersionSignatures, computeSignatures, saveCachedSignatures } = require('../scoring/delta-multiplier.js');
 const { annotateConfidenceTiers } = require('../rules/confidence-tiers.js');
 const { buildIntentPairs } = require('../intent-graph.js');
@@ -531,13 +531,14 @@ async function process(threats, targetPath, options, pythonDeps, warnings, scann
   // Enrich each threat with rules
   const enrichedThreats = deduped.map(t => {
     const rule = getRule(t.type);
-    const confFactor = { high: 1.0, medium: 0.85, low: 0.6 }[rule.confidence] || 1.0;
+    const confidence = getFindingConfidence(t, rule);
+    const confFactor = CONFIDENCE_FACTORS[confidence] || 1.0;
     const points = Math.round((getSeverityWeights()[t.severity] || 0) * confFactor);
     return {
       ...t,
       rule_id: rule.id || t.type,
       rule_name: rule.name || t.type,
-      confidence: rule.confidence || 'medium',
+      confidence: confidence || 'medium',
       confidenceTier: t.confidenceTier || 'medium',
       // P0a — Risk Domains taxonomy (inspired by Phylum's 5-domain model).
       // Lets downstream tooling filter by risk category (malware/author/

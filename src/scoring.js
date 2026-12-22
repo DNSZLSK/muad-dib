@@ -74,6 +74,13 @@ const DATAFLOW_MEDIUM_CAP = 3;
 // Unknown/paranoid rules default to 1.0 (no penalty).
 const CONFIDENCE_FACTORS = { high: 1.0, medium: 0.85, low: 0.6 };
 
+function getFindingConfidence(t, rule = getRule(t.type)) {
+  if (rule.id?.startsWith('MUADDIB-TRUSTED-') && Object.hasOwn(CONFIDENCE_FACTORS, t.confidence)) {
+    return t.confidence;
+  }
+  return rule.confidence;
+}
+
 // Mutable copies for configurable overrides (reset after each scan)
 let _severityWeights = { ...SEVERITY_WEIGHTS };
 let _riskThresholds = { ...RISK_THRESHOLDS };
@@ -271,8 +278,7 @@ function computeGroupScore(threats) {
   for (const t of threats) {
     if (t.replacedByCompound) continue;
     const weight = _severityWeights[t.severity] || 0;
-    const rule = getRule(t.type);
-    const factor = CONFIDENCE_FACTORS[rule.confidence] || 1.0;
+    const factor = CONFIDENCE_FACTORS[getFindingConfidence(t)] || 1.0;
 
     if (t.type === 'prototype_hook' && t.severity === 'MEDIUM') {
       protoHookMediumPoints += weight * factor;
@@ -329,8 +335,7 @@ function computeGroupScoreDecay(threats) {
   for (const t of threats) {
     if (t.replacedByCompound) continue;
     const weight = _severityWeights[t.severity] || 0;
-    const rule = getRule(t.type);
-    const factor = CONFIDENCE_FACTORS[rule.confidence] || 1.0;
+    const factor = CONFIDENCE_FACTORS[getFindingConfidence(t)] || 1.0;
     const points = weight * factor;
 
     if (t.severity === 'CRITICAL') { criticalSum += points; continue; }
@@ -2521,7 +2526,7 @@ function floorSignals(threats) {
 const { applyDeltaMultiplier } = require('./scoring/delta-multiplier.js');
 
 module.exports = {
-  SEVERITY_WEIGHTS, RISK_THRESHOLDS, MAX_RISK_SCORE, CONFIDENCE_FACTORS,
+  SEVERITY_WEIGHTS, RISK_THRESHOLDS, MAX_RISK_SCORE, CONFIDENCE_FACTORS, getFindingConfidence,
   SINGLE_FIRE_CRITICAL_TYPES, SINGLE_FIRE_CRITICAL_FLOOR, DECAY_ALPHA,
   REPUTATION_FACTOR_BOUNDS, REPUTATION_MALICE_FLOOR,
   MATURE_CAP_SCORE, MATURE_MIN_AGE_DAYS, MATURE_MIN_VERSION_COUNT, MATURE_MIN_WEEKLY_DOWNLOADS,
