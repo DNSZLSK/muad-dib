@@ -633,7 +633,7 @@ function preResolveShouldShed(scanQueue) {
   // Kill-switch read live so it can be flipped via the systemd EnvironmentFile
   // + restart without a code change/rebuild.
   if (process.env.MUADDIB_PRERESOLVE_NO_SHED === '1') return false;
-  if (scanQueue && scanQueue.length > PRE_RESOLVE_SHED_QUEUE) return true;
+  if (scanQueue && require('./npm-reader-runtime').backlogSize(scanQueue) > PRE_RESOLVE_SHED_QUEUE) return true;
   try {
     // Lazy-require so the brain accessor is stubbable in tests (a top-level
     // destructure captures a frozen reference) and to dodge load-order cycles.

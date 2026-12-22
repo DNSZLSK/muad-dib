@@ -28,9 +28,13 @@ const { quickTyposquatCheck, evaluateCacheTrigger } = require('./classify');
 const { loadCachedIOCs } = require('../ioc/updater');
 const { matchVersionedIOC } = require('./webhook');
 const { registerQueued } = require('./queue-coalesce');
+const { createBacklog, revisionOf } = require('./scan-priority');
 
-function localChecks(name, version) {
+function localChecks(name, version, ecosystem = 'npm') {
   const iocs = loadCachedIOCs();
+  if (ecosystem === 'pypi') {
+    return { ioc: !!iocs.pypiWildcardPackages?.has(name), indexed: !!iocs.pypiPackagesMap?.has(name) };
+  }
   return {
     ioc: !!(iocs.wildcardPackages?.has(name) || matchVersionedIOC(iocs, name, version)),
     campaign: matchCampaignPattern(name),
@@ -41,11 +45,15 @@ function localChecks(name, version) {
 
 const { notify } = require('./npm-prealert-reference');
 
+// Largest number of tasks abandoned with one journal record.
+const ABANDON_MAX = 20000;
+
 function createReader({ file, queue, stats, limit = 30000, spillMax = 200000,
   check = localChecks, send = notify, get = httpsGet, log = console.log, fault,
   project = () => {}, onAdmit = () => {}, onCursor = () => {}, blocked = () => false,
-  now = Date.now, timeout = 90000, draining = false, fallback = () => {} }) {
-  const tasks = new Map(), waiting = new Set(), outbox = new Map();
+  now = Date.now, timeout = 90000, draining = false, fallback = () => {}, policy = null }) {
+  const tasks = new Map(), outbox = new Map();
+  let waiting = new Set();
   let stopped = false, reading = false, delivering = false;
   let delay = 0, pageSize = CHANGES_LIMIT;
   const count = (key, n = 1) => { stats[key] = (stats[key] || 0) + n; };
@@ -56,7 +64,7 @@ function createReader({ file, queue, stats, limit = 30000, spillMax = 200000,
     for (const event of record.events || []) {
       if (event.task) {
         tasks.set(event.key, event.task);
-        waiting.add(event.key);
+        waiting.add(event.key, event.task);
       }
       for (const n of event.alerts || []) outbox.set(n.key, n);
     }
@@ -77,6 +85,41 @@ function createReader({ file, queue, stats, limit = 30000, spillMax = 200000,
 
   const journal = openJournal(file, apply, snapshot, fault, log);
   onCursor(journal.seq);
+  // The recovered backlog, including one left by the former order, is checked with today's IOCs.
+  if (policy) {
+    waiting = createBacklog(policy, now);
+    for (const [key, task] of tasks) {
+      if (isKnown(task)) task.known = true;
+      waiting.add(key, task);
+    }
+  }
+
+  function isKnown(task) {
+    return !!task.isIOCMatch || Object.values(check(task.name, task.version || '', task.ecosystem)).some(Boolean);
+  }
+
+  // Tasks to abandon so that `incoming` more fit. Their list is on disk before the journal forgets them.
+  function makeRoom(incoming) {
+    const excess = waiting.size + incoming - spillMax;
+    if (excess <= 0) return [];
+    const out = waiting.victims(Math.min(excess, ABANDON_MAX), isKnown);
+    listAbandoned(out);
+    return out;
+  }
+
+  function listAbandoned(out) {
+    if (!out.length) return;
+    const at = new Date(now()).toISOString();
+    policy.abandoned.append(out.map(({ key, task, lane }) => ({ at, key, name: task.name, version: task.version || '',
+      ecosystem: task.ecosystem, lane, rev: task.rev ?? null, seq: task._npmSeq ?? null,
+      seenAt: task.seenAt ? new Date(task.seenAt).toISOString() : null })));
+  }
+
+  function abandon(out) {
+    if (!out.length) return;
+    count('npmScanDropped', out.length);
+    for (const { key, task } of out) project({ ...task, key, outcome: 'dropped', reason: 'abandoned' });
+  }
 
   function write(record) {
     try { journal.append(record); }
@@ -89,10 +132,11 @@ function createReader({ file, queue, stats, limit = 30000, spillMax = 200000,
   function drain(max = CHANGES_LIMIT) {
     if (stopped || journal.failed || blocked()) return;
     const batch = [];
-    for (const key of waiting) {
-      if (queue.length >= limit || batch.length >= max) break;
+    policy?.refresh();
+    for (const [key, lane] of candidates()) {
       const task = tasks.get(key);
       const item = { ...task, _decisionKey: key };
+      if (lane) item._lane = lane;
       if (item.ecosystem === 'npm') {
         const trigger = evaluateCacheTrigger(item.name, null, null);
         if (trigger.shouldCache) item._cacheTrigger = trigger;
@@ -106,6 +150,19 @@ function createReader({ file, queue, stats, limit = 30000, spillMax = 200000,
       count('changesStreamPackages', batch.filter(i => i.ecosystem === 'npm').length);
       onAdmit(batch);
     }
+
+    function *candidates() {
+      const full = () => queue.length >= limit || batch.length >= max;
+      if (!policy) {
+        for (const key of waiting) { if (full()) return; yield [key]; }
+        return;
+      }
+      while (!full()) {
+        const pick = waiting.next();
+        if (!pick) return;
+        yield [pick.key, pick.lane];
+      }
+    }
   }
 
   function ack(item) {
@@ -114,7 +171,7 @@ function createReader({ file, queue, stats, limit = 30000, spillMax = 200000,
   }
 
   function release(item) {
-    if (tasks.has(item._decisionKey)) waiting.add(item._decisionKey);
+    if (tasks.has(item._decisionKey)) waiting.add(item._decisionKey, tasks.get(item._decisionKey));
   }
 
   function retry(item, interrupted) {
@@ -143,11 +200,20 @@ function createReader({ file, queue, stats, limit = 30000, spillMax = 200000,
     const task = { name, version, ecosystem, tarballUrl, integrity, unpackedSize, isIOCMatch,
       isBurst, isATOBurstExtra, atoSignal, firstPublish, _npmSeq, _npmSource: item._npmSource };
     const e = { key: randomUUID(), name, version, ecosystem, outcome: 'spilled' };
-    if (waiting.size >= spillMax) {
+    let out = [];
+    if (policy) {
+      if (isATOBurstExtra && waiting.hasSibling(task)) { count('siblingDuplicates'); return false; }
+      Object.assign(task, { seenAt: now(), rev: null });
+      if (isKnown(task)) task.known = true;
+      out = makeRoom(1);
+    }
+    if (waiting.size - out.length >= spillMax) {
       e.outcome = 'dropped';
       e.reason = 'spill_full';
+      if (policy) listAbandoned([{ key: e.key, task, lane: 'refused' }]);
     } else e.task = task;
-    write({ type: 'overflow', ts: now(), events: [e] });
+    write({ type: 'overflow', ts: now(), events: [e], ...(out.length && { done: out.map(v => v.key) }) });
+    abandon(out);
     project(e);
     if (!e.task) {
       count('queueHardDrops');
@@ -164,8 +230,10 @@ function createReader({ file, queue, stats, limit = 30000, spillMax = 200000,
     const seen = new Set();
     const ts = now();
     const paused = blocked();
-    let free = paused ? 0 : Math.max(0, limit - queue.length - waiting.size);
-    let room = Math.max(0, spillMax - waiting.size);
+    // With a policy every task goes through the backlog, which decides the order.
+    const out = policy ? makeRoom(results.length) : [];
+    let free = paused || policy ? 0 : Math.max(0, limit - queue.length - waiting.size);
+    let room = Math.max(0, spillMax - waiting.size + out.length);
     let alertCount = 0;
     const events = results.map(change => {
       if (!change || !validSeq(change.seq)) throw new Error('invalid event sequence');
@@ -203,14 +271,24 @@ function createReader({ file, queue, stats, limit = 30000, spillMax = 200000,
       }
       else return { ...event, outcome: 'dropped', reason: 'spill_full' };
       event.task = { name, version, ecosystem: 'npm', isIOCMatch: risk.ioc, _npmSeq: seq };
+      if (policy) {
+        Object.assign(event.task, { seenAt: ts, rev: revisionOf(change) });
+        if (Object.values(risk).some(Boolean)) event.task.known = true;
+      }
       return event;
     });
     if (outbox.size + alertCount > 50000) {
       log('[ALERT] npm_journal_blocked reason=outbox_full');
       throw new Error('outbox capacity');
     }
-    write({ type: 'page', to, ts, events });
+    if (policy) {
+      const refused = events.filter(e => e.outcome === 'dropped');
+      listAbandoned(refused.map(e => ({ key: e.key, lane: 'refused', task: { name: e.name, version: e.version,
+        ecosystem: 'npm', _npmSeq: e.seq, seenAt: ts } })));
+    }
+    write({ type: 'page', to, ts, events, ...(out.length && { done: out.map(v => v.key) }) });
     onCursor(to);
+    abandon(out);
     count('npmPublishEventsSeen', results.length);
     let drops = 0, risky = 0, spilled = 0, deferred = 0;
     let admitted = 0, filtered = 0, duplicate = 0;
@@ -293,7 +371,7 @@ function createReader({ file, queue, stats, limit = 30000, spillMax = 200000,
 
   return { read, commit, deliver, drain, ack, release, retry, defer, compact: journal.compact,
     drained: () => !tasks.size && !outbox.size && !delivering && !reading && journal.synced(),
-    stop() { stopped = true; }, get pending() { return waiting.size; } };
+    stop() { stopped = true; }, get pending() { return waiting.size; }, sizes: () => policy ? waiting.sizes() : null };
 }
 
 module.exports = { createReader, noticeKey };

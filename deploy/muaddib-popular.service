@@ -1,0 +1,49 @@
+[Unit]
+Description=MUAD'DIB weekly list of the most downloaded npm packages
+Documentation=https://github.com/DNSZLSK/muad-dib
+After=network-online.target
+Wants=network-online.target
+# Don't run while the auto-update is rewriting code on disk.
+After=muaddib-update.service
+
+[Service]
+Type=oneshot
+User=muaddib
+Group=muaddib
+WorkingDirectory=/opt/muaddib
+ExecStart=/usr/bin/node scripts/update-popular-packages.js
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=muaddib-popular
+
+
+Environment=NODE_ENV=production
+
+# One paced request at a time to the downloads API. Stay out of the
+# live monitor's way.
+Nice=10
+CPUWeight=50
+IOWeight=50
+
+# Writes only data/popular-npm.json. The scoped names are asked one by one:
+# a run takes up to a few hours.
+TimeoutStartSec=8h
+
+# Security hardening (parity with muaddib-scrape.service)
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/opt/muaddib/data
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=true
+LockPersonality=true
+RestrictRealtime=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

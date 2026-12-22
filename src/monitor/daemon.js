@@ -1161,7 +1161,7 @@ async function startMonitor(options, stats, dailyAlerts, recentlyScanned, downlo
   concurrencyAdjustHandle = setInterval(() => {
     if (!running) return;
     const current = getTargetConcurrency();
-    const { target, reason } = computeTarget(current, scanQueue.length, stats);
+    const { target, reason } = computeTarget(current, npmRuntime.backlogSize(scanQueue), stats);
     if (target !== current) {
       console.log(`[MONITOR] ADAPTIVE: concurrency ${current} → ${target} (${reason}, active=${getActiveWorkers()})`);
       setTargetConcurrency(target);
@@ -1307,7 +1307,7 @@ async function startMonitor(options, stats, dailyAlerts, recentlyScanned, downlo
     // package is often unpublished quickly, late drains lose the tarball.
     if (!npmReader?.draining && isSpillEnabled() &&
         Date.now() - lastSpillDrainTime >= SPILL_DRAIN_INTERVAL_MS &&
-        shouldDrain(pressureLevel, scanQueue.length, SPILL_DRAIN_THRESHOLD)) {
+        shouldDrain(pressureLevel, npmRuntime.backlogSize(scanQueue), SPILL_DRAIN_THRESHOLD)) {
       lastSpillDrainTime = Date.now();
       try {
         // Dedup against recentlyScanned (same key format as processQueueItem) AND
