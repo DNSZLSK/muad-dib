@@ -1,0 +1,10 @@
+[Unit]
+Description=MUAD'DIB weekly list of the most downloaded npm packages
+
+[Timer]
+OnCalendar=Mon *-*-* 02:00:00
+Persistent=true
+RandomizedDelaySec=30min
+
+[Install]
+WantedBy=timers.target

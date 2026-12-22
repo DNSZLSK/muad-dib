@@ -68,11 +68,35 @@ function handleInterrupt(queue, item, stats, disposition) {
   console.warn(`[MONITOR] INTERRUPTED: ${name}@${version || '?'} ${spilled ? 'spilled' : 'ledgered only'}`);
 }
 
+// What the load decisions (temporal checks, sandbox, concurrency) must read: with a scan order the
+// queue is short on purpose and the backlog waits in the reader.
+function backlogSize(queue) {
+  const owner = owners.get(queue);
+  return queue.length + (owner?.ordered ? owner.reader.pending : 0);
+}
+
+const LANE_LOG_MS = 10 * 60 * 1000;
+function recordLane(owner, item, started) {
+  if (!item._lane) return;
+  const s = owner.lanes[item._lane] ??= { n: 0, wait: 0, run: 0 };
+  s.n++;
+  if (item.seenAt) s.wait += started - item.seenAt;
+  s.run += Date.now() - started;
+  if (Date.now() - owner.lanesAt < LANE_LOG_MS) return;
+  const done = Object.entries(owner.lanes).map(([l, x]) =>
+    `${l}:${x.n}/${Math.round(x.run / x.n / 1000)}s/${Math.round(x.wait / x.n / 60000)}min`);
+  console.log(`[MONITOR] scan_lanes (scans/mean run/mean wait) ${done.join(' ')} waiting=${JSON.stringify(owner.reader.sizes())}`);
+  owner.lanes = {};
+  owner.lanesAt = Date.now();
+}
+
 async function runTask(queue, item, execute) {
   const owner = owners.get(queue);
   if (!owner || !item._decisionKey) return withNpmEvent(item, execute);
+  const started = Date.now();
   try {
     await withNpmEvent(item, execute);
+    recordLane(owner, item, started);
     if (!retrying.has(item) && !isSetAside(item)) owner.reader.ack(item);
   } catch (err) {
     owner.reader.release(item);
@@ -86,7 +110,8 @@ function attach(state, queue, stats, options = {}) {
   const { SOFT_BACKPRESSURE_THRESHOLD, realtimePrefetchHighRisk, pollNpmRss } = require('./ingestion');
   const { MAX_SCAN_QUEUE } = require('./scan-queue');
   const { spillLimit } = require('./spill');
-  const limit = options.limit || Math.min(MAX_SCAN_QUEUE, SOFT_BACKPRESSURE_THRESHOLD);
+  const policy = options.policy !== undefined ? options.policy : require('./scan-priority').loadPolicy();
+  const limit = options.limit || (policy ? policy.config.queueLimit : Math.min(MAX_SCAN_QUEUE, SOFT_BACKPRESSURE_THRESHOLD));
   const timers = new Set();
   let stopped = false, batchBusy = false, rssBusy = false;
   const reader = createReader({
@@ -115,7 +140,7 @@ function attach(state, queue, stats, options = {}) {
         .catch(err => console.warn('[MONITOR] npm_prefetch_error ' + err.message))
         .finally(() => { batchBusy = false; });
     },
-    ...options
+    ...options, policy
   });
 
   function schedule(fn, defaultMs) {
@@ -133,7 +158,7 @@ function attach(state, queue, stats, options = {}) {
   }
 
   const owner = {
-    reader, limit,
+    reader, limit, ordered: !!policy, lanes: {}, lanesAt: Date.now(),
     draining: !!options.draining,
     ready: () => !!options.draining && queue.length === 0 && !batchBusy && !rssBusy && reader.drained(),
     start() {
@@ -180,4 +205,4 @@ function enable(state, queue, stats) {
   }
 }
 
-module.exports = { attach, enable, admission, interrupt, handleInterrupt, runTask, snapshotItems };
+module.exports = { attach, enable, admission, interrupt, handleInterrupt, runTask, snapshotItems, backlogSize };

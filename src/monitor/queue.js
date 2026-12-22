@@ -1182,7 +1182,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
       FIRST_PUBLISH_SANDBOX_ENABLED &&
       isFirstPublishHighRisk(cacheTrigger, npmRegistryMeta) &&
       isSandboxEnabled() && sandboxAvailable &&
-      scanQueue.length < FIRST_PUBLISH_SANDBOX_MAX_QUEUE;
+      require('./npm-reader-runtime').backlogSize(scanQueue) < FIRST_PUBLISH_SANDBOX_MAX_QUEUE;
 
     // Would-be CLEAN verdicts on an archive that is not proven to be this release.
     const inconclusiveIdentity = (sandboxResult = null) => {
@@ -1462,7 +1462,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
         // T2:  conditional sandbox — same score gate AND queue < 50.
         let sandboxResult = null;
         const shouldSandbox = !skipSandboxLargePackage && isSandboxEnabled() && sandboxAvailable &&
-          computeSandboxGate(tier, riskScore, scanQueue.length, SANDBOX_SCORE_THRESHOLD);
+          computeSandboxGate(tier, riskScore, require('./npm-reader-runtime').backlogSize(scanQueue), SANDBOX_SCORE_THRESHOLD);
 
         // Waste-cut: skip the sandbox (run AND defer) when re-running it yields no new
         // verdict — a memory match the webhook would suppress anyway (dominant cost:
@@ -2274,7 +2274,7 @@ async function resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, 
           if (!admitBurstExtra(recent, {
             parent: item, parentScripts: npmInfo.scripts, isBurst,
             established: isEstablishedPackage(item._npmInfo || npmInfo),
-            queueLength: scanQueue.length,
+            queueLength: require('./npm-reader-runtime').backlogSize(scanQueue),
           })) continue;
           enqueueScan(scanQueue, {
             _npmSeq: item._npmSeq,
@@ -2391,7 +2391,7 @@ async function resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, 
   let maintainerResult = null;
 
   const TEMPORAL_LOAD_SHED_THRESHOLD = 2000;
-  const skipTemporal = item.fastTrack || scanQueue.length > TEMPORAL_LOAD_SHED_THRESHOLD;
+  const skipTemporal = item.fastTrack || require('./npm-reader-runtime').backlogSize(scanQueue) > TEMPORAL_LOAD_SHED_THRESHOLD;
   if (item.ecosystem === 'npm' && !skipTemporal) {
     // Run all 4 temporal checks in parallel — each is independent.
     // AST diff alone consumes 5 HTTP semaphore slots per package (2 tarball downloads + 3 metadata).
@@ -2409,7 +2409,7 @@ async function resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, 
     maintainerResult = maintRes.status === 'fulfilled' ? maintRes.value : null;
   } else if (skipTemporal && item.ecosystem === 'npm' && !item.fastTrack) {
     stats.temporalLoadShed = (stats.temporalLoadShed || 0) + 1; // P2.2: count the coverage degradation
-    console.log(`[MONITOR] TEMPORAL LOAD-SHED: ${item.name}@${item.version} (queue=${scanQueue.length} > ${TEMPORAL_LOAD_SHED_THRESHOLD})`);
+    console.log(`[MONITOR] TEMPORAL LOAD-SHED: ${item.name}@${item.version} (queue=${require('./npm-reader-runtime').backlogSize(scanQueue)} > ${TEMPORAL_LOAD_SHED_THRESHOLD})`);
   }
 
   // Abort check: if timeout fired during temporal checks, skip the expensive scan
