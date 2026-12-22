@@ -494,8 +494,9 @@ function saveTarballCacheIndex() {
   }
 }
 
-function tarballCacheKey(name, version) {
-  return `${sanitizePackageName(name)}-${sanitizePackageName(version || 'unknown')}`;
+function tarballCacheKey(name, version, ecosystem = 'npm') {
+  const id = require('node:crypto').createHash('sha256').update(JSON.stringify([ecosystem, name, version])).digest('hex');
+  return `${sanitizePackageName(name).slice(0, 72)}-${sanitizePackageName(version || 'unknown').slice(0, 48)}-${id}`;
 }
 
 function tarballCachePath(key) {
@@ -510,9 +511,9 @@ function tarballCachePath(key) {
  * @param {string} reason - Why cached (ioc_match, typosquat_signal, first_publish)
  * @param {number} retentionDays - How many days to retain
  */
-function cacheTarball(name, version, sourcePath, reason, retentionDays) {
+function cacheTarball(name, version, sourcePath, reason, retentionDays, ecosystem = 'npm') {
   const index = loadTarballCacheIndex();
-  const key = tarballCacheKey(name, version);
+  const key = tarballCacheKey(name, version, ecosystem);
   const destPath = tarballCachePath(key);
 
   if (!fs.existsSync(TARBALL_CACHE_DIR)) {
@@ -1140,6 +1141,8 @@ function appendScanLedger(e) {
       // Incompleteness contract (architecture lot 1): only written when the scan
       // was INCONCLUSIVE, same lean-ledger rule as isBurstExtra. No routing change.
       ...(e.analysisStatus === 'INCONCLUSIVE' ? { analysisStatus: 'INCONCLUSIVE' } : {}),
+      // Why the scanned archive could not be tied to the requested release (artifact-identity.js).
+      ...(e.identity ? { identity: String(e.identity) } : {}),
       // Evaluation random sample (lot 7): every ledger outcome of a drawn package@version
       // carries it, captured or not (timeout, error, size skip, dropped, spilled), so the
       // sample's non-captured part is visible. The denominator is the drawn versions that

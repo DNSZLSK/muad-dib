@@ -26,7 +26,7 @@ async function atoFlags(name, version, latest) {
   const queueMod = require('../../src/monitor/queue.js');
   const queue = [];
   const item = {
-    name, version, ecosystem: 'npm', tarballUrl: `https://registry.example/${name}-${version}.tgz`,
+    name, version, ecosystem: 'npm', integrity: null, tarballUrl: `https://registry.example/${name}-${version}.tgz`,
     _npmInfo: {
       version, latestTagVersion: latest, recentWindowCount: 1, scripts: {},
       recentVersions: [{ version: '0.0.1', tarball: `https://registry.example/${name}-0.0.1.tgz`, scripts: {} }],

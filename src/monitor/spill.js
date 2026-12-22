@@ -66,7 +66,7 @@ const DEFAULT_MAX_ENTRIES = 200_000;
 // Fields persisted per item — everything re-enqueue + protection need, nothing
 // else (bounded line size ≈ 150-250 bytes).
 const SPILL_FIELDS = [
-  'name', 'version', 'ecosystem', 'tarballUrl',
+  'name', 'version', 'ecosystem', 'tarballUrl', 'integrity',
   'firstPublish', 'isIOCMatch', 'isBurst', 'atoSignal', 'isATOBurstExtra',
   // Phase C: without persisting the retry counter, every re-spill restarted
   // at 0 — an attacker whose package triggers an EMERGENCY on every scan

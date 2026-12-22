@@ -138,9 +138,9 @@ function createReader({ file, queue, stats, limit = 30000, spillMax = 200000,
   // Other producers share the same admission limit. Journal an overflow
   // before returning to their caller, without retaining full packuments.
   function defer(item) {
-    const { name, version, ecosystem, tarballUrl, unpackedSize, isIOCMatch,
+    const { name, version, ecosystem, tarballUrl, integrity, unpackedSize, isIOCMatch,
       isBurst, isATOBurstExtra, atoSignal, firstPublish, _npmSeq } = item;
-    const task = { name, version, ecosystem, tarballUrl, unpackedSize, isIOCMatch,
+    const task = { name, version, ecosystem, tarballUrl, integrity, unpackedSize, isIOCMatch,
       isBurst, isATOBurstExtra, atoSignal, firstPublish, _npmSeq, _npmSource: item._npmSource };
     const e = { key: randomUUID(), name, version, ecosystem, outcome: 'spilled' };
     if (waiting.size >= spillMax) {

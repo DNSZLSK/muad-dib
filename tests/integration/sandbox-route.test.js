@@ -36,6 +36,7 @@ function runSandboxRouteTests() {
     try {
       fs.mkdirSync(path.join(work, 'package'), { recursive: true });
       fs.writeFileSync(path.join(work, 'package', 'package.json'), JSON.stringify({ name: pkg, version: '1.0.0' }));
+      if (ecosystem === 'pypi') fs.writeFileSync(path.join(work, 'package', 'PKG-INFO'), `Name: ${pkg}\nVersion: 1.0.0\n`);
       fs.writeFileSync(path.join(work, 'package', 'index.js'), 'module.exports = 1;\n');
       execFileSync('tar', ['czf', 'fixture.tgz', 'package'], { cwd: work });
       const data = { threats: [{ type: 'prototype_pollution', severity: 'HIGH', file: 'index.js', message: 'fixture' }], summary: { total: 1, critical: 0, high: 1, medium: 0, low: 0, riskScore: 45 } };
@@ -48,13 +49,14 @@ function runSandboxRouteTests() {
         sb.runSandbox = async () => { console.log('SANDBOX RAN'); return { score: 0, severity: 'CLEAN', findings: [], all_runs: [{}] }; };
         const state = require(${src('monitor/state.js')});
         const queue = require(${src('monitor/queue.js')});
-        const cache = state.tarballCachePath(state.tarballCacheKey(${JSON.stringify(pkg)}, '1.0.0'));
+        const cache = state.tarballCachePath(state.tarballCacheKey(${JSON.stringify(pkg)}, '1.0.0', ${JSON.stringify(ecosystem)}));
         fs.mkdirSync(path.dirname(cache), { recursive: true });
         fs.copyFileSync(process.argv[1], cache);
+        const integrity = 'sha256-' + require('crypto').createHash('sha256').update(fs.readFileSync(cache)).digest('base64');
         const stats = { scanned: 0, clean: 0, suspect: 0, errors: 0, suspectByTier: { t1: 0, t1a: 0, t1b: 0, t2: 0, t3: 0 },
           errorsByType: { too_large: 0, tar_failed: 0, archive_failed: 0, unsupported_format: 0, http_error: 0, timeout: 0, static_timeout: 0, other: 0 },
           totalTimeMs: 0, mlFiltered: 0, lastReportTime: Date.now() };
-        queue.scanPackage(${JSON.stringify(pkg)}, '1.0.0', ${JSON.stringify(ecosystem)}, 'http://127.0.0.1:1/x-1.0.0.tgz', {}, stats, [], new Set(), new Map(), [], ${sandboxAvailable})
+        queue.scanPackage(${JSON.stringify(pkg)}, '1.0.0', ${JSON.stringify(ecosystem)}, 'http://127.0.0.1:1/x-1.0.0.tgz', { integrity }, stats, [], new Set(), new Map(), [], ${sandboxAvailable})
           .then(() => { const d = require(${src('monitor/deferred-sandbox.js')});
             console.log('DEFERRED ' + JSON.stringify(d.getDeferredQueue().map(i => i.name)));
             console.log('STATS ' + JSON.stringify({ na: stats.sandboxNotApplicable || 0, deferred: stats.sandboxDeferred || 0 }));

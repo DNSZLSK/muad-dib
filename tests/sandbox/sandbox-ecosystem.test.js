@@ -65,6 +65,7 @@ function runSandboxEcosystemTests() {
         const work = path.join(base, `scan-${ecosystem}-${tier}`);
         fs.mkdirSync(path.join(work, 'package'), { recursive: true });
         fs.writeFileSync(path.join(work, 'package', 'package.json'), '{"name":"twin-pkg","version":"1.0.0"}');
+        if (ecosystem === 'pypi') fs.writeFileSync(path.join(work, 'package', 'PKG-INFO'), `Name: twin-pkg\nVersion: 1.0.0\n`);
         fs.writeFileSync(path.join(work, 'package', 'index.js'), 'module.exports = 1;\n');
         execFileSync('tar', ['czf', 'fixture.tgz', 'package'], { cwd: work });
         const threats = tier === '1a'
@@ -81,13 +82,14 @@ function runSandboxEcosystemTests() {
           sb.runSandbox = async (n, o) => { console.log('RUN ' + n + '@' + o.version); return { score: 0, severity: 'CLEAN', findings: [], raw_report: null, suspicious: false }; };
           const state = require(${src('monitor/state.js')});
           const queue = require(${src('monitor/queue.js')});
-          const cache = state.tarballCachePath(state.tarballCacheKey('twin-pkg', '1.0.0'));
+          const cache = state.tarballCachePath(state.tarballCacheKey('twin-pkg', '1.0.0', ${JSON.stringify(ecosystem)}));
           fs.mkdirSync(path.dirname(cache), { recursive: true });
           fs.copyFileSync(process.argv[1], cache);
+          const integrity = 'sha256-' + require('crypto').createHash('sha256').update(fs.readFileSync(cache)).digest('base64');
           const stats = { scanned: 0, clean: 0, suspect: 0, errors: 0, suspectByTier: { t1: 0, t1a: 0, t1b: 0, t2: 0, t3: 0 },
             errorsByType: { too_large: 0, tar_failed: 0, archive_failed: 0, unsupported_format: 0, http_error: 0, timeout: 0, static_timeout: 0, other: 0 },
             totalTimeMs: 0, mlFiltered: 0, lastReportTime: Date.now() };
-          queue.scanPackage('twin-pkg', '1.0.0', ${JSON.stringify(ecosystem)}, 'http://127.0.0.1:1/twin-pkg-1.0.0.tgz', {}, stats, [], new Set(), new Map(), [], true)
+          queue.scanPackage('twin-pkg', '1.0.0', ${JSON.stringify(ecosystem)}, 'http://127.0.0.1:1/twin-pkg-1.0.0.tgz', { integrity }, stats, [], new Set(), new Map(), [], true)
             .then(() => { console.log('QUEUE ' + JSON.stringify(require(${src('monitor/deferred-sandbox.js')}).getDeferredQueue().map(i => i.name))); process.exit(0); },
               (e) => { console.log('FAIL ' + e.message); process.exit(1); });`;
         const env = { ...process.env,

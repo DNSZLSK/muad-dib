@@ -272,6 +272,7 @@ async function runScanQueueCapTests() {
     const stats = {};
     const logs = [];
     const origLog = console.log;
+    item.integrity = null; // Already resolved. Stop before download.
     const signal = abortAfterShedDecision();
     console.log = (...a) => logs.push(a.join(' '));
     try {
