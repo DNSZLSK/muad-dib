@@ -330,6 +330,7 @@ async function runNpmRegistryTests() {
     try {
       await withMockedFetch(_mockFetchTrackingDownloads(state, 5), async (getPackageMetadata) => {
         const result = await getPackageMetadata('backed-off-pkg');
+        assert(result.weekly_downloads === null, '429 must not look like a measured zero');
         assert(result !== null, 'metadata still returned (packument host not backed off)');
         assert(state.downloadsHit === false, 'downloads fetch skipped while api.npmjs.org is backed off');
       });

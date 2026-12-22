@@ -584,14 +584,16 @@ function runMLFeatureExtractorTests() {
     assert(features.has_tests === 1, `has_tests should be 1, got ${features.has_tests}`);
   });
 
-  test('extractFeatures: enriched features default to 0 when npmRegistryMeta absent', () => {
+  test('extractFeatures: unknown downloads stay distinct from measured zero', () => {
     const result = {
       threats: [],
       summary: { total: 0, critical: 0, high: 0, medium: 0, low: 0, riskScore: 0 }
     };
     const features = extractFeatures(result, {});
     assert(features.package_age_days === 0, `package_age_days should default to 0`);
-    assert(features.weekly_downloads === 0, `weekly_downloads should default to 0`);
+    assert(features.weekly_downloads === null, 'absent downloads must stay unknown');
+    assert(extractFeatures(result, { npmRegistryMeta: { weekly_downloads: 0 } }).weekly_downloads === 0,
+      'measured zero must stay zero');
     assert(features.version_count === 0, `version_count should default to 0`);
     assert(features.has_repository === 0, `has_repository should default to 0`);
     assert(features.readme_size === 0, `readme_size should default to 0`);

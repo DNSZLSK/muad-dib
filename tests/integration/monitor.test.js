@@ -9424,13 +9424,13 @@ async function runMonitorTests() {
   await asyncTest('MONITOR: checkTrustedDepDiff returns empty for same deps', async () => {
     // The function catches all errors gracefully, so passing a fake package name
     // that returns 404 should return empty findings.
-    const findings = await checkTrustedDepDiff('__nonexistent_test_pkg__', '1.0.0');
+    const findings = await checkTrustedDepDiff('__nonexistent_test_pkg__', '1.0.0', 50001);
     assert(Array.isArray(findings), 'Should return an array');
     assert(findings.length === 0, `Should return empty on HTTP error (graceful fallback), got ${findings.length}`);
   });
 
   await asyncTest('MONITOR: checkTrustedDepDiff returns empty on network error (graceful fallback)', async () => {
-    const findings = await checkTrustedDepDiff('__network_error_test_pkg_xyz__', '99.99.99');
+    const findings = await checkTrustedDepDiff('__network_error_test_pkg_xyz__', '99.99.99', 50001);
     assert(Array.isArray(findings), 'Should return an array');
     assert(findings.length === 0, `Should return empty findings on error, got ${findings.length}`);
   });
@@ -9499,10 +9499,10 @@ async function runMonitorTests() {
     };
     try {
       process.env.MUADDIB_NO_REGISTRY_FETCH = '1';
-      const off = await scanTrustedDepDiff(tmp, { monitorMode: true });
+      const off = await scanTrustedDepDiff(tmp, { monitorMode: true, npmRegistryMeta: { weekly_downloads: 50001 } });
       assert(calls === 0 && off.length === 0, `offline: expected no request, got ${calls}`);
       delete process.env.MUADDIB_NO_REGISTRY_FETCH;
-      await scanTrustedDepDiff(tmp, { monitorMode: true });
+      await scanTrustedDepDiff(tmp, { monitorMode: true, npmRegistryMeta: { weekly_downloads: 50001 } });
       assert(calls > 0, 'online (negative control): the scanner must try the registry');
     } finally {
       https.get = origGet;

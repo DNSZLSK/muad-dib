@@ -1509,7 +1509,8 @@ function extractFeatures(result, meta) {
   // --- Enriched registry/package metadata (Phase 2a) ---
   const npmMeta = (meta && meta.npmRegistryMeta) || {};
   features.package_age_days = npmMeta.age_days || 0;
-  features.weekly_downloads = npmMeta.weekly_downloads || 0;
+  // Preserve missingness in the training record. Numeric imputation belongs to the model.
+  features.weekly_downloads = npmMeta.weekly_downloads ?? null;
   features.version_count = npmMeta.version_count || 0;
   features.author_package_count = npmMeta.author_package_count || 0;
   features.has_repository = npmMeta.has_repository ? 1 : 0;

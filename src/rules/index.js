@@ -3533,15 +3533,25 @@ const RULES = {
   // Trusted dependency diff detections (monitor-only)
   trusted_new_unknown_dependency: {
     id: 'MUADDIB-TRUSTED-001',
-    name: 'Trusted Package Added Unknown Dependency',
+    name: 'Trusted Package Added Recently Created Dependency',
     severity: 'CRITICAL',
     confidence: 'high',
     domain: 'author',
-    description: 'Un package TRUSTED (>50k downloads/semaine) a ajoute une nouvelle dependance inconnue ou tres recente (<7 jours) — indicateur de compromission de compte mainteneur (supply-chain attack type axios/plain-crypto-js).',
+    description: 'Un package TRUSTED (>50k downloads/semaine) a ajoute une dependance creee il y a moins de 7 jours (risque de compromission du mainteneur).',
     references: [
       'https://attack.mitre.org/techniques/T1195.002/',
       'https://blog.sonatype.com/malicious-npm-packages-targeting-popular-libraries'
     ],
+    mitre: 'T1195.002'
+  },
+  trusted_dependency_age_unknown: {
+    id: 'MUADDIB-TRUSTED-003',
+    name: 'Trusted Package Dependency Age Unavailable',
+    severity: 'MEDIUM',
+    confidence: 'low',
+    domain: 'author',
+    description: 'Un package TRUSTED (>50k downloads/semaine) a ajoute une dependance dont la date de creation est indisponible.',
+    references: ['https://attack.mitre.org/techniques/T1195.002/'],
     mitre: 'T1195.002'
   },
   trusted_new_dependency: {

@@ -60,7 +60,7 @@ function runMLPipelineTests() {
     assert(typeof record.threat_density === 'number', `threat_density should be a number`);
   });
 
-  test('ML pipeline: enriched features default to 0 when absent', () => {
+  test('ML pipeline: absent downloads remain unknown in training records', () => {
     const result = {
       threats: [],
       summary: { total: 0, critical: 0, high: 0, medium: 0, low: 0, riskScore: 0 }
@@ -73,7 +73,9 @@ function runMLPipelineTests() {
     });
 
     assert(record.package_age_days === 0, `package_age_days should default to 0`);
-    assert(record.weekly_downloads === 0, `weekly_downloads should default to 0`);
+    assert(record.weekly_downloads === null, 'missing downloads must stay unknown');
+    const zero = buildTrainingRecord(result, { npmRegistryMeta: { weekly_downloads: 0 } });
+    assert(zero.weekly_downloads === 0, 'measured zero must stay zero');
     assert(record.version_count === 0, `version_count should default to 0`);
     assert(record.has_repository === 0, `has_repository should default to 0`);
     assert(record.readme_size === 0, `readme_size should default to 0`);
