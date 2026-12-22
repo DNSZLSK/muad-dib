@@ -34,9 +34,9 @@
  * node_modules. It only runs when explicitly enabled via
  *   options.trustedDepDiff === true  OR
  *   options.monitorMode === true
- * Requires a measured weekly download count above the popularity threshold.
- * Only a verified age below seven days qualifies for TRUSTED-001. Established
- * dependencies and unavailable ages are contextual findings.
+ * Applies to every package, whatever its downloads. Only a verified age below
+ * seven days qualifies for TRUSTED-001. Established dependencies and unavailable
+ * ages are contextual findings.
  */
 
 const fs = require('fs');
@@ -82,20 +82,13 @@ function httpsGet(url, timeoutMs = 30_000) {
 }
 
 /**
- * Diagnostics stay outside the findings array so they cannot affect scoring.
+ * Dependencies added since the previous published version, with their age.
  *
  * @param {string} name - Package name
  * @param {string} newVersion - Newly published version
- * @param {number} weeklyDownloads - Host downloads from the registry metadata
  * @returns {Promise<Array>} findings (empty on error or no new deps)
  */
-async function checkDepDiff(name, newVersion, weeklyDownloads) {
-  const { POPULAR_THRESHOLD } = require('../monitor/classify.js');
-  if (!Number.isSafeInteger(weeklyDownloads) || weeklyDownloads < 0) {
-    console.log(`[SCANNER] trusted_check_skipped: downloads_inconnus package=${name}@${newVersion}`);
-    return [];
-  }
-  if (weeklyDownloads <= POPULAR_THRESHOLD) return [];
+async function checkDepDiff(name, newVersion) {
   const findings = [];
   try {
     // Route through the shared http-limiter (concurrency + token bucket + 429
@@ -223,7 +216,7 @@ async function scanTrustedDepDiff(targetPath, options = {}) {
 
   if (!name || !version) return [];
 
-  return await checkDepDiff(name, version, options.npmRegistryMeta?.weekly_downloads);
+  return await checkDepDiff(name, version);
 }
 
 module.exports = {

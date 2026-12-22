@@ -1175,7 +1175,7 @@ const PLAYBOOKS = {
     'Le payload peut etre injecte dynamiquement ou lors d\'une mise a jour. Installer avec --ignore-scripts. Supprimer le package.',
 
   trusted_new_unknown_dependency:
-    'CRITIQUE: Package populaire (TRUSTED) a ajoute une dependance creee il y a moins de 7 jours. ' +
+    'CRITIQUE: Package ayant ajoute une dependance creee il y a moins de 7 jours. ' +
     'Indicateur de compromission de compte mainteneur (supply-chain attack). Bloquer la mise a jour. ' +
     'Verifier le changelog, les commits recents, et contacter le mainteneur. Inspecter la nouvelle dependance.',
 
@@ -1183,7 +1183,7 @@ const PLAYBOOKS = {
     'Age indisponible. Verifier la date de creation de la dependance dans le registre npm.',
 
   trusted_new_dependency:
-    'HAUTE: Package populaire (TRUSTED) a ajoute une nouvelle dependance connue. ' +
+    'HAUTE: Package ayant ajoute une nouvelle dependance connue. ' +
     'Verifier le changelog et la legitimite de l\'ajout. Pas de blocage immediat mais surveillance renforcee.',
 
   // v2.10.89: Security review findings (apr-2026)

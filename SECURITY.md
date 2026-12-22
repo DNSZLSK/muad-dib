@@ -432,10 +432,11 @@ The sandbox simulates CI environments by setting: `CI=true`, `GITHUB_ACTIONS=tru
 
 | Rule ID | Name | Severity | Notes |
 |---------|------|----------|-------|
-| MUADDIB-TRUSTED-001 | Trusted Package Added Unknown Dependency | CRITICAL | New dep < 7 days old on popular package (HC type) |
-| MUADDIB-TRUSTED-002 | Trusted Package Added New Dependency | HIGH | Known dep added to popular package |
+| MUADDIB-TRUSTED-001 | Trusted Package Added Recently Created Dependency | CRITICAL | New dep created less than 7 days ago (HC type) |
+| MUADDIB-TRUSTED-002 | Trusted Package Added New Dependency | MEDIUM | Known dep added since the previous version |
+| MUADDIB-TRUSTED-003 | Trusted Package Dependency Age Unavailable | MEDIUM | Added dep whose creation date is unavailable (context) |
 
-These rules apply only in monitor mode to packages with >= 50,000 weekly downloads. A CRITICAL finding bypasses the TRUSTED fast-track and routes the package to full scan + sandbox.
+These rules apply only in monitor mode, whatever the downloads of the package. A CRITICAL finding bypasses the TRUSTED fast-track and routes the package to full scan + sandbox.
 
 ### Paranoid Mode Rules
 
