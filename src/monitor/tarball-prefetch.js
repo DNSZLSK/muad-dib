@@ -150,7 +150,7 @@ function schedulePrefetch(items, opts = {}) {
   for (const item of items || []) {
     if (!_eligible(item)) { skipped++; continue; }
 
-    const key = d.tarballCacheKey(item.name, item.version);
+    const key = d.tarballCacheKey(item.name, item.version, item.ecosystem);
     if (_inFlightKeys.has(key)) { skipped++; continue; } // already pending/active this session
 
     if (_pending.length + _active >= maxInflight) {
@@ -165,6 +165,7 @@ function schedulePrefetch(items, opts = {}) {
       name: item.name,
       version: item.version,
       tarballUrl: item.tarballUrl,
+      integrity: item.integrity, ecosystem: item.ecosystem,
       reason: item._cacheTrigger.reason,
       retentionDays: item._cacheTrigger.retentionDays,
       key,
@@ -200,6 +201,7 @@ async function _runTask(task) {
   // "Already cached" probe lives here (off the synchronous ingestion path).
   try {
     if (fs.existsSync(d.tarballCachePath(key))) {
+      await require('./artifact-identity').verifyBytes(d.tarballCachePath(key), task.integrity);
       if (stats) stats.prefetchAlreadyCached = (stats.prefetchAlreadyCached || 0) + 1;
       return;
     }
@@ -209,7 +211,8 @@ async function _runTask(task) {
   await d.acquireRegistrySlot();
   try {
     await d.downloadToFile(tarballUrl, tmp);
-    d.cacheTarball(name, version, tmp, reason, retentionDays);
+    await require('./artifact-identity').verifyBytes(tmp, task.integrity);
+    d.cacheTarball(name, version, tmp, reason, retentionDays, task.ecosystem);
     if (stats) stats.prefetchCaptured = (stats.prefetchCaptured || 0) + 1;
   } catch (err) {
     // Best-effort: a miss here just means the scan path downloads later (or the

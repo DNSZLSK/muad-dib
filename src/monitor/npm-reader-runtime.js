@@ -23,9 +23,12 @@
 const owners = new WeakMap();
 const retrying = new WeakSet();
 const { withNpmEvent } = require('../shared/npm-event-key');
+const { isSetAside, setAsideItems } = require('./pypi-release-retry');
 
 function snapshotItems(queue) {
-  return owners.has(queue) ? queue.filter(item => !item._decisionKey) : queue;
+  const aside = setAsideItems(queue);
+  const items = aside.length ? aside.concat(queue) : queue;
+  return owners.has(queue) ? items.filter(item => !item._decisionKey) : items;
 }
 
 function interrupt(queue, item, interrupted = true) {
@@ -70,7 +73,7 @@ async function runTask(queue, item, execute) {
   if (!owner || !item._decisionKey) return withNpmEvent(item, execute);
   try {
     await withNpmEvent(item, execute);
-    if (!retrying.has(item)) owner.reader.ack(item);
+    if (!retrying.has(item) && !isSetAside(item)) owner.reader.ack(item);
   } catch (err) {
     owner.reader.release(item);
     throw err;

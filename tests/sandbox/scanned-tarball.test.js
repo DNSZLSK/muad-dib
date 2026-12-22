@@ -236,12 +236,13 @@ function runScannedTarballTests() {
           const cache = state.tarballCachePath(state.tarballCacheKey('fp-clean', '1.0.0'));
           fs.mkdirSync(path.dirname(cache), { recursive: true });
           fs.copyFileSync(process.argv[1], cache);
+          const integrity = 'sha256-' + require('crypto').createHash('sha256').update(fs.readFileSync(cache)).digest('base64');
           const stats = { scanned: 0, clean: 0, suspect: 0, errors: 0,
             suspectByTier: { t1: 0, t1a: 0, t1b: 0, t2: 0, t3: 0 },
             errorsByType: { too_large: 0, tar_failed: 0, archive_failed: 0, unsupported_format: 0, http_error: 0, timeout: 0, static_timeout: 0, other: 0 },
             totalTimeMs: 0, mlFiltered: 0, lastReportTime: Date.now() };
           const meta = ${scenario.tier === 'first-publish' ? "{ _cacheTrigger: { shouldCache: true, reason: 'first_publish', retentionDays: 7 } }" : '{}'};
-          queue.scanPackage('fp-clean', '1.0.0', 'npm', 'http://127.0.0.1:1/fp-clean-1.0.0.tgz', meta, stats, [], new Set(), new Map(), [], true)
+          queue.scanPackage('fp-clean', '1.0.0', 'npm', 'http://127.0.0.1:1/fp-clean-1.0.0.tgz', { ...meta, integrity }, stats, [], new Set(), new Map(), [], true)
             .then(() => { console.log('STATS ' + JSON.stringify(stats)); console.log('QUEUE ' + JSON.stringify(require(${src('monitor/deferred-sandbox.js')}).getDeferredQueue().map(i => i.name + '@' + i.version))); process.exit(stats.errors ? 1 : 0); }, (e) => { console.log('FAIL ' + e.message); process.exit(1); });`;
         const env = { ...process.env,
           MUADDIB_ARCHIVE_DIR: path.join(work, 'archive'),

@@ -49,6 +49,7 @@ async function runTarballPrefetchTests() {
   function item(over = {}) {
     return {
       name: 'leo-sdk',
+      integrity: 'sha512-' + require('crypto').createHash('sha512').update('FAKE_TGZ_BYTES').digest('base64'),
       version: '6.0.19',
       ecosystem: 'npm',
       tarballUrl: 'https://registry.npmjs.org/leo-sdk/-/leo-sdk-6.0.19.tgz',
@@ -121,7 +122,7 @@ async function runTarballPrefetchTests() {
   await asyncTest('skips download when the tarball is already cached on disk', async () => {
     prefetch._reset();
     const d = makeDeps();
-    fs.writeFileSync(d.tarballCachePath('leo-sdk-6.0.19'), 'PREEXISTING');
+    fs.writeFileSync(d.tarballCachePath('leo-sdk-6.0.19'), 'FAKE_TGZ_BYTES');
     const stats = {};
     prefetch.schedulePrefetch([item()], { deps: d, stats });
     await prefetch._drain();

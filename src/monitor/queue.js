@@ -29,6 +29,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const { Worker } = require('worker_threads');
+const { verifyBytes, verifyManifest } = require('./artifact-identity');
 const { runSandbox, tryAcquireSandboxSlot } = require('../sandbox/index.js');
 const { sendWebhook } = require('../webhook.js');
 // queue.js has its own destructured sendWebhook reference (IOC-fallback + temporal
@@ -110,6 +111,7 @@ const {
 
 // From ./ingestion.js
 const { getNpmLatestTarball, getPyPITarballUrl, isPrereleaseVersion } = require('./ingestion.js');
+const { setAside } = require('./pypi-release-retry.js');
 const { enqueueScan, dequeueScan, shouldPullNewest } = require('./scan-queue.js');
 const { admitBurstExtra, isEstablishedPackage } = require('./burst-extras.js');
 
@@ -432,7 +434,8 @@ function recordTrainingSample(result, params) {
       score: (result.summary && typeof result.summary.riskScore === 'number') ? result.summary.riskScore : null,
       tier: params.tier,
       maxSeverity: result.summary ? result.summary.riskLevel : null,
-      analysisStatus: result.summary ? result.summary.analysisStatus : undefined,
+      analysisStatus: result._identityIssue ? 'INCONCLUSIVE' : (result.summary ? result.summary.analysisStatus : undefined),
+      identity: result._identityIssue,
       types: [...new Set((result.threats || []).map(t => t.type))],
       sandbox: params.sandboxResult ? 'run' : 'none',
       source: 'scan',
@@ -834,7 +837,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
       console.log(`[MONITOR] SIZE_REJECT: ${name}@${version} — metadata size ${(metaSize / 1024 / 1024).toFixed(1)}MB exceeds ${(MAX_TARBALL_SIZE / 1024 / 1024).toFixed(0)}MB limit (skipped without download)`);
       stats.scanned++;
       stats.totalTimeMs += Date.now() - startTime;
-      return;
+      return { scanFailed: 'archive too large', unclassified: true };
     }
 
     // Pick the local filename extension from the URL so adm-zip / tar both
@@ -851,13 +854,15 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
     }
 
     // Layer 3: Check tarball cache before downloading
-    const cacheKey = tarballCacheKey(name, version);
+    const cacheKey = tarballCacheKey(name, version, ecosystem);
     const cachedPath = tarballCachePath(cacheKey);
     let usedCache = false;
 
     if (version && fs.existsSync(cachedPath)) {
       try {
         fs.copyFileSync(cachedPath, tgzPath);
+        // Verify the private copy, including on hits from the prefetcher.
+        await verifyBytes(tgzPath, meta.integrity);
         usedCache = true;
         console.log(`[MONITOR] TARBALL CACHE HIT: ${name}@${version}`);
         stats.tarballCacheHits = (stats.tarballCacheHits || 0) + 1;
@@ -873,15 +878,6 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
       } finally {
         releaseRegistrySlot();
       }
-
-      // Layer 3: Cache tarball for high-risk packages
-      if (cacheTrigger) {
-        try {
-          cacheTarball(name, version, tgzPath, cacheTrigger.reason, cacheTrigger.retentionDays);
-        } catch (err) {
-          console.warn(`[MONITOR] TARBALL CACHE: write failed for ${name}@${version}: ${err.message}`);
-        }
-      }
     }
 
     // Check downloaded size
@@ -890,10 +886,33 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
       console.log(`[MONITOR] SKIP: ${name}@${version} — tarball too large (${(fileSize / 1024 / 1024).toFixed(1)}MB)`);
       stats.scanned++;
       stats.totalTimeMs += Date.now() - startTime;
-      return;
+      return { scanFailed: 'archive too large', unclassified: true };
     }
-    // Only a tarball within the scan size bound is ever kept for evaluation.
-    evalCapture.tgzPath = tgzPath;
+    // The publisher controls the archive, so an identity failure never stops the scan:
+    // it is recorded, findings are kept, and the release cannot end up CLEAN.
+    let identityIssue = null;
+    let bytesVerified = usedCache;
+    const flagIdentity = err => {
+      if (err?.code !== 'ARTIFACT_IDENTITY') throw err;
+      identityIssue = identityIssue || err.reason;
+      console.warn(`[MONITOR] artifact_unverified package=${name}@${version} reason=${err.reason}`);
+    };
+    if (!usedCache) {
+      try { await verifyBytes(tgzPath, meta.integrity); bytesVerified = true; } catch (err) { flagIdentity(err); }
+    }
+    const checkIdentity = dir => {
+      try { verifyManifest(dir, ecosystem, name, version); } catch (err) { flagIdentity(err); }
+      // Unverified bytes are scanned but never stored under this release's name.
+      if (!bytesVerified) return;
+      evalCapture.tgzPath = tgzPath;
+      if (!usedCache && cacheTrigger) {
+        try {
+          cacheTarball(name, version, tgzPath, cacheTrigger.reason, cacheTrigger.retentionDays, ecosystem);
+        } catch (err) {
+          console.warn(`[MONITOR] TARBALL CACHE: write failed for ${name}@${version}: ${err.message}`);
+        }
+      }
+    };
 
     // C1: Size cap — skip full scan for large packages (>10MB unpacked).
     // Malware payloads are tiny (<1MB); 10MB has 10x safety margin.
@@ -921,6 +940,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
           const _crumb = beginOp('extract:quickscan', { name, version, unpackedSizeMb: Math.round(unpackedSize / 1024 / 1024) });
           try { extractReport = await extractGated(tgzPath, tmpDir, fileSize); } finally { endOp(_crumb); }
           extractedDir = extractReport.dir;
+          checkIdentity(extractedDir);
 
           const [pkgThreats, shellThreats] = await Promise.all([
             scanPackageJson(extractedDir),
@@ -929,7 +949,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
           // A hostile archive member (HIGH) forces the full scan below.
           const quickThreats = [...pkgThreats, ...shellThreats, ...extractionFindings(extractReport)];
 
-          bypassQuickScan = quickThreats.some(t =>
+          bypassQuickScan = identityIssue !== null || quickThreats.some(t =>
             t.severity === 'CRITICAL' || t.severity === 'HIGH'
           );
 
@@ -944,13 +964,14 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
             appendScanLedger({ name, version, ecosystem, outcome: 'size_skip', score: 0, source: 'size_skip_quick_clean' });
             return;
           }
-        } catch {
+        } catch (err) {
+          if (!extractedDir) throw err;
           // Extract/quick scan failed — fallback to registry metadata check
           extractedDir = null;
           extractReport = null;
           const scripts = meta.registryScripts || {};
           const DANGEROUS_LIFECYCLE = ['preinstall', 'install', 'postinstall'];
-          const hasSuspiciousLifecycle = DANGEROUS_LIFECYCLE.some(hook => {
+          const hasSuspiciousLifecycle = identityIssue !== null || DANGEROUS_LIFECYCLE.some(hook => {
             const val = scripts[hook];
             return val && !isSafeLifecycleScript(val);
           });
@@ -974,6 +995,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
       const _crumb = beginOp('extract:prework', { name, version, unpackedSizeMb: Math.round((meta.unpackedSize || 0) / 1024 / 1024) });
       try { extractReport = await extractGated(tgzPath, tmpDir, fileSize); } finally { endOp(_crumb); }
       extractedDir = extractReport.dir;
+      checkIdentity(extractedDir);
     }
     if (extractReport && extractReport.partial) {
       const hostile = (extractReport.hostileMembers || []).length;
@@ -1112,7 +1134,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
           appendScanLedger({ name, version, ecosystem, outcome: 'static_timeout', source: 'static_timeout',
             staticMs: staticStart ? Date.now() - staticStart : null });
         } catch { /* ledger is best-effort */ }
-        return { sandboxResult: null, staticClean: false };
+        return { scanFailed: 'static timeout', sandboxResult: null, staticClean: false };
       }
       throw staticErr;
     } finally {
@@ -1142,6 +1164,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
     // first-publish coverage (scanned vs dropped) becomes measurable. The "Phase 2a"
     // comment below promised this; the threading was missing until now.
     result._firstPublish = isFirstPublish;
+    if (identityIssue) result._identityIssue = identityIssue;
 
     // npm registry metadata was fetched ONCE before the worker spawn (hoisted above
     // to feed scanContext.npmRegistryMeta) and is reused here for: isFirstPublishHigh-
@@ -1160,6 +1183,23 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
       isFirstPublishHighRisk(cacheTrigger, npmRegistryMeta) &&
       isSandboxEnabled() && sandboxAvailable &&
       scanQueue.length < FIRST_PUBLISH_SANDBOX_MAX_QUEUE;
+
+    // Would-be CLEAN verdicts on an archive that is not proven to be this release.
+    const inconclusiveIdentity = (sandboxResult = null) => {
+      stats.scanned++;
+      stats.totalTimeMs += Date.now() - startTime;
+      stats.identityInconclusive = (stats.identityInconclusive || 0) + 1;
+      updateScanStats('sandbox_inconclusive');
+      console.log(`[MONITOR] INCONCLUSIVE (identity: ${identityIssue}): ${name}@${version} (${result.summary.total} finding(s))`);
+      appendScanLedger({ name, version, ecosystem, outcome: 'error', analysisStatus: 'INCONCLUSIVE', identity: identityIssue,
+        score: result.summary.riskScore, maxSeverity: result.summary.riskLevel, types: [...new Set((result.threats || []).map(t => t.type))],
+        firstPublish: !!isFirstPublish, staticMs: result._staticMs, source: identityIssue });
+      return { scanFailed: identityIssue, unclassified: true, sandboxResult, staticClean: false };
+    };
+    if (identityIssue && !(firstPublishSandbox && result.summary.total === 0)) {
+      const verdict = result.summary.total > 0 && !isBundledToolingOnly(result.threats) && isSuspectClassification(result);
+      if (!verdict || !verdict.suspect || verdict.tier === 3) return inconclusiveIdentity();
+    }
 
     if (result.summary.total === 0) {
       if (firstPublishSandbox) {
@@ -1189,6 +1229,8 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
           updateScanStats('suspect');
           recordTrainingSample(result, { name, version, ecosystem, label: 'suspect', registryMeta: meta, unpackedSize: meta.unpackedSize, npmRegistryMeta, fileCountTotal, hasTests });
           return { sandboxResult, staticClean: false, firstPublishSandbox: true };
+        } else if (identityIssue) {
+          return inconclusiveIdentity(sandboxResult);
         } else {
           // Sandbox clean — still CLEAN
           stats.scanned++;
@@ -1758,7 +1800,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
       try {
         appendScanLedger({ name, version, ecosystem, outcome: 'error', source: 'worker_heap_watermark' });
       } catch { /* ledger is best-effort */ }
-      return { sandboxResult: null, staticClean: false };
+      return { scanFailed: 'worker heap watermark', sandboxResult: null, staticClean: false };
     }
     // Per-worker resourceLimits breach: the worker died on ITS V8 cap
     // (ERR_WORKER_OUT_OF_MEMORY) instead of blowing the process RSS. Same
@@ -1775,7 +1817,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
       try {
         appendScanLedger({ name, version, ecosystem, outcome: 'error', source: 'worker_oom' });
       } catch { /* ledger is best-effort */ }
-      return { sandboxResult: null, staticClean: false };
+      return { scanFailed: 'worker out of memory', sandboxResult: null, staticClean: false };
     }
     console.error(`[MONITOR] ERROR scanning ${name}@${version}: ${err.message}`);
     // Ledger the terminal failure so the scan-ledger never over-states coverage (an errored
@@ -1784,7 +1826,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
     try {
       appendScanLedger({ name, version, ecosystem, outcome: 'error', source: 'scan_error' });
     } catch { /* ledger is best-effort */ }
-    return { sandboxResult: null, staticClean: false };
+    return { scanFailed: err.message || 'scan error', sandboxResult: null, staticClean: false };
   } finally {
     // Evaluation capture (lot 7): random sample or near miss, from the tarball
     // already on disk, before the temp dir goes. Never throws.
@@ -1835,6 +1877,37 @@ function timeoutPromise(ms) {
 // daemon's `!== 8` copy; unifying in state.js removes the divergence. Still re-exported below.
 
 /**
+ * Alert on a known malicious package whose scan reached no verdict. The pre-alert was
+ * fire-and-forget; this ensures at least one webhook lands. Never throws.
+ */
+async function sendIocFallback(item, reason) {
+  if (!item.isIOCMatch) return;
+  console.log(`[MONITOR] IOC FALLBACK: scan failed for ${item.name}@${item.version}, sending IOC alert`);
+  try {
+    const url = getWebhookUrl();
+    if (url) {
+      const payload = {
+        embeds: [{
+          title: '\u26a0\ufe0f IOC ALERT - Scan Failed for Known Malicious Package',
+          color: 0xe74c3c,
+          fields: [
+            { name: 'Package', value: `${item.name}@${item.version || '?'}`, inline: true },
+            { name: 'Source', value: 'IOC Database Match', inline: true },
+            { name: 'Error', value: (reason || 'Unknown error').slice(0, 200), inline: false },
+            { name: 'Action', value: 'Manual investigation required.', inline: false }
+          ],
+          footer: { text: `MUAD'DIB IOC Fallback | ${new Date().toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC')}` },
+          timestamp: new Date().toISOString()
+        }]
+      };
+      await _deps.sendWebhook(url, payload, { rawPayload: true });
+    }
+  } catch (webhookErr) {
+    console.error(`[MONITOR] IOC fallback webhook failed: ${webhookErr.message}`);
+  }
+}
+
+/**
  * Process a single item from the scan queue.
  * Encapsulates the full per-package flow: scan -> sandbox -> reputation -> webhook.
  */
@@ -1843,6 +1916,7 @@ async function processQueueItem(item, stats, dailyAlerts, recentlyScanned, downl
   // Prevents zombie scans from continuing expensive work (HTTP, sandbox) in the background.
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), SCAN_TIMEOUT_MS);
+  delete item._scanFailure;
   try {
     await Promise.race([
       resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, downloadsCache, scanQueue, sandboxAvailable, controller.signal),
@@ -1852,6 +1926,7 @@ async function processQueueItem(item, stats, dailyAlerts, recentlyScanned, downl
         }, { once: true });
       })
     ]);
+    if (item._scanFailure) await sendIocFallback(item, item._scanFailure);
   } catch (err) {
     // C2 heavy-lane: the bounded wait expired while the heavy slots were
     // saturated (typical under a spill-drain burst). Not a failure — put the
@@ -1882,33 +1957,7 @@ async function processQueueItem(item, stats, dailyAlerts, recentlyScanned, downl
     }
     recordError(err, stats);
     console.error(`[MONITOR] Queue error for ${item.name}: ${err.message}`);
-    // IOC fallback: if scan failed for a known malicious package, send P1 alert.
-    // The pre-alert was fire-and-forget; this ensures at least one webhook lands.
-    if (item.isIOCMatch) {
-      console.log(`[MONITOR] IOC FALLBACK: scan failed for ${item.name}@${item.version}, sending IOC alert`);
-      try {
-        const url = getWebhookUrl();
-        if (url) {
-          const payload = {
-            embeds: [{
-              title: '\u26a0\ufe0f IOC ALERT - Scan Failed for Known Malicious Package',
-              color: 0xe74c3c,
-              fields: [
-                { name: 'Package', value: `${item.name}@${item.version || '?'}`, inline: true },
-                { name: 'Source', value: 'IOC Database Match', inline: true },
-                { name: 'Error', value: (err.message || 'Unknown error').slice(0, 200), inline: false },
-                { name: 'Action', value: 'Manual investigation required.', inline: false }
-              ],
-              footer: { text: `MUAD'DIB IOC Fallback | ${new Date().toISOString().replace('T', ' ').replace(/\.\d+Z$/, ' UTC')}` },
-              timestamp: new Date().toISOString()
-            }]
-          };
-          await _deps.sendWebhook(url, payload, { rawPayload: true });
-        }
-      } catch (webhookErr) {
-        console.error(`[MONITOR] IOC fallback webhook failed: ${webhookErr.message}`);
-      }
-    }
+    await sendIocFallback(item, err.message);
   } finally {
     clearTimeout(timeoutId);
   }
@@ -2117,27 +2166,50 @@ async function processQueue(scanQueue, stats, dailyAlerts, recentlyScanned, down
  * For npm packages, tarballUrl is already set from the registry response.
  * For PyPI packages, we need to fetch the JSON API to get the tarball URL.
  */
+/**
+ * A task that stops before any scan because the registry gave no archive for it: one
+ * ledger line on the non-scanned side ('dropped'), never clean, never silent.
+ */
+function ledgerUnresolved(item, reason, detail) {
+  item._scanFailure = detail || reason;
+  appendScanLedger({ name: item.name, version: item.version, ecosystem: item.ecosystem, outcome: 'dropped',
+    firstPublish: item.firstPublish, source: reason });
+}
+
+function registryFailureReason(err) {
+  return /HTTP 404\b/.test(err.message || '') ? 'version_introuvable' : 'registry_error';
+}
+
 async function resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, downloadsCache, scanQueue, sandboxAvailable, signal) {
   if (signal && signal.aborted) return;
 
   if (item.ecosystem === 'npm') {
-    // Pre-resolve at ingestion (ingestion.js:preResolveNpmBatch) attaches
-    // _npmInfo when it succeeds. Lazy path runs only when pre-resolve was
-    // skipped or failed — in which case _npmInfo is absent and tarballUrl is
-    // null. Either way, ATO / burst-extras / fast-track logic below runs on
-    // whichever npmInfo we have, preserving full behavior.
+    // Old persisted tasks can have an URL without its digest. Resolve the
+    // requested release again, even if the old URL looks plausible.
     let npmInfo = item._npmInfo || null;
     try {
-      if (!item.tarballUrl) {
-        npmInfo = await getNpmLatestTarball(item.name);
-        if (!npmInfo.tarball) {
-          console.log(`[MONITOR] SKIP: ${item.name} — no tarball URL found on npm`);
-          return;
+      if (!item.tarballUrl || item.integrity === undefined) {
+        const resolved = await getNpmLatestTarball(item.name, item.version);
+        // Real-time prefetch can win the race while the registry call is pending.
+        if (item.tarballUrl && item.integrity !== undefined) {
+          npmInfo = item._npmInfo || null;
+        } else {
+          npmInfo = resolved;
+          if (!npmInfo.tarball || (item.version && item.version !== npmInfo.version)) {
+            console.log(`[MONITOR] SKIP: ${item.name} - no tarball URL found on npm for ${item.version || 'latest'}`);
+            ledgerUnresolved(item, 'version_introuvable');
+            return;
+          }
+          // A task that already had its URL went through the burst/ATO decisions below when
+          // it was first resolved: only its digest is missing, do not take them twice.
+          const pinOnly = !!item.tarballUrl;
+          item.tarballUrl = npmInfo.tarball;
+          item.integrity = npmInfo.integrity;
+          if (!item.version) item.version = npmInfo.version;
+          item.unpackedSize = npmInfo.unpackedSize;
+          item.registryScripts = npmInfo.scripts;
+          if (pinOnly) npmInfo = null;
         }
-        item.tarballUrl = npmInfo.tarball;
-        if (npmInfo.version) item.version = npmInfo.version;
-        if (npmInfo.unpackedSize) item.unpackedSize = npmInfo.unpackedSize;
-        if (npmInfo.scripts) item.registryScripts = npmInfo.scripts;
       }
 
       if (npmInfo) {
@@ -2211,6 +2283,7 @@ async function resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, 
             version: recent.version,
             ecosystem: 'npm',
             tarballUrl: recent.tarball,
+            integrity: recent.integrity,
             unpackedSize: recent.unpackedSize || 0,
             registryScripts: recent.scripts || null,
             atoSignal: item.atoSignal === true,
@@ -2239,26 +2312,32 @@ async function resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, 
       }
     } catch (err) {
       console.error(`[MONITOR] ERROR resolving npm tarball for ${item.name}: ${err.message}`);
+      ledgerUnresolved(item, registryFailureReason(err), err.message);
       recordError(err, stats);
       return;
     }
   }
-  if (item.ecosystem === 'pypi' && !item.tarballUrl) {
+  if (item.ecosystem === 'pypi' && (!item.tarballUrl || item.integrity === undefined)) {
     try {
       const pypiInfo = await getPyPITarballUrl(item.name, item.version || '');
       if (!pypiInfo.url) {
+        if (!pypiInfo.releaseFound && setAside(scanQueue, item)) return;
         // No sdist / .tar.gz / wheel — likely a legacy egg or msi-only
         // release. Clean skip: do NOT touch stats.scanned or stats.errors
         // (those would distort the Commit 1 coverage ratios). The dedicated
         // pypiSkippedNoArchive counter surfaces volume in the daily report.
         stats.pypiSkippedNoArchive = (stats.pypiSkippedNoArchive || 0) + 1;
         console.log(`[MONITOR] SKIP: ${item.name} — no tarball URL found on PyPI`);
+        ledgerUnresolved(item, pypiInfo.releaseFound ? 'unsupported_archive' : 'version_introuvable');
         return;
       }
       item.tarballUrl = pypiInfo.url;
-      if (pypiInfo.version) item.version = pypiInfo.version;
+      item.integrity = pypiInfo.integrity;
+      if (!item.version) item.version = pypiInfo.version;
     } catch (err) {
+      if (registryFailureReason(err) === 'version_introuvable' && setAside(scanQueue, item)) return;
       console.error(`[MONITOR] ERROR resolving PyPI tarball for ${item.name}: ${err.message}`);
+      ledgerUnresolved(item, registryFailureReason(err), err.message);
       recordError(err, stats);
       return;
     }
@@ -2377,6 +2456,7 @@ async function resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, 
   }
 
   const scanResult = await scanPackage(item.name, item.version, item.ecosystem, item.tarballUrl, {
+    integrity: item.integrity,
     unpackedSize: item.unpackedSize || 0,
     registryScripts: item.registryScripts || null,
     _cacheTrigger: item._cacheTrigger || null,
@@ -2386,12 +2466,13 @@ async function resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, 
     // HEAVY_REQUEUE_MAX the final pass waits for its slot unbounded.
     _heavyRetries: item._heavyRetries || 0
   }, stats, dailyAlerts, recentlyScanned, downloadsCache, scanQueue, sandboxAvailable, signal);
+  if (scanResult && scanResult.scanFailed) item._scanFailure = scanResult.scanFailed;
   const sandboxResult = scanResult && scanResult.sandboxResult;
   const staticClean = scanResult && scanResult.staticClean;
 
   // FP rate tracking + ML label refinement — the decision itself lives in
   // classifySandboxOutcome (pure, exported); this block performs the side effects.
-  if (scanResult) {
+  if (scanResult && !scanResult.unclassified) {
     const outcome = classifySandboxOutcome({
       staticClean,
       sandboxResult,

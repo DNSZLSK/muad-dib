@@ -33,6 +33,7 @@ const https = require('https');
 const { acquireRegistrySlot, releaseRegistrySlot } = require('../shared/http-limiter.js');
 const { registryAuthHeaders } = require('../shared/registry-auth.js');
 const { loadCachedIOCs } = require('../ioc/updater.js');
+const { npmIntegrity, pypiIntegrity } = require('./artifact-identity');
 const { enqueueScan } = require('./scan-queue.js');
 const {
   saveNpmSeq, CHANGES_STREAM_URL, CHANGES_LIMIT, CHANGES_CATCHUP_MAX,
@@ -278,29 +279,13 @@ async function getPyPITarballUrl(packageName, packageVersion = '') {
   const version = packageVersion || latestVersion;
   const releases = (data && data.releases) || {};
 
-  // Pick files for the requested version (preserves the original anti-race
-  // guarantee — we scan the exact version flagged by the changelog). If
-  // absent (e.g. lazy resolution without a known version), use latest urls.
-  const files = (packageVersion && Array.isArray(releases[packageVersion]))
-    ? releases[packageVersion]
-    : (Array.isArray(data.urls) ? data.urls : []);
-
-  // Tarball selection priority unchanged: sdist > .tar.gz > .whl/.zip.
-  // Legacy .egg / .tar.bz2 / .exe intentionally not returned (they were the
-  // cause of ~2773 tar_failed/day before the original fix).
-  let tarballUrl = null;
-  const sdist = files.find(u => u && u.packagetype === 'sdist' && u.url);
-  if (sdist) {
-    tarballUrl = sdist.url;
-  } else {
-    const tarGz = files.find(u => u && u.url && u.url.endsWith('.tar.gz'));
-    if (tarGz) {
-      tarballUrl = tarGz.url;
-    } else {
-      const wheel = files.find(u => u && u.url && (u.url.endsWith('.whl') || u.url.endsWith('.zip')));
-      if (wheel) tarballUrl = wheel.url;
-    }
-  }
+  // The top-level URLs are only authoritative for info.version.
+  const files = Array.isArray(releases[version]) ? releases[version]
+    : (version && version === latestVersion && Array.isArray(data.urls) ? data.urls : []);
+  const available = files.filter(f => typeof f?.url === 'string' && f.url);
+  const selected = available.find(f => f.packagetype === 'sdist')
+    || available.find(f => f.url.endsWith('.tar.gz'))
+    || available.find(f => f.url.endsWith('.whl') || f.url.endsWith('.zip'));
 
   // Stage 2 triage metadata: derived from `releases` once per fetch.
   const versionCount = Object.keys(releases).length;
@@ -320,7 +305,9 @@ async function getPyPITarballUrl(packageName, packageVersion = '') {
     : null;
 
   return {
-    url: tarballUrl,
+    url: selected?.url || null,
+    releaseFound: files.length > 0,
+    integrity: pypiIntegrity(selected),
     version,
     age_days: ageDays,
     version_count: versionCount,
@@ -464,13 +451,15 @@ function selectMostRecentVersion(packument, options = {}) {
     // Legacy fallback: no usable time data, accept dist-tag latest
     mostRecentVersion = latestTagVersion;
   }
-  if (!mostRecentVersion) return null;
+  const selected = options.requestedVersion || mostRecentVersion;
+  if (!selected || !Object.hasOwn(versions, selected)) return null;
 
-  const versionData = versions[mostRecentVersion];
-  if (!versionData) return null;
+  const versionData = versions[selected];
+  if (!versionData || (versionData.version && versionData.version !== selected)) return null;
 
   const result = {
-    version: versionData.version || mostRecentVersion,
+    version: selected,
+    integrity: npmIntegrity(versionData.dist),
     tarball: (versionData.dist && versionData.dist.tarball) || null,
     unpackedSize: (versionData.dist && versionData.dist.unpackedSize) || 0,
     scripts: versionData.scripts || {},
@@ -488,13 +477,16 @@ function selectMostRecentVersion(packument, options = {}) {
   // capped list alone tops out at maxRecent+1 and can't tell them apart).
   result.recentWindowCount = 1; // includes the most-recent version itself
   let signalKeeps = 0; // burst versions kept past the recency cap for an install-hook delta
-  if (versionTimes.length > 1) {
+  if (versionTimes.length > 1 || (versionTimes.length && selected !== mostRecentVersion)) {
     const cutoff = versionTimes[0][1] - recentWindowMs;
-    for (let i = 1; i < versionTimes.length; i++) {
+    result.recentWindowCount = 0;
+    for (let i = 0; i < versionTimes.length; i++) {
       const [v, ts] = versionTimes[i];
       if (ts < cutoff) break; // sorted desc, so once we cross the cutoff we're done
       result.recentWindowCount++;
+      if (v === selected) continue;
       const vData = versions[v];
+      if (!vData || (vData.version && vData.version !== v)) continue;
       if (result.recentVersions.length >= maxRecent) {
         // Past the recency cap → normally a coverage loss. But KEEP a version that adds an
         // install hook the latest lacks (the "bury the payload in a publish burst" evasion,
@@ -502,7 +494,7 @@ function selectMostRecentVersion(packument, options = {}) {
         if (vData && signalKeeps < BURST_SIGNAL_KEEP_MAX && _hasInstallHookDelta(vData.scripts, result.scripts)) {
           signalKeeps++;
           result.recentVersions.push({
-            version: vData.version || v,
+            version: v, integrity: npmIntegrity(vData.dist),
             tarball: (vData.dist && vData.dist.tarball) || null,
             unpackedSize: (vData.dist && vData.dist.unpackedSize) || 0,
             scripts: vData.scripts || {},
@@ -516,9 +508,8 @@ function selectMostRecentVersion(packument, options = {}) {
         result.droppedBurstVersions.push(v);
         continue; // enqueue list capped; count continues
       }
-      if (!vData) continue;
       result.recentVersions.push({
-        version: vData.version || v,
+        version: v, integrity: npmIntegrity(vData.dist),
         tarball: (vData.dist && vData.dist.tarball) || null,
         unpackedSize: (vData.dist && vData.dist.unpackedSize) || 0,
         scripts: vData.scripts || {},
@@ -551,7 +542,7 @@ function extractTarballFromDoc(doc) {
 }
 
 /**
- * Fetch most-recently-published version metadata for an npm package.
+ * Resolve an exact release, or the newest publication for a name-only task.
  *
  * Uses the full packument (`registry.npmjs.org/<pkg>`) rather than the `/latest`
  * endpoint so we can detect ATO attacks that publish without moving the latest
@@ -560,7 +551,7 @@ function extractTarballFromDoc(doc) {
  * Returned object includes `latestTagVersion` and `recentVersions` so callers
  * can flag the ATO signature and enqueue burst extras for scanning.
  */
-async function getNpmLatestTarball(packageName) {
+async function getNpmLatestTarball(packageName, requestedVersion = '') {
   const url = `https://registry.npmjs.org/${encodeURIComponent(packageName)}`;
   await acquireRegistrySlot();
   let body;
@@ -575,7 +566,7 @@ async function getNpmLatestTarball(packageName) {
   } catch (e) {
     throw new Error(`Invalid JSON from npm registry for ${packageName}: ${e.message}`, { cause: e });
   }
-  const result = selectMostRecentVersion(packument);
+  const result = selectMostRecentVersion(packument, { requestedVersion });
   if (!result) {
     return {
       version: '', tarball: null, unpackedSize: 0, scripts: {},
@@ -757,11 +748,14 @@ async function realtimePrefetchHighRisk(items, stats) {
     while (idx < selected.length) {
       const it = selected[idx++];
       try {
-        const npmInfo = await getNpmLatestTarball(it.name);
+        const npmInfo = await getNpmLatestTarball(it.name, it.version);
         if (!npmInfo || !npmInfo.tarball) continue;
         // Enrich in place — the item is already enqueued by reference (shed path), so
         // this also lets the eventual scan reuse the URL + hit the prefetch cache.
-        it.tarballUrl = it.tarballUrl || npmInfo.tarball;
+        // A worker may have resolved this same queued item during the await.
+        if (it.tarballUrl || (it.version && it.version !== npmInfo.version)) continue;
+        it.tarballUrl = npmInfo.tarball;
+        it.integrity = npmInfo.integrity;
         if (!it.version) it.version = npmInfo.version || '';
         it._npmInfo = npmInfo;
         if (!it._cacheTrigger) {
@@ -803,10 +797,11 @@ async function preResolveNpmBatch(items, stats, scanQueue) {
         // and has its own internal cache, so this is effectively free in the
         // warm-cache case and adds at most one parallel HTTP otherwise.
         const [npmInfo, weeklyDownloads] = await Promise.all([
-          getNpmLatestTarball(item.name),
+          getNpmLatestTarball(item.name, item.version),
           getWeeklyDownloads(item.name).catch(() => null)
         ]);
         if (npmInfo && npmInfo.tarball) {
+          item.integrity = npmInfo.integrity;
           item.tarballUrl = npmInfo.tarball;
           if (!item.version) item.version = npmInfo.version || '';
           if (!item.unpackedSize) item.unpackedSize = npmInfo.unpackedSize || 0;
@@ -886,6 +881,7 @@ async function preResolvePyPIBatch(items, stats, scanQueue) {
       try {
         const pypiInfo = await getPyPITarballUrl(item.name, item.version || '');
         if (pypiInfo && pypiInfo.url) {
+          item.integrity = pypiInfo.integrity;
           item.tarballUrl = pypiInfo.url;
           if (!item.version && pypiInfo.version) item.version = pypiInfo.version;
           // Stage 2 triage signals: stash age_days + version_count for
@@ -1074,6 +1070,7 @@ async function pollNpmChanges(state, scanQueue, stats) {
         _npmSeq: change.seq,
         version: docMeta ? docMeta.version : '',
         ecosystem: 'npm',
+        integrity: docMeta?.integrity,
         tarballUrl: docMeta ? docMeta.tarball : null,
         unpackedSize: docMeta ? docMeta.unpackedSize : 0,
         registryScripts: docMeta ? docMeta.scripts : null,

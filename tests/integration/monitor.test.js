@@ -3520,7 +3520,7 @@ async function runMonitorTests() {
       const item = {
         name: 'dedup-test-pkg',
         version: '1.0.0',
-        ecosystem: 'npm',
+        ecosystem: 'npm', integrity: null,
         tarballUrl: 'https://example.com/fake.tgz'
       };
       await resolveTarballAndScan(item);
@@ -3537,7 +3537,7 @@ async function runMonitorTests() {
     const scanned = new Set(['npm/burst-dedup-pkg@1.0.3', ...scannedKeys]);
     const queue = [];
     const item = {
-      name: 'burst-dedup-pkg', version: '1.0.3', ecosystem: 'npm',
+      name: 'burst-dedup-pkg', version: '1.0.3', ecosystem: 'npm', integrity: null,
       tarballUrl: 'https://example.invalid/burst-dedup-pkg-1.0.3.tgz',
       _npmInfo: {
         version: '1.0.3', latestTagVersion: '1.0.3', recentWindowCount: 1,
@@ -9213,7 +9213,7 @@ async function runMonitorTests() {
       const item = {
         name: 'malicious-ioc-pkg',
         version: '1.0.0',
-        ecosystem: 'npm',
+        ecosystem: 'npm', integrity: null,
         tarballUrl: 'https://registry.npmjs.org/malicious-ioc-pkg/-/malicious-ioc-pkg-1.0.0.tgz',
         isIOCMatch: true
       };
@@ -9246,7 +9246,7 @@ async function runMonitorTests() {
       const item = {
         name: 'normal-failing-pkg',
         version: '1.0.0',
-        ecosystem: 'npm',
+        ecosystem: 'npm', integrity: null,
         tarballUrl: 'https://registry.npmjs.org/normal-failing-pkg/-/normal-failing-pkg-1.0.0.tgz',
         isIOCMatch: false
       };

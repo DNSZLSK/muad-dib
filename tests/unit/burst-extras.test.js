@@ -143,7 +143,7 @@ async function runBurstExtrasTests() {
       const queue = Array.from({ length: queueLen }, (_, i) => ({ name: `filler-${i}`, version: '1.0.0', ecosystem: 'npm' }));
       const item = {
         name: 'bp-wire-pkg', version: '1.0.3', ecosystem: 'npm',
-        tarballUrl: 'https://example.invalid/bp-wire-pkg-1.0.3.tgz',
+        integrity: null, tarballUrl: 'https://example.invalid/bp-wire-pkg-1.0.3.tgz',
         _npmInfo: {
           version: '1.0.3', latestTagVersion: '1.0.3', recentWindowCount: 1, scripts: {},
           recentVersions: [{ version: '1.0.2', tarball: 'https://example.invalid/bp-wire-pkg-1.0.2.tgz', scripts: {} }],
