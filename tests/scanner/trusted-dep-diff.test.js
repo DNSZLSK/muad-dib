@@ -77,7 +77,7 @@ async function runTrustedDepDiffTests() {
   await asyncTest('TRUSTED-DEP-DIFF: releases the shared registry slot on 404 (no leak)', async () => {
     const lim = require('../../src/shared/http-limiter.js');
     const before = lim.getActiveSemaphore().active;
-    const findings = await checkDepDiff('__muaddib_test_pkg_does_not_exist__', '0.0.1', 50001);
+    const findings = await checkDepDiff('__muaddib_test_pkg_does_not_exist__', '0.0.1');
     assert(Array.isArray(findings) && findings.length === 0, 'returns [] on 404');
     assert(lim.getActiveSemaphore().active === before,
       `registry slot must be released in finally (no leak): active=${lim.getActiveSemaphore().active} != baseline=${before}`);
@@ -150,7 +150,7 @@ async function runTrustedDepDiffTests() {
 
   await asyncTest('TRUSTED-DEP-DIFF: returns [] gracefully on registry 404 / network error', async () => {
     // The nonexistent name returns HTTP 404 from npm; the function must catch and return []
-    const findings = await checkDepDiff('__muaddib_nonexistent_test_pkg_xyz__', '1.0.0', 50001);
+    const findings = await checkDepDiff('__muaddib_nonexistent_test_pkg_xyz__', '1.0.0');
     assert(Array.isArray(findings), 'Should return an array');
     assert(findings.length === 0,
       `On registry 404, the function must catch and return []. Got ${findings.length} findings.`);
@@ -171,7 +171,7 @@ async function runTrustedDepDiffTests() {
       trustedDepDiff: true,
       ecosystem: 'npm',
       name: '__muaddib_test_pkg_does_not_exist__',
-      version: '0.0.1', npmRegistryMeta: { weekly_downloads: 50001 }
+      version: '0.0.1'
     });
     assert(Array.isArray(findings),
       'With opt-in + overrides, scanner must invoke checkDepDiff and return [] on 404');
@@ -179,19 +179,24 @@ async function runTrustedDepDiffTests() {
       `Nonexistent override package must return [] gracefully. Got ${findings.length}.`);
   });
 
-  await asyncTest('TRUSTED: require over 50000 weekly downloads before registry I/O', async () => {
-    for (const n of [49999, 50000, undefined, NaN, Infinity]) {
-      const { findings, requests } = await scanWithRegistry(n, new Date().toISOString());
-      assert(!requests && !findings.length, 'unexpected trust for downloads=' + n);
+  await asyncTest('TRUSTED: a fresh dependency is reported whatever the downloads of the parent', async () => {
+    for (const n of [undefined, null, NaN, 0, 233, 50000, 50001]) {
+      const { findings, messages } = await scanWithRegistry(n, new Date().toISOString());
+      assert(findings.length === 1 && findings[0].rule_id === 'MUADDIB-TRUSTED-001'
+        && findings[0].severity === 'CRITICAL', 'downloads=' + n + ': ' + JSON.stringify(findings));
+      const summary = calculateRiskScore(findings);
+      assert(isSuspectClassification({ threats: findings, summary }).suspect, 'suspect for downloads=' + n);
+      assert(!messages.some(m => m.includes('trusted_check_skipped')), 'never skipped');
     }
   });
 
-  await asyncTest('TRUSTED: missing downloads are diagnostic only, zero is measured', async () => {
-    for (const n of [undefined, null, -1, 0]) {
-      const { findings, requests, messages } = await scanWithRegistry(n, null);
-      assert(!requests && !findings.length, 'no impact on scoring');
-      const skipped = messages.filter(m => m.includes('trusted_check_skipped: downloads_inconnus'));
-      assert(skipped.length === (n === 0 ? 0 : 1), 'diagnostic for ' + n);
+  await asyncTest('TRUSTED: an established or undated dependency stays context, whatever the downloads', async () => {
+    for (const n of [undefined, 0, 50001]) {
+      for (const [date, id] of [['2020-01-01', 'MUADDIB-TRUSTED-002'], [null, 'MUADDIB-TRUSTED-003']]) {
+        const { findings } = await scanWithRegistry(n, date);
+        assert(findings.length === 1 && findings[0].rule_id === id && findings[0].severity === 'MEDIUM',
+          n + ' ' + date + ': ' + JSON.stringify(findings));
+      }
     }
   });
 
@@ -234,7 +239,7 @@ async function runTrustedDepDiffTests() {
     }
   });
 
-  await asyncTest('TRUSTED: verified fresh dependency on popular parent keeps critical floor', async () => {
+  await asyncTest('TRUSTED: verified fresh dependency keeps critical floor', async () => {
     const { findings } = await scanWithRegistry(50001, new Date().toISOString());
     assert(findings[0]?.rule_id === 'MUADDIB-TRUSTED-001' && calculateRiskScore(findings).packageScore === 50,
       'expected 50 for verified fresh dependency');

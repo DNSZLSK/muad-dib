@@ -3537,7 +3537,7 @@ const RULES = {
     severity: 'CRITICAL',
     confidence: 'high',
     domain: 'author',
-    description: 'Un package TRUSTED (>50k downloads/semaine) a ajoute une dependance creee il y a moins de 7 jours (risque de compromission du mainteneur).',
+    description: 'Un package a ajoute une dependance creee il y a moins de 7 jours (risque de compromission du mainteneur).',
     references: [
       'https://attack.mitre.org/techniques/T1195.002/',
       'https://blog.sonatype.com/malicious-npm-packages-targeting-popular-libraries'
@@ -3550,7 +3550,7 @@ const RULES = {
     severity: 'MEDIUM',
     confidence: 'low',
     domain: 'author',
-    description: 'Un package TRUSTED (>50k downloads/semaine) a ajoute une dependance dont la date de creation est indisponible.',
+    description: 'Un package a ajoute une dependance dont la date de creation est indisponible.',
     references: ['https://attack.mitre.org/techniques/T1195.002/'],
     mitre: 'T1195.002'
   },
@@ -3560,7 +3560,7 @@ const RULES = {
     severity: 'MEDIUM',
     confidence: 'medium',
     domain: 'malware',
-    description: 'Un package TRUSTED (>50k downloads/semaine) a ajoute une nouvelle dependance connue (>7 jours) dans un bump de version — changement de surface d\'attaque a verifier.',
+    description: 'Un package a ajoute une nouvelle dependance connue (>7 jours) dans un bump de version — changement de surface d\'attaque a verifier.',
     references: [
       'https://attack.mitre.org/techniques/T1195.002/'
     ],
