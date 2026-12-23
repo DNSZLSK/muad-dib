@@ -54,17 +54,19 @@ function createReader({ file, queue, stats, limit = 30000, spillMax = 200000,
   now = Date.now, timeout = 90000, draining = false, fallback = () => {}, policy = null }) {
   const tasks = new Map(), outbox = new Map();
   let waiting = new Set();
+  const taken = new Map();                      // key -> lane of the tasks handed out, not finished
   let stopped = false, reading = false, delivering = false;
   let delay = 0, pageSize = CHANGES_LIMIT;
   const count = (key, n = 1) => { stats[key] = (stats[key] || 0) + n; };
 
   function apply(record) {
-    for (const id of record.done || []) { tasks.delete(id); waiting.delete(id); }
+    for (const id of record.done || []) { tasks.delete(id); waiting.delete(id); taken.delete(id); }
     for (const key of record.sent || []) outbox.delete(key);
     for (const event of record.events || []) {
       if (event.task) {
         tasks.set(event.key, event.task);
         waiting.add(event.key, event.task);
+        taken.delete(event.key);
       }
       for (const n of event.alerts || []) outbox.set(n.key, n);
     }
@@ -118,7 +120,7 @@ function createReader({ file, queue, stats, limit = 30000, spillMax = 200000,
   function abandon(out) {
     if (!out.length) return;
     count('npmScanDropped', out.length);
-    for (const { key, task } of out) project({ ...task, key, outcome: 'dropped', reason: 'abandoned' });
+    for (const { key, task, lane } of out) project({ ...task, key, lane, outcome: 'dropped', reason: 'abandoned' });
   }
 
   function write(record) {
@@ -136,7 +138,7 @@ function createReader({ file, queue, stats, limit = 30000, spillMax = 200000,
     for (const [key, lane] of candidates()) {
       const task = tasks.get(key);
       const item = { ...task, _decisionKey: key };
-      if (lane) item._lane = lane;
+      if (lane) { item._lane = lane; taken.set(key, lane); }
       if (item.ecosystem === 'npm') {
         const trigger = evaluateCacheTrigger(item.name, null, null);
         if (trigger.shouldCache) item._cacheTrigger = trigger;
@@ -171,7 +173,9 @@ function createReader({ file, queue, stats, limit = 30000, spillMax = 200000,
   }
 
   function release(item) {
-    if (tasks.has(item._decisionKey)) waiting.add(item._decisionKey, tasks.get(item._decisionKey));
+    if (!tasks.has(item._decisionKey)) return;
+    waiting.add(item._decisionKey, tasks.get(item._decisionKey));
+    taken.delete(item._decisionKey);
   }
 
   function retry(item, interrupted) {
@@ -185,7 +189,7 @@ function createReader({ file, queue, stats, limit = 30000, spillMax = 200000,
         write({ done: [key], reason: 'interrupted_max', ts: now() });
         count('npmInterruptedExhausted');
         log('[ALERT] npm_scan_error reason=interrupted_max key=' + key);
-        project({ ...task, key, outcome: 'error', reason: 'interrupted_max' });
+        project({ ...task, key, lane: item._lane, outcome: 'error', reason: 'interrupted_max' });
         return;
       }
     }
@@ -369,7 +373,12 @@ function createReader({ file, queue, stats, limit = 30000, spillMax = 200000,
     } finally { clearTimeout(timer); reading = false; }
   }
 
-  return { read, commit, deliver, drain, ack, release, retry, defer, compact: journal.compact,
+  const laneOf = key => taken.get(key) || (policy ? waiting.laneOf(key) : undefined);
+  function eachPending(visit) {
+    for (const [key, task] of tasks) visit(task.seenAt, laneOf(key));
+  }
+
+  return { read, commit, deliver, laneOf, eachPending, drain, ack, release, retry, defer, compact: journal.compact,
     drained: () => !tasks.size && !outbox.size && !delivering && !reading && journal.synced(),
     stop() { stopped = true; }, get pending() { return waiting.size; }, sizes: () => policy ? waiting.sizes() : null };
 }

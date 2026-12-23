@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Detection guard (`scripts/detection-guard/`, `npm run guard`).** Compares the detection of known malicious versions before and after a change, by static analysis only. A version no longer detected blocks the pull request (`detection-guard` commit status). The samples stay outside the repository.
 
+- **Monitor: 30-day scan history (`src/monitor/scan-history.js`, `MUADDIB_SCAN_HISTORY=1`, off by default).** One line per finished scan and one per minute with the arrivals and the oldest unfinished version of each lane, in daily files under `data/scan-history/` (100 MB a day, 1 GB in total). A failed write never stops the scans: the lost lines are counted and reported.
+
 ### Changed
 
 - **Monitor: count of the requests sent to npm (`src/monitor/npm-requests.js`).** Every request of the monitor and its scan workers is counted by kind (package document, version, tarball, downloads, search, changes), with the 429 refusals and the failures apart; a retry counts. One line in the hourly statistics, one row every 5 minutes in `data/npm-requests/`, kept 90 days, with the number of scans of the interval.

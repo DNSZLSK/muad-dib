@@ -1107,6 +1107,7 @@ async function startMonitor(options, stats, dailyAlerts, recentlyScanned, downlo
     persistDeferredQueue();
     stopEscalationWorker();
     persistEscalationQueue();
+    npmReader?.history?.close();
     stopGhsaPoller();
     healthcheck.stop();
     // Flush all pending scope groups before exit

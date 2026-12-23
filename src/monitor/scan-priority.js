@@ -198,7 +198,7 @@ function createBacklog(policy, now = Date.now) {
     return out;
   }
 
-  return { add, delete: remove, next, victims, has: key => live.has(key), get size() { return live.size; },
+  return { add, delete: remove, laneOf: key => live.get(key)?.lane, next, victims, has: key => live.has(key), get size() { return live.size; },
     hasSibling: task => siblings.has(idOf(task)),
     sizes: () => Object.fromEntries(LANES.map(l => [l, lanes[l].size])) };
 }
