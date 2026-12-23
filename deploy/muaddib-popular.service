@@ -19,15 +19,13 @@ SyslogIdentifier=muaddib-popular
 
 Environment=NODE_ENV=production
 
-# One paced request at a time to the downloads API. Stay out of the
-# live monitor's way.
+# Stay out of the live monitor's way.
 Nice=10
 CPUWeight=50
 IOWeight=50
 
-# Writes only data/popular-npm.json. The scoped names are asked one by one:
-# a run takes up to a few hours.
-TimeoutStartSec=8h
+# Writes only data/popular-npm.json, from one public file (two requests).
+TimeoutStartSec=15min
 
 # Security hardening (parity with muaddib-scrape.service)
 NoNewPrivileges=true

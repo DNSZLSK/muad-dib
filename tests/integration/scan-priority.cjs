@@ -267,19 +267,42 @@ module.exports = async function runPriorityTests() {
     off.stop();
   });
 
-  await scenario('weekly list: counts read across chunks, near names asked again, no answer keeps the base', async t => {
-    const { readCounts, selectPopular, writeList } = require('../../scripts/update-popular-packages');
-    const text = JSON.stringify({ big: 9000, '@s/near': 700, falling: 700, silent: 700, tiny: 5 });
-    const chunks = text.match(/.{1,7}/g);
-    const base = await readCounts(chunks, 50);
-    assert.deepEqual([...base.keys()], ['big', '@s/near', 'falling', 'silent']);
-    const asked = [];
-    const r = await selectPopular(base, 100, async g => { asked.push(g); return g[0] === '@s/near' ? { '@s/near': 150 } : { falling: 20 }; });
-    assert.deepEqual(asked, [['@s/near'], ['falling', 'silent']]);
-    assert.deepEqual(r, { names: ['@s/near', 'big', 'silent'], unanswered: 1, asked: 3 });
-    const file = path.join(t.dir, 'list.json');
-    writeList(file, { names: r.names });
-    assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).names, r.names);
+  await scenario('weekly list: built from one public file, no request per package, no retry', async t => {
+    const { readCounts, updateList } = require('../../scripts/update-popular-packages');
+    const zlib = require('zlib'), crypto = require('crypto');
+    const small = JSON.stringify({ big: 9000, '@s/near': 700, tiny: 5 });
+    assert.deepEqual([...(await readCounts(small.match(/.{1,7}/g), 50)).keys()], ['big', '@s/near']);
+
+    // 150 names above the threshold, 50 just below: none of them may cause a request.
+    const counts = Object.fromEntries(Array.from({ length: 200 }, (_, i) => [(i % 2 ? '@s/p' : 'p') + i, i < 150 ? 1000 : 400]));
+    const archive = zlib.gzipSync(JSON.stringify(counts));
+    const integrity = 'sha512-' + crypto.createHash('sha512').update(archive).digest('base64');
+    const tarball = 'https://registry.npmjs.org/download-counts/-/a.tgz';
+    const list = path.join(t.dir, 'popular-npm.json');
+    fs.writeFileSync(path.join(t.dir, 'scan-priority.json'), JSON.stringify({ popularMin: 100 }));
+    const urls = [];
+    const serve = (o = {}) => async url => {
+      urls.push(String(url));
+      if (o.status) return new Response('', { status: o.status });
+      return String(url).endsWith('/latest')
+        ? new Response(JSON.stringify({ version: '2.1', dist: { tarball: o.tarball || tarball, integrity: o.integrity || integrity } }))
+        : new Response(archive);
+    };
+    await updateList(t.dir, serve());
+    assert.deepEqual(urls, ['https://registry.npmjs.org/download-counts/latest', tarball]);
+    const written = fs.readFileSync(list, 'utf8'), got = JSON.parse(written);
+    assert.equal(got.names.length, 150);
+    assert.deepEqual([got.min, got.dataset], [100, '2.1']);
+
+    // A refusal: one request, no second attempt, the previous list stays.
+    urls.length = 0;
+    await assert.rejects(updateList(t.dir, serve({ status: 429 })), /HTTP 429/);
+    assert.equal(urls.length, 1);
+    await assert.rejects(updateList(t.dir, serve({ integrity: 'sha512-x' })), /integrity/);
+    urls.length = 0;
+    await assert.rejects(updateList(t.dir, serve({ tarball: 'https://example.com/a.tgz' })), /unexpected address/);
+    assert.equal(urls.length, 1);
+    assert.equal(fs.readFileSync(list, 'utf8'), written);
   });
 
   await scenario('weekly list: a download or a decompressed text above its limit is refused', async () => {
