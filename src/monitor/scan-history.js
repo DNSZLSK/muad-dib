@@ -62,13 +62,18 @@ function track(item, run) {
   return current.run({ item, verdict: null }, run);
 }
 
-/** Called for every scan ledger entry: keeps the last outcome of the version being scanned. */
-function note(entry) {
-  const scan = current.getStore();
-  if (!scan || entry.name !== scan.item.name) return;
-  // Sibling versions can be recorded during the scan of another one.
-  if (entry.version && entry.version !== scan.item.version) return;
-  scan.verdict = { outcome: entry.outcome, score: entry.score, inconclusive: entry.analysisStatus === 'INCONCLUSIVE' };
+// Failures of note(), which has no history at hand: reported by the next write.
+let noteFailures = 0;
+
+/** Called for every scan ledger entry: keeps the last outcome of the version being scanned. Never throws. */
+function note(entry, outcome) {
+  try {
+    const scan = current.getStore();
+    if (!scan || !entry || entry.name !== scan.item.name) return;
+    // Sibling versions can be recorded during the scan of another one.
+    if (entry.version && entry.version !== scan.item.version) return;
+    scan.verdict = { outcome, score: entry.score, inconclusive: entry.analysisStatus === 'INCONCLUSIVE' };
+  } catch { noteFailures++; }
 }
 
 const verdict = () => current.getStore()?.verdict || null;
@@ -94,9 +99,11 @@ function createScanHistory({ dir, pending = () => {}, ordered = true, now = Date
   }
 
   function alert(reason) {
-    if (now() - alertAt < ALERT_MS) return;
-    alertAt = now();
-    log(`[ALERT] scan_history_incomplete reason=${reason} lost=${dropped} held=${rows.length}`);
+    try {
+      if (now() - alertAt < ALERT_MS) return;
+      alertAt = now();
+      log(`[ALERT] scan_history_incomplete reason=${reason} lost=${dropped} held=${rows.length}`);
+    } catch { /* the loss is already counted */ }
   }
 
   function push(row) {
@@ -110,37 +117,40 @@ function createScanHistory({ dir, pending = () => {}, ordered = true, now = Date
 
   // Never throws: the history is an observer.
   const safe = fn => (...args) => {
-    try { fn(...args); } catch (err) { lose('internal', 1); alert(err.code || err.name); }
+    try { fn(...args); return true; } catch (err) { lose('internal', 1); alert(err?.code || err?.name); return false; }
   };
 
-  const describe = (item, lane) => ({ eco: item.ecosystem === 'pypi' ? 'pypi' : 'npm', name: text(item.name, NAME_MAX),
-    v: text(item.version, VERSION_MAX), lane: lane || null, seen: time(item.seenAt) });
+  const describe = (item, lane, seenAt = item.seenAt) => ({ eco: item.ecosystem === 'pypi' ? 'pypi' : 'npm', name: text(item.name, NAME_MAX),
+    v: text(item.version, VERSION_MAX), lane: lane || null, seen: time(seenAt) });
 
+  // `laneOf` is a function so that its own failure stays in here.
   /** A decision of the reader about one version. */
-  function decided(e, lane) {
+  function decided(e, laneOf) {
     if (e.reason === 'abandoned') add(abandoned, e.lane);
     else if (e.outcome === 'dropped') refused++;
     else if (e.reason === 'interrupted_max') push({ k: 'e', at: now(), ...describe(e, e.lane), out: 'interrupted_max' });
-    else if (e.task) add(arrivals, lane);
+    else if (e.task) add(arrivals, laneOf());
   }
 
-  /** A finished scan. `result` is null when the scan left no verdict. */
-  function scanned(item, { lane, started, direct = false }, result) {
-    push({ k: 's', at: now(), ...describe(item, lane), start: time(started), out: result?.outcome || null,
-      score: time(result?.score), ...(result?.inconclusive && { inc: 1 }), ...(direct && { direct: 1 }) });
+  /** A finished scan. `result` is null when the scan left no verdict; `failed`: its run threw. */
+  function scanned(item, { laneOf, seenAt, started, direct = false, failed = false }, result) {
+    push({ k: 's', at: now(), ...describe(item, laneOf(), seenAt), start: time(started),
+      out: result?.outcome || (failed ? 'error' : null), score: time(result?.score),
+      ...(result?.inconclusive && { inc: 1 }), ...(direct && { direct: 1 }), ...(failed && { err: 1 }) });
   }
 
   function minute() {
-    const wait = {};
+    let wait = {};
     const t = now();
-    pending((seenAt, lane) => {
+    const visit = safe(() => pending((seenAt, lane) => {
       const w = wait[lane || 'none'] ??= [0, 0, 0, 0];
       w[0]++;
       if (!Number.isFinite(seenAt)) { w[3]++; return; }
       const age = t - seenAt;
       if (age > w[1]) w[1] = age;
       if (age > LATE_MS) w[2]++;
-    });
+    }));
+    if (!visit()) wait = null;
     minutes.push(encode({ k: 'm', at: t, arr: ordered ? arrivals : null, ab: abandoned, ref: refused, wait }));
     arrivals = {}; abandoned = {}; refused = 0;
     if (minutes.length > max.minutes) {
@@ -186,6 +196,7 @@ function createScanHistory({ dir, pending = () => {}, ordered = true, now = Date
       let n = 0;
       while (n < rows.length && rows[n].length <= room) room -= rows[n++].length;
       if (n < rows.length) { lose('day_limit', rows.length - n); alert('day_limit'); rows.length = n; }
+      if (noteFailures) { lose('verdict', noteFailures); noteFailures = 0; }
       const gone = Object.entries(lost).map(([reason, count]) => encode({ k: 'l', at: now(), n: count, reason })).join('');
       const chunk = head + rows.join('') + tail + gone;
       if (size + chunk.length > max.dayBytes) throw Object.assign(new Error('day limit'), { code: 'day_limit' });
@@ -200,27 +211,27 @@ function createScanHistory({ dir, pending = () => {}, ordered = true, now = Date
   }
 
   function flush() {
-    try { write(); } catch (err) { alert(err.code || err.name); }
+    try { write(); } catch (err) { alert(err?.code || err?.name); }
   }
 
-  const tick = safe(() => { minute(); flush(); });
+  // Each step on its own: a failure in one does not cancel the next.
+  const steps = (...list) => () => { for (const step of list) safe(step)(); };
+  const tick = steps(minute, flush);
+  const start = steps(() => push({ k: 'b', at: now() }), tick);
+  const close = steps(minute, () => minutes.push(encode({ k: 'x', at: now() })), () => { closed = true; }, flush);
 
   return {
     decided: safe(decided), scanned: safe(scanned), tick,
     start: safe(() => {
       if (timer) return;
-      push({ k: 'b', at: now() });
       timer = setInterval(tick, FLUSH_MS);
       timer.unref();
-      tick();
+      start();
     }),
     close: safe(() => {
       if (closed) return;
       clearInterval(timer);
-      minute();
-      minutes.push(encode({ k: 'x', at: now() }));
-      closed = true;
-      flush();
+      close();
     })
   };
 }

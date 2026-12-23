@@ -1096,12 +1096,12 @@ async function startMonitor(options, stats, dailyAlerts, recentlyScanned, downlo
     // Persist remaining queue items so they survive the restart
     persistQueue(scanQueue, state);
     saveRecentlyScanned(recentlyScanned); // Persist dedup set too (avoid re-scan storm on restart)
-    npmReader?.history?.close();
     // Stop deferred sandbox worker and persist its queue
     stopDeferredWorker();
     persistDeferredQueue();
     stopEscalationWorker();
     persistEscalationQueue();
+    npmReader?.history?.close();
     stopGhsaPoller();
     healthcheck.stop();
     // Flush all pending scope groups before exit

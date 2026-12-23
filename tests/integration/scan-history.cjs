@@ -59,7 +59,7 @@ module.exports = async function runHistoryTests() {
   }
   const of = (rows, k) => rows.filter(r => r.k === k);
   const row = (h, i, extra = {}) => h.scanned({ name: 'p' + i, version: '1.0.0', ecosystem: 'npm', ...extra },
-    { lane: 'rest', started: 1 }, { outcome: 'clean', score: 0 });
+    { laneOf: () => 'rest', started: 1 }, { outcome: 'clean', score: 0 });
 
   await scenario('a scan leaves its lane, times, verdict and score', async t => {
     const m = t.monitor();
@@ -266,6 +266,112 @@ module.exports = async function runHistoryTests() {
     fs.rmSync(t.dir);
   });
 
+  // The inside of the module fails at each of its call sites: the monitor must not notice.
+  const boom = () => { throw new Error('broken history'); };
+  const ledgerRows = name => {
+    const { SCAN_LEDGER_FILE } = require('../../src/monitor/state');
+    return !fs.existsSync(SCAN_LEDGER_FILE) ? [] : fs.readFileSync(SCAN_LEDGER_FILE, 'utf8').split('\n').filter(l => l.includes('"' + name + '"'));
+  };
+  const lostRows = t => of(t.lines(), 'l').reduce((n, l) => n + l.n, 0);
+
+  await scenario('failure in note(): the ledger line is written, the loss is counted', async t => {
+    const { track } = require('../../src/monitor/scan-history');
+    const name = 'note-' + process.pid + '-' + Date.now();
+    const hostile = { get name() { return boom(); } };
+    await track(hostile, async () => t.ledger({ name, version: '1', ecosystem: 'npm', outcome: 'clean', score: 0 }));
+    assert.equal(ledgerRows(name).length, 1);
+    t.history().tick();
+    assert.equal(lostRows(t), 1);
+  });
+
+  await scenario('the verdict is kept when the ledger cannot be written', async t => {
+    const m = t.monitor();
+    m.commit(['plain', 90]);
+    const real = fs.appendFileSync;
+    await m.scan(item => {
+      fs.appendFileSync = () => { throw Object.assign(new Error('full'), { code: 'ENOSPC' }); };
+      try { t.ledger({ name: item.name, version: item.version, ecosystem: 'npm', outcome: 'suspect', score: 70 }); }
+      finally { fs.appendFileSync = real; }
+    });
+    m.owner.history.tick();
+    assert.deepEqual([of(t.lines(), 's')[0].out, of(t.lines(), 's')[0].score], ['suspect', 70]);
+  });
+
+  await scenario('failure in decided() and scanned(): page committed, scan acknowledged, losses counted', async t => {
+    let broken = true;
+    const m = t.monitor({ history: { now: () => broken ? boom() : t.clock.now, log: boom, freeBytes: () => 1e12 } });
+    const laneOf = m.owner.reader.laneOf;
+    m.owner.reader.laneOf = boom;                       // decided()
+    m.commit(['plain', 90]);
+    m.owner.reader.laneOf = laneOf;
+    await m.scan();                                     // scanned()
+    assert.equal(m.owner.reader.drained(), true, 'acknowledged');
+    const direct = { name: 'direct', version: '1', ecosystem: 'pypi' };
+    m.owner.laneOf = boom;
+    let ran = 0;
+    await m.runtime.runTask(m.queue, direct, async () => { ran++; });
+    assert.equal(ran, 1);
+    broken = false;
+    m.owner.laneOf = () => 'pypi';
+    m.owner.history.tick();
+    assert.equal(lostRows(t), 3);
+  });
+
+  await scenario('failure in the visit of the waiting versions: the minute and the scans are still written', async t => {
+    const m = t.monitor();
+    m.commit(['plain', 90]);
+    await m.scan();
+    const visit = m.owner.reader.eachPending;
+    m.owner.reader.eachPending = boom;
+    m.owner.history.tick();
+    m.owner.reader.eachPending = visit;
+    assert.deepEqual(t.lines().map(r => r.k), ['s', 'm', 'l']);
+    assert.equal(of(t.lines(), 'm')[0].wait, null);
+    assert.equal(lostRows(t), 1);
+  });
+
+  await scenario('failure in start() and close(): neither throws, the stop is still marked when it can be', async t => {
+    const m = t.monitor();
+    m.owner.reader.eachPending = boom;
+    m.owner.history.start();
+    m.owner.history.close();
+    assert.deepEqual(t.lines().map(r => r.k).filter(k => k !== 'l'), ['b', 'm', 'm', 'x']);
+    assert.equal(lostRows(t), 2);
+    const all = t.history({ now: boom, log: boom });
+    all.start();
+    all.tick();
+    all.close();
+  });
+
+  await scenario('a history that cannot be created leaves the monitor running', async t => {
+    const m = t.monitor({ history: { get now() { return boom(); } } });
+    assert.equal(m.owner.history, null);
+    m.commit(['plain', 90]);
+    await m.scan();
+    assert.equal(m.owner.reader.drained(), true);
+  });
+
+  await scenario('a direct task whose run fails leaves an error line; the error still reaches the caller', async t => {
+    const m = t.monitor();
+    const run = (name, fn) => m.runtime.runTask(m.queue, { name, version: '1', ecosystem: 'pypi' }, fn);
+    await assert.rejects(run('early', async () => { throw new Error('report failed'); }), /report failed/);
+    await assert.rejects(run('late', async () => {
+      t.ledger({ name: 'late', version: '1', ecosystem: 'pypi', outcome: 'suspect', score: 60 });
+      throw new Error('report failed');
+    }), /report failed/);
+    m.owner.history.tick();
+    assert.deepEqual(of(t.lines(), 's').map(s => [s.name, s.out, s.score, s.err]), [['early', 'error', null, 1], ['late', 'suspect', 60, 1]]);
+  });
+
+  await scenario('a backlog task whose run fails goes back to the backlog and stays visible', async t => {
+    const m = t.monitor();
+    m.commit(['plain', 90]);
+    await assert.rejects(m.scan(() => { throw new Error('report failed'); }), /report failed/);
+    m.owner.history.tick();
+    assert.equal(of(t.lines(), 's').length, 0);
+    assert.deepEqual(of(t.lines(), 'm')[0].wait.rest, [1, 0, 0, 0]);
+  });
+
   await scenario('clean stop, restart: both are marked, a late scan is still written', async t => {
     const first = t.monitor();
     first.owner.history.start();
@@ -293,7 +399,7 @@ module.exports = async function runHistoryTests() {
     for (let i = 0; i < 1440; i++) {
       t.clock.now += 60e3;
       for (let j = 0; j < 44; j++) h.scanned({ name: '@scope/some-package-name', version: '10.20.30', ecosystem: 'npm', seenAt: T0 },
-        { lane: 'popular', started: T0 }, { outcome: 'clean_low_signal', score: 12 });
+        { laneOf: () => 'popular', started: T0 }, { outcome: 'clean_low_signal', score: 12 });
       h.tick();
     }
     const ms = Number(process.hrtime.bigint() - start) / 1e6;

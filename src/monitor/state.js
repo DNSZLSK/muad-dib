@@ -29,6 +29,7 @@ const { isMainThread, threadId } = require('worker_threads');
 const { sanitizePackageName } = require('../shared/download.js');
 const { dataPath } = require('../shared/data-dir.js');
 const { isEvalRandomSample } = require('./eval-sample.js');
+const scanHistory = require('./scan-history');
 
 // Event-loop stall attribution (event-loop-monitor.js): the periodic JSONL
 // compactions below are O(file-size) SYNCHRONOUS rewrites that run on the monitor
@@ -1160,7 +1161,6 @@ function appendScanLedger(e) {
       ...(e.floor && typeof e.floor === 'object' ? { floor: e.floor } : {}),
       source: e.source || 'scan'
     };
-    require('./scan-history').note(entry);
     fs.appendFileSync(SCAN_LEDGER_FILE, JSON.stringify(entry) + '\n', 'utf8');
     _scanLedgerAppendedSinceCompact++;
     if (_scanLedgerAppendedSinceCompact >= SCAN_LEDGER_COMPACT_INTERVAL) {
@@ -1177,6 +1177,9 @@ function appendScanLedger(e) {
       return;
     }
     console.error(`[MONITOR] Failed to write scan-ledger: ${err.message}`);
+  } finally {
+    // After the ledger line, and also when it could not be written.
+    scanHistory.note(e, ledgerOutcome(e?.outcome));
   }
 }
 

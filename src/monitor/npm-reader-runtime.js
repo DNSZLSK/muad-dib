@@ -110,13 +110,20 @@ function visitPending(owner, queue, visit) {
 async function runDirect(owner, queue, item, execute) {
   const history = owner?.history;
   if (!history) return withNpmEvent(item, execute);
-  const seenAt = directSeenAt(item), started = Date.now(), lane = owner.laneOf(item);
+  const seenAt = directSeenAt(item), started = Date.now(), laneOf = () => owner.laneOf(item);
   owner.direct.add(item);
   try {
     await scanHistory.track(item, async () => {
-      await withNpmEvent(item, execute);
-      if (isSetAside(item) || queue.includes(item)) return;     // it will run again
-      history.scanned({ ...item, seenAt }, { lane, started, direct: true }, scanHistory.verdict());
+      let failed = true;
+      try {
+        await withNpmEvent(item, execute);
+        failed = false;
+      } finally {
+        // Unlike a backlog task, nobody runs it again after an error: leave a line.
+        if (!isSetAside(item) && !queue.includes(item)) {
+          history.scanned(item, { laneOf, seenAt, started, direct: true, failed }, scanHistory.verdict());
+        }
+      }
     });
   } finally { owner.direct.delete(item); }
 }
@@ -135,7 +142,7 @@ async function runTask(queue, item, execute) {
     recordLane(owner, item, started);
     if (!retrying.has(item) && !isSetAside(item)) {
       owner.reader.ack(item);
-      owner.history?.scanned(item, { lane: item._lane, started }, verdict);
+      owner.history?.scanned(item, { laneOf: () => item._lane, started }, verdict);
     }
   } catch (err) {
     owner.reader.release(item);
@@ -184,7 +191,7 @@ function attach(state, queue, stats, options = {}) {
     ...options, policy,
     project(e) {
       project(e);
-      owner?.history?.decided(e, reader.laneOf(e.key));
+      owner?.history?.decided(e, () => reader.laneOf(e.key));
     }
   });
 
@@ -229,8 +236,10 @@ function attach(state, queue, stats, options = {}) {
   };
   owners.set(queue, owner);
   if (scanHistory.isEnabled(options.env)) {
-    owner.history = scanHistory.createScanHistory({ dir: path.join(path.dirname(options.file || NPM_SEQ_FILE), 'scan-history'),
-      ordered: owner.ordered, pending: visit => visitPending(owner, queue, visit), ...options.history });
+    try {
+      owner.history = scanHistory.createScanHistory({ dir: path.join(path.dirname(options.file || NPM_SEQ_FILE), 'scan-history'),
+        ordered: owner.ordered, pending: visit => visitPending(owner, queue, visit), ...options.history });
+    } catch (err) { console.error('[ALERT] scan_history_off reason=' + err.message); }
   }
   // A legacy queue can be larger than the new cap on the first boot.
   while (queue.length > limit) {
