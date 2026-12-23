@@ -147,7 +147,9 @@ module.exports = async function runNpmRequestTests() {
     fs.mkdirSync(pkg);
     fs.writeFileSync(path.join(pkg, 'package.json'), '{"name":"npm-requests-probe","version":"1.0.0"}');
     fs.writeFileSync(path.join(pkg, 'index.js'), 'module.exports = 1;\n');
-    const before = { worker: process.env.MUADDIB_SCAN_WORKER_PATH, port: process.env.NPM_REQUESTS_TEST_PORT };
+    const before = { worker: process.env.MUADDIB_SCAN_WORKER_PATH, port: process.env.NPM_REQUESTS_TEST_PORT, noFetch: process.env.MUADDIB_NO_REGISTRY_FETCH };
+    // The test runner turns registry requests off; here a local server answers them.
+    delete process.env.MUADDIB_NO_REGISTRY_FETCH;
     process.env.MUADDIB_SCAN_WORKER_PATH = path.join(__dirname, '..', 'fixtures', 'npm-requests-worker.js');
     process.env.NPM_REQUESTS_TEST_PORT = String(t.port);
     const c = load().createCounter({ dir: t.out, log: () => {}, onWorker: queue.registerWorkerMessageHandler });
@@ -159,7 +161,8 @@ module.exports = async function runNpmRequestTests() {
     } finally {
       c.stop();
       queue.unregisterWorkerMessageHandler('npm-request');
-      for (const [k, v] of [['MUADDIB_SCAN_WORKER_PATH', before.worker], ['NPM_REQUESTS_TEST_PORT', before.port]]) {
+      for (const [k, v] of [['MUADDIB_SCAN_WORKER_PATH', before.worker], ['NPM_REQUESTS_TEST_PORT', before.port],
+        ['MUADDIB_NO_REGISTRY_FETCH', before.noFetch]]) {
         if (v === undefined) delete process.env[k]; else process.env[k] = v;
       }
     }
