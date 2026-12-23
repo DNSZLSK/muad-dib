@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Detection guard (`scripts/detection-guard/`, `npm run guard`).** Compares the detection of known malicious versions before and after a change, by static analysis only. A version no longer detected blocks the pull request (`detection-guard` commit status). The samples stay outside the repository.
+
 ### Changed
 
 - **Monitor: optional scan order (`src/monitor/scan-priority.js`, `MUADDIB_SCAN_PRIORITY=1`, off by default).** The npm reader backlog can be served by priority instead of arrival order. Settings are read from `data/scan-priority.json`; without a complete file the former order is kept and an alert is logged. When the backlog is full, the versions given up are checked against the current IOCs, then listed in `data/abandoned-scans/`. `scripts/update-popular-packages.js` refreshes the list of widely used packages every week (`deploy/muaddib-popular.timer`).

@@ -122,6 +122,18 @@ node bin/muaddib.js evaluate --adversarial     # ADR on 107 evasive samples
 node bin/muaddib.js evaluate --benign          # FPR on 545 scanned npm packages (548 curated)
 ```
 
+## Detection guard
+
+A pull request that changes `src/`, `bin/`, `package.json`, `package-lock.json` or the guard needs the
+`detection-guard` status: every known malicious version detected before the change must still be
+detected after it. The samples are not in this repository, so a maintainer runs it on the pushed
+commit; a new commit needs a new run:
+
+```bash
+npm run guard              # verdict only
+npm run guard -- --send    # verdict attached to the commit
+```
+
 ## Pull request process
 
 1. Fork the repo
