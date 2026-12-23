@@ -451,6 +451,8 @@ function hasDangerousLifecycle(item) {
  *   T1  No registry metadata available → cannot establish trust, default safe
  *   T2  (npm) computeReputationFactor(meta) >= 1.0 → composite signal of new /
  *       low-download / few-versions package, subsumes individual checks
+ *       An added dependency, or a comparison that could not be made, also goes to full:
+ *       only the full scan checks added dependencies (TRUSTED-001).
  *   T3  (PyPI) direct age < 30d or version_count < 5 → PyPI has no download
  *       stats, so we cannot reuse the npm composite; use the direct fields the
  *       PyPI JSON API exposes.
@@ -475,6 +477,9 @@ function triageRisk(item, meta) {
   } else if (ecosystem === 'npm') {
     const factor = computeReputationFactor(meta);
     if (factor >= 1.2) reasons.push(`reputation_factor=${factor.toFixed(2)}`);
+    const change = meta.dependency_change;
+    if (change?.status === 'added') reasons.push('dependency_added');
+    else if (!change || change.status === 'unknown') reasons.push(`dependency_unknown=${change?.reason || 'not_compared'}`);
   } else if (ecosystem === 'pypi') {
     // PyPI has no weekly_downloads source today, so we cannot reuse
     // computeReputationFactor as-is. Use direct signals instead.

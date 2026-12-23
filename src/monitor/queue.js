@@ -2441,7 +2441,7 @@ async function resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, 
       } else {
         try {
           const { getPackageMetadata } = require('../scanner/npm-registry.js');
-          triageMeta = await getPackageMetadata(item.name);
+          triageMeta = await getPackageMetadata(item.name, item.version);
         } catch { /* metadata unavailable → triageRisk will see null and pick 'full' */ }
       }
     } else if (item.ecosystem === 'pypi') {
@@ -2451,7 +2451,7 @@ async function resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, 
     item.scanMode = triage.mode;
     stats.triageQuick = (stats.triageQuick || 0) + (triage.mode === 'quick' ? 1 : 0);
     stats.triageFull = (stats.triageFull || 0) + (triage.mode === 'full' ? 1 : 0);
-    console.log(`[TRIAGE] ${item.name}@${item.version || '?'}: mode=${triage.mode} reasons=[${triage.reasons.join(',') || 'none'}]`);
+    console.log(`[TRIAGE] ${item.name}@${item.version || '?'}: mode=${triage.mode} reasons=[${triage.reasons.join(',') || 'none'}]${triageMeta?.dependency_change ? ' deps=' + triageMeta.dependency_change.status : ''}`);
     if (triageMode === 'enforce') effectiveScanMode = triage.mode;
   }
 
