@@ -3,9 +3,10 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const crypto = require('crypto');
+const { spawn, spawnSync } = require('child_process');
 const https = require('https');
-const { test, asyncTest, assert, cleanupTemp } = require('../test-utils');
+const { test, asyncTest, assert, cleanupTemp, skipTest } = require('../test-utils');
 const { needsGuard, compare, statusOf } = require('../../scripts/detection-guard/compare');
 const { install } = require('../../scripts/detection-guard/registry-replay');
 const { scanOne } = require('../../scripts/detection-guard/worker');
@@ -82,6 +83,55 @@ async function command({ keys = ['a@1', 'z@1'], argv = [], files = ['src/x.js'],
 }
 const good = k => row(k, 50);
 const lostOnHead = (k, commit) => (k === 'a@1' && commit === 'head000' ? row(k, 0, false) : row(k, 50));
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function until(check, ms = 15000) {
+  for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) if (check()) return true;
+  return check();
+}
+// Every process, whatever its parent, that was started with this home directory.
+const processesOf = home => fs.readdirSync('/proc').filter(p => /^\d+$/.test(p)).filter(p => {
+  try { return fs.readFileSync('/proc/' + p + '/environ', 'utf8').includes(home); } catch { return false; }
+}).map(p => { try { return p + ' ' + fs.readFileSync('/proc/' + p + '/cmdline', 'utf8').replace(/\0/g, ' ').trim(); } catch { return p; } });
+
+// Runs the real runner and workers on an invented scanner that leaves a process behind, then
+// ends as `after` says. `act(runner)` happens once that process is there.
+async function runnerCase({ after, limitMs, act }) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'muaddib-guard-run-'));
+  const file = (name, text) => { fs.mkdirSync(path.dirname(path.join(home, name)), { recursive: true }); fs.writeFileSync(path.join(home, name), text); return path.join(home, name); };
+  try {
+    file('code/src/monitor/classify.js', 'exports.isSuspectClassification = () => ({ suspect: true, tier: 1 });');
+    file('code/src/index.js', `exports.run = async () => {
+      require('child_process').spawn('sleep', ['600'], { stdio: 'ignore' });
+      require('fs').writeFileSync(${JSON.stringify(path.join(home, 'started'))}, '');
+      await new Promise(r => setTimeout(r, 500));
+      ${after}
+      return { summary: { riskScore: 50 }, threats: [] };
+    };`);
+    file('pack/package/package.json', '{}');
+    const tar = path.join(home, 'code.tar'), archive = path.join(home, 'a.tgz'), out = path.join(home, 'out.jsonl'), lock = path.join(home, 'lock');
+    spawnSync('tar', ['-cf', tar, '-C', path.join(home, 'code'), 'src']);
+    spawnSync('tar', ['-czf', archive, '-C', path.join(home, 'pack'), 'package']);
+    fs.mkdirSync(path.join(home, '.cache', 'muaddib-detection-guard', 'deps', 'node_modules'), { recursive: true });
+    const sha256 = crypto.createHash('sha256').update(fs.readFileSync(archive)).digest('hex');
+    const job = file('job.json', JSON.stringify({ lock, workers: 1, limitMs, iocs: file('iocs.json', '{}'),
+      runs: [{ tar, out, lockHash: 'deps', items: [{ k: 'a@1', name: 'a', version: '1', ecosystem: 'npm', sha256, archive }] }] }));
+    const runner = spawn(process.execPath, [path.join(ROOT, 'scripts', 'detection-guard', 'runner.js'), job], { stdio: 'ignore', env: { PATH: process.env.PATH, HOME: home } });
+    const ended = new Promise(r => runner.on('exit', (code, signal) => r(signal || code)));
+    assert(await until(() => fs.existsSync(path.join(home, 'started'))), 'the scan never started');
+    // Without this the test would pass because it cannot see the processes.
+    assert(processesOf(home).some(p => p.includes('sleep 600')), 'the process left behind is not visible: ' + processesOf(home));
+    if (act) act(runner);
+    const end = await Promise.race([ended, sleep(20000).then(() => 'still running')]);
+    await until(() => !processesOf(home).length, 3000);
+    const left = processesOf(home);
+    return { end, left, rows: fs.existsSync(out) ? fs.readFileSync(out, 'utf8') : '', locked: fs.existsSync(lock),
+      work: fs.readdirSync(home).filter(f => f.startsWith('detection-guard-')) };
+  } finally {
+    for (const p of processesOf(home)) try { process.kill(Number(p.split(' ')[0]), 'SIGKILL'); } catch {}
+    cleanupTemp(home);
+  }
+}
 
 async function runDetectionGuardTests() {
   console.log('\n=== DETECTION GUARD TESTS ===\n');
@@ -263,6 +313,25 @@ async function runDetectionGuardTests() {
     const out = merge(one, [], ['MAL-1']);
     assert(!merge(out, [{ k: 'p@1.0.0', id: 'MAL-1' }], [])[0].withdrawn, 'a restored advisory brings it back');
   });
+
+  // The workers need Linux with user namespaces, like the guard itself.
+  const runnable = process.platform === 'linux' && spawnSync('unshare', ['-rn', 'true']).status === 0;
+  const HANG = 'for (;;) {}';
+  for (const [name, options, expected] of [
+    ['a normal end', { after: '' }, r => r.end === 0 && r.rows.includes('"score":50') && !r.locked && !r.work.length],
+    ['Ctrl+C', { after: HANG, act: p => p.kill('SIGINT') }, r => r.end === 130 && !r.locked && !r.work.length],
+    ['a time limit', { after: HANG, limitMs: 1500 }, r => r.end === 0 && !r.rows && !r.locked && !r.work.length],
+    ['a worker crash', { after: 'process.abort();' }, r => r.end === 0 && !r.rows && !r.locked && !r.work.length],
+    // Nothing can be cleaned by a killed runner: its lock stays and refuses the next run.
+    ['a killed runner', { after: HANG, act: p => p.kill('SIGKILL') }, r => r.end === 'SIGKILL' && r.locked]
+  ]) {
+    await asyncTest('GUARD RUNNER: no process left after ' + name, async () => {
+      if (!runnable) skipTest('needs Linux user namespaces');
+      const r = await runnerCase(options);
+      assert(!r.left.length, 'still there: ' + r.left.join(' | '));
+      assert(expected(r), JSON.stringify(r));
+    });
+  }
 }
 
 module.exports = { runDetectionGuardTests };
