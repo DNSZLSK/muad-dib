@@ -33,7 +33,8 @@ const { isTemporalEnabled, isTemporalAstEnabled, isTemporalPublishEnabled, isTem
 const { pendingGrouped, flushScopeGroup, sendDailyReport, redeliverPendingReportOnBoot, alertedPackageRules, ALERTED_PACKAGES_MAX: MAX_ALERTED_PACKAGES } = require('./webhook.js');
 const { poll, pollPyPI, getPollBackoffMs, SOFT_BACKPRESSURE_THRESHOLD } = require('./ingestion.js');
 const npmRuntime = require('./npm-reader-runtime');
-const { ensureWorkers, drainWorkers, getTargetConcurrency, setTargetConcurrency, getActiveWorkers, terminateAllWorkers, getInFlightItems, computeInterruptDisposition } = require('./queue.js');
+const { ensureWorkers, drainWorkers, getTargetConcurrency, setTargetConcurrency, getActiveWorkers, terminateAllWorkers, getInFlightItems, computeInterruptDisposition, registerWorkerMessageHandler } = require('./queue.js');
+const { createCounter } = require('./npm-requests.js');
 const { computeTarget, ADJUST_INTERVAL_MS, BASE_CONCURRENCY } = require('./adaptive-concurrency.js');
 const { startHealthcheck } = require('./healthcheck.js');
 const { startLagSampler, runInstrumented } = require('./event-loop-monitor.js');
@@ -51,6 +52,8 @@ const { clearMetadataCache: clearTyposquatMetadataCache } = require('../scanner/
 const { clearFileListCache } = require('../utils.js');
 const { clearASTCache } = require('../shared/constants.js');
 const { dataPath, dataDir } = require('../shared/data-dir.js');
+
+let npmRequests = null; // requests sent to npm (npm-requests.js)
 
 const POLL_INTERVAL = 60_000;
 const PROCESS_LOOP_INTERVAL = 2_000;    // Queue check interval when empty
@@ -757,6 +760,7 @@ function reportStats(stats) {
       console.log(`[MONITOR]   Brain: ${line}`);
     }
   } catch { /* observability only */ }
+  npmRequests?.report();
   if (stats.rssFallbackCount) {
     console.log(`[MONITOR]   RSS fallback activations: ${stats.rssFallbackCount}`);
   }
@@ -885,6 +889,8 @@ async function startMonitor(options, stats, dailyAlerts, recentlyScanned, downlo
   });
   sandboxAvailableRef.value = sandbox.available;
   console.log(sandbox.line);
+
+  npmRequests = createCounter({ scanned: () => stats.scanned, onWorker: registerWorkerMessageHandler });
 
   // Disk space check — early warning before ENOSPC cascading failure
   checkDiskSpace();
@@ -1112,6 +1118,7 @@ async function startMonitor(options, stats, dailyAlerts, recentlyScanned, downlo
     saveDailyStats(stats, dailyAlerts);
     saveState(state, stats);
     reportStats(stats);
+    npmRequests?.stop();
     console.log('[MONITOR] State saved. Bye!');
     process.exit(0);
   }

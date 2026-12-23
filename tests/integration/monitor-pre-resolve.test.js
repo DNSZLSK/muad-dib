@@ -6,6 +6,7 @@ async function runMonitorPreResolveTests() {
   await require('./npm-change-reader.cjs')();
   await require('./exact-version.cjs')();
   await require('./scan-priority.cjs')();
+  await require('./npm-requests.cjs')();
   console.log('\n=== MONITOR PRE-RESOLVE TESTS ===\n');
 
   const ingestion = require('../../src/monitor/ingestion.js');

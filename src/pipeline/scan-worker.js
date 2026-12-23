@@ -41,6 +41,9 @@ if (!parentPort) {
 const { run } = require('../index.js');
 const { appendWorkerMem, sampleIntervalMs } = require('../monitor/worker-mem.js');
 
+// The monitor counts the npm requests of its workers; one message each, so a worker stopped early loses none.
+require('../monitor/npm-requests.js').watch((kind, what) => parentPort.postMessage({ type: 'npm-request', kind, what }));
+
 // Reactive heap watermark (C2 volet B): the static heavy-lane classifier
 // predicts the peak from on-disk bytes and WILL miss cases (omnius: 39KB JS →
 // 1347MB). This is the prediction-free backstop — the worker watches its OWN
