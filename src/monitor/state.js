@@ -1160,6 +1160,7 @@ function appendScanLedger(e) {
       ...(e.floor && typeof e.floor === 'object' ? { floor: e.floor } : {}),
       source: e.source || 'scan'
     };
+    require('./scan-history').note(entry);
     fs.appendFileSync(SCAN_LEDGER_FILE, JSON.stringify(entry) + '\n', 'utf8');
     _scanLedgerAppendedSinceCompact++;
     if (_scanLedgerAppendedSinceCompact >= SCAN_LEDGER_COMPACT_INTERVAL) {
