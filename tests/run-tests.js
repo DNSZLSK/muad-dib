@@ -232,6 +232,7 @@ const { runSandboxRouteTests } = require('./integration/sandbox-route.test');
 const { runMonitorMemoryTests } = require('./integration/monitor-memory.test');
 const { runMonitorPreResolveTests } = require('./integration/monitor-pre-resolve.test');
 const { runTriageTests } = require('./integration/triage.test');
+const { runTriageAddedDependencyTests } = require('./integration/triage-added-dependency.test');
 const { runTriageGtTests } = require('./integration/triage-gt.test');
 const { runSandboxGateTests } = require('./integration/sandbox-gate.test');
 const { runSandboxDecisionTests } = require('./unit/sandbox-decision.test');
@@ -342,6 +343,7 @@ runMain(async () => {
   await timed('restart-tracking', runRestartTrackingTests);
   await timed('monitor-pre-resolve', runMonitorPreResolveTests);
   await timed('triage', runTriageTests);
+  await timed('triage-added-dependency', runTriageAddedDependencyTests);
   await timed('triage-gt', runTriageGtTests);
   await timed('sandbox-gate', runSandboxGateTests);
   await timed('diff', runDiffTests);

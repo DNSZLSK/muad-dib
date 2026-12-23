@@ -21,6 +21,7 @@ const { NPM_PACKAGE_REGEX } = require('../shared/constants.js');
 const { debugLog } = require('../utils.js');
 const { acquireRegistrySlot, releaseRegistrySlot, awaitRateToken, signal429, hostForUrl, isHostBackedOff } = require('../shared/http-limiter.js');
 const { registryAuthHeaders } = require('../shared/registry-auth.js');
+const { dependencyChange } = require('../shared/dependency-change.js');
 const { computeAdvancedRegistrySignals } = require('../integrations/registry-signals.js');
 
 const REGISTRY_URL = 'https://registry.npmjs.org';
@@ -134,7 +135,8 @@ async function fetchWithRetry(url, opts = {}) {
   return null;
 }
 
-async function getPackageMetadata(packageName) {
+/** `version`: also compare the dependencies of that release with the previous one. */
+async function getPackageMetadata(packageName, version = null) {
   // Validate package name before building URL
   if (!NPM_PACKAGE_REGEX.test(packageName)) return null;
 
@@ -318,6 +320,7 @@ async function getPackageMetadata(packageName) {
     // whether it regressed (earlier versions had it, latest does not).
     has_provenance: latestHasProvenance,
     provenance_regressed: provenanceRegressed,
+    ...(version && { dependency_change: dependencyChange(meta, version) }),
     ...advancedSignals
   };
 }

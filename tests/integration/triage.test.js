@@ -145,7 +145,7 @@ async function runTriageTests() {
 
 function mockTrustedNpmMeta() {
   // Mature, well-trafficked package — should drop reputation factor to ~0.10
-  return { age_days: 365 * 5, version_count: 200, weekly_downloads: 5_000_000 };
+  return { age_days: 365 * 5, version_count: 200, weekly_downloads: 5_000_000, dependency_change: { status: 'same', added: [] } };
 }
 
 module.exports = { runTriageTests };

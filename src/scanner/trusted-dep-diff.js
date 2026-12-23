@@ -44,6 +44,7 @@ const { getRule } = require('../rules/index.js');
 const path = require('path');
 const https = require('https');
 const { acquireRegistrySlot, releaseRegistrySlot, signal429 } = require('../shared/http-limiter.js');
+const { dependencyChange } = require('../shared/dependency-change.js');
 
 const TRUSTED_DEP_AGE_THRESHOLD_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
@@ -104,24 +105,8 @@ async function checkDepDiff(name, newVersion) {
     }
     const packument = JSON.parse(body);
 
-    if (!packument.versions || !packument.time) return findings;
-
-    // Sort versions by publish time (not semver — handles prereleases correctly)
-    const timeMap = packument.time;
-    const versionKeys = Object.keys(packument.versions)
-      .filter(v => timeMap[v])
-      .sort((a, b) => new Date(timeMap[a]) - new Date(timeMap[b]));
-
-    const newIdx = versionKeys.indexOf(newVersion);
-    if (newIdx <= 0) return findings; // First version or not found
-
-    const prevVersion = versionKeys[newIdx - 1];
-
-    const prevDeps = (packument.versions[prevVersion] && packument.versions[prevVersion].dependencies) || {};
-    const newDeps = (packument.versions[newVersion] && packument.versions[newVersion].dependencies) || {};
-
-    const addedDeps = Object.keys(newDeps).filter(dep => !(dep in prevDeps));
-    if (addedDeps.length === 0) return findings;
+    const { status, previous: prevVersion, added: addedDeps } = dependencyChange(packument, newVersion);
+    if (status !== 'added') return findings;
 
     console.log(`[SCANNER] trusted-dep-diff: ${name} ${prevVersion} → ${newVersion}: +${addedDeps.length} new dep(s): ${addedDeps.join(', ')}`);
 
