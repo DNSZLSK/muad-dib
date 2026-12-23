@@ -260,6 +260,7 @@ const { runMemoryGovernorTests } = require('./unit/memory-governor.test');
 const { runEventLoopMonitorTests } = require('./unit/event-loop-monitor.test');
 const { runInterruptedRecoveryTests } = require('./unit/interrupted-recovery.test');
 const { runDegradationTests } = require('./unit/degradation.test');
+const { runDetectionGuardTests } = require('./unit/detection-guard.test');
 
 // NOTE: ground-truth.test.js and evaluate.test.js are EXCLUDED from npm test
 // because they scan 51+ real samples (takes 20+ minutes).
@@ -571,6 +572,7 @@ runMain(async () => {
   await timed('event-loop-monitor', runEventLoopMonitorTests);
   await timed('interrupted-recovery', runInterruptedRecoveryTests);
   await timed('degradation', runDegradationTests);
+  await timed('detection-guard', runDetectionGuardTests);
 
   // Meta tests (test-suite quality guards — runs last, fast, no fixtures)
   await timed('test-harness', runTestHarnessTests);

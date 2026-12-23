@@ -1,0 +1,46 @@
+name: Detection guard
+
+# The guard itself runs on the maintainer's machine (npm run guard -- --send) and attaches its
+# verdict to the exact commit as the `detection-guard` status. This workflow only answers for the
+# pull requests that change no file able to change a score; the others wait for the verdict, and a
+# new commit starts again without one.
+on:
+  pull_request:
+    branches: [master, main]
+
+permissions: {}
+
+jobs:
+  scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      statuses: write  # the detection-guard status of the head commit
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The pull request merge commit and its first parent (the base branch tip).
+          fetch-depth: 2
+      - name: Files that can change a score
+        id: scope
+        run: |
+          git diff --name-only --no-renames HEAD^1 HEAD > "$RUNNER_TEMP/files.txt"
+          # The rule of the base branch decides, so a pull request cannot exempt itself.
+          if git show HEAD^1:scripts/detection-guard/compare.js > "$RUNNER_TEMP/compare.js"; then
+            node "$RUNNER_TEMP/compare.js" < "$RUNNER_TEMP/files.txt" | tee -a "$GITHUB_OUTPUT"
+          else
+            echo "needed=true" | tee -a "$GITHUB_OUTPUT"
+          fi
+      - if: steps.scope.outputs.needed == 'true'
+        run: echo "::notice::Detection guard needed. Run it before merging with npm run guard -- --send"
+      # A pull request from a fork has a read-only token: a maintainer sends the status.
+      - if: steps.scope.outputs.needed == 'false' && github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          gh api --method POST "repos/$REPO/statuses/$SHA" -f context=detection-guard -f state=success \
+            -f description="Not needed: no file that can change a score or the guard"
