@@ -16,20 +16,81 @@ cd "$MUADDIB_DIR"
 
 echo "[deploy] Deploying MUAD'DIB from $(pwd)"
 
+# Any stop before the end says at which step, and what to do: `set -e` alone exits without a word.
+STEP="reading the checkout"
+RESTARTED=0
+on_exit() {
+  local rc=$?
+  if [ "$rc" = 0 ]; then return; fi
+  echo "[deploy] STOPPED during: $STEP (exit $rc)"
+  if [ "$RESTARTED" = 0 ]; then
+    echo "[deploy] The monitor was not restarted. Code on disk: $(git rev-parse --short=8 HEAD 2>/dev/null || echo unknown)."
+    echo "[deploy] Once the cause is fixed, run this script again: it resumes what is left."
+  fi
+}
+trap on_exit EXIT
+
+# Commit on disk when the monitor started, from the reflog. Empty when it cannot be known.
+running_commit() {
+  local started
+  started=$(systemctl show -p ExecMainStartTimestamp --value --timestamp=unix "$SERVICE" 2>/dev/null) || return 0
+  [[ $started =~ ^@([0-9]+)$ ]] || return 0
+  git rev-parse --verify --quiet "HEAD@{${BASH_REMATCH[1]}}" 2>/dev/null || true
+}
+
+# The update needs a moment without any sandbox (exit 75: none within the wait of
+# install-launcher.sh, 150 s). Any other failure is final.
+LAUNCHER_TRIES=6
+update_launcher() {
+  STEP="launcher update"
+  local try rc
+  for ((try = 1; try <= LAUNCHER_TRIES; try++)); do
+    rc=0
+    sudo bash deploy/install-launcher.sh update || rc=$?
+    if [ "$rc" != 75 ]; then return "$rc"; fi
+    echo "[deploy] launcher busy (try $try of $LAUNCHER_TRIES)"
+  done
+  return 75
+}
+
 # Record pre-pull HEAD for accurate diff
 PRE_PULL_HEAD=$(git rev-parse HEAD)
 
 # Fetch only (as the owning user, NOT sudo - avoids permission clobber): the code is pulled once
 # the sandbox image of the target commit is built, so a failed build changes nothing.
+STEP="git fetch"
 git fetch --quiet
 TARGET=$(git rev-parse '@{u}')
 
+RUNNING=$(running_commit)
 if [ "$PRE_PULL_HEAD" = "$TARGET" ]; then
-  sudo bash scripts/fix-permissions.sh "$PWD"
-  sudo bash deploy/install-launcher.sh update
-  echo "[deploy] Already up to date."
-  exit 0
+  ACTIVE=1
+  sudo systemctl is-active --quiet "$SERVICE" || ACTIVE=0
+  if [ "$ACTIVE" = 0 ] || [ -z "$RUNNING" ] || [ "$RUNNING" = "$TARGET" ]; then
+    STEP="permissions"
+    sudo bash scripts/fix-permissions.sh "$PWD"
+    update_launcher
+    STEP="monitor check"
+    if [ "$ACTIVE" = 0 ]; then
+      echo "[deploy] ERROR: $SERVICE is not active - check: journalctl -u $SERVICE"
+      exit 1
+    fi
+    if [ -z "$RUNNING" ]; then
+      echo "[deploy] ERROR: cannot tell which code $SERVICE runs - check: systemctl status $SERVICE"
+      exit 1
+    fi
+    echo "[deploy] Already up to date."
+    exit 0
+  fi
+  # An earlier deployment stopped after the pull: run every step again, up to the restart.
+  echo "[deploy] ${TARGET:0:8} is on disk but $SERVICE still runs ${RUNNING:0:8}: finishing the deployment"
 fi
+# Files changed since the code in service, or by this pull.
+changed() {
+  ! git diff --quiet "$PRE_PULL_HEAD" "$TARGET" -- "$1" \
+    || { [ -n "$RUNNING" ] && ! git diff --quiet "$RUNNING" "$TARGET" -- "$1"; }
+}
+STEP="fast-forward check"
 if ! git merge-base --is-ancestor "$PRE_PULL_HEAD" "$TARGET"; then
   echo "[deploy] ERROR: ${TARGET:0:8} is not a fast-forward of HEAD - nothing changed"
   exit 1
@@ -49,11 +110,13 @@ sandbox_image() {
   set -e
   return "$rc"
 }
+STEP="sandbox image build"
 if ! sandbox_image build "$TARGET"; then
   echo "[deploy] ERROR: sandbox image build failed for ${TARGET:0:8} - nothing changed (code not pulled, current image kept)"
   exit 1
 fi
 
+STEP="git merge"
 git merge --ff-only --quiet "$TARGET"
 POST_PULL_HEAD=$(git rev-parse HEAD)
 
@@ -62,12 +125,15 @@ echo "[deploy] Pulled ${COMMITS} commit(s)"
 
 # Reconcile the complete installed tree before promoting the image.
 LOCK_CHANGED=0
-if ! git diff --quiet "$PRE_PULL_HEAD" "$POST_PULL_HEAD" -- package-lock.json; then
+if changed package-lock.json; then
+  STEP="npm ci"
   LOCK_CHANGED=1
   npm ci --omit=dev --ignore-scripts
 fi
+STEP="permissions"
 sudo bash scripts/fix-permissions.sh "$PWD"
 
+STEP="sandbox image promotion"
 if ! sandbox_image promote; then
   echo "[deploy] ERROR: sandbox image promotion failed - code put back to ${PRE_PULL_HEAD:0:8}, current image kept, monitor not restarted"
   git reset --quiet --keep "$PRE_PULL_HEAD"
@@ -80,15 +146,18 @@ fi
 # the stale /etc/systemd/system/ copy when only the unit file changes (e.g.
 # new Environment= entries added for the FPR plan flags). Skip cleanly when
 # unit file is unchanged so most deploys remain a one-line restart.
-if git diff "$PRE_PULL_HEAD" --name-only | grep -q "^deploy/muaddib-monitor\.service$"; then
+if changed deploy/muaddib-monitor.service; then
+  STEP="systemd unit"
   echo "[deploy] systemd unit file changed, copying to /etc/systemd/system/..."
   sudo cp deploy/muaddib-monitor.service /etc/systemd/system/
   sudo systemctl daemon-reload
 fi
 
 # Restart monitor
-sudo bash deploy/install-launcher.sh update
+update_launcher
+STEP="monitor restart"
 sudo systemctl restart "$SERVICE"
+RESTARTED=1
 
 VERSION=$(node -e "console.log(require('./package.json').version)")
 echo "[deploy] Deployed v${VERSION}"

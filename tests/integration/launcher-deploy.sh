@@ -40,7 +40,8 @@ case "$cmd" in
  systemctl)
   if [[ "$*" == 'restart muaddib-monitor' && -e /tmp/restart-fail ]]; then exit 1; fi
   # The memory limit of the sandbox slice, as systemd reports it (/tmp/envelope-max overrides).
-  if [[ "$*" == 'show -p MemoryMax --value muaddib-sandbox.slice' ]]; then cat /tmp/envelope-max 2>/dev/null || echo 1992294400; fi ;;
+  if [[ "$*" == 'show -p MemoryMax --value muaddib-sandbox.slice' ]]; then cat /tmp/envelope-max 2>/dev/null || echo 1992294400; fi
+  if [[ $1 == show && $2 == -p && $3 == ExecMainStartTimestamp ]]; then echo @1700000000; fi ;;
  npm|sleep) : ;;
  *) exit 88 ;;
 esac
@@ -89,6 +90,22 @@ rm -f /tmp/envelope-max "$conf/profile" "$conf/staged"
 : >/tmp/calls
 launcher stage
 [[ -f $conf/staged && ! -e $drop ]]
+# A busy lock: exit 75 with a message, nothing started or restarted.
+printf '#!/usr/bin/env bash\nexit 1\n' > /tmp/tools/flock
+chmod +x /tmp/tools/flock
+hash -r
+mv /tmp/calls /tmp/calls.stage
+rm "$conf/staged"
+rc=0
+launcher update 2>/tmp/busy || rc=$?
+[[ $rc == 75 ]]
+grep -q 'Launcher lock busy' /tmp/busy
+if grep -qE '^systemctl .*(start|enable)' /tmp/calls; then exit 1; fi
+touch "$conf/staged"
+mv /tmp/calls.stage /tmp/calls
+rm /tmp/tools/flock
+hash -r
+echo 'PASS busy launcher lock'
 cmp /etc/systemd/system/muaddib-sandbox.slice deploy/muaddib-sandbox.slice
 grep -qx 'MemoryMax=1900M' deploy/muaddib-sandbox.slice
 slice=$(grep -nx 'systemctl enable --now muaddib-sandbox.slice' /tmp/calls | cut -d: -f1)
