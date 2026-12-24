@@ -185,10 +185,10 @@ async function tryTemporalMaintainerAlert(maintainerResult, _options) {
  * @param {string} packageName
  * @param {Array} dailyAlerts - mutable array; push summary entries here
  */
-async function runTemporalCheck(packageName, dailyAlerts) {
+async function runTemporalCheck(packageName, dailyAlerts, document = null) {
   if (!isTemporalEnabled()) return null;
   try {
-    const result = await detectSuddenLifecycleChange(packageName);
+    const result = await detectSuddenLifecycleChange(packageName, document);
     if (result.suspicious) {
       const findingsStr = result.findings.map(f => {
         const action = f.type === 'lifecycle_added' ? 'added' : 'modified';
@@ -232,10 +232,10 @@ async function runTemporalCheck(packageName, dailyAlerts) {
  * @param {string} packageName
  * @param {Array} dailyAlerts - mutable array; push summary entries here
  */
-async function runTemporalAstCheck(packageName, dailyAlerts) {
+async function runTemporalAstCheck(packageName, dailyAlerts, document = null) {
   if (!isTemporalAstEnabled()) return null;
   try {
-    const result = await detectSuddenAstChanges(packageName);
+    const result = await detectSuddenAstChanges(packageName, document);
     if (result.suspicious) {
       const findingsStr = result.findings.map(f => {
         return `${f.pattern} (${f.severity})`;
@@ -280,10 +280,10 @@ async function runTemporalAstCheck(packageName, dailyAlerts) {
  * @param {string} packageName
  * @param {Array} dailyAlerts - mutable array; push summary entries here
  */
-async function runTemporalPublishCheck(packageName, dailyAlerts) {
+async function runTemporalPublishCheck(packageName, dailyAlerts, document = null) {
   if (!isTemporalPublishEnabled()) return null;
   try {
-    const result = await detectPublishAnomaly(packageName);
+    const result = await detectPublishAnomaly(packageName, document);
     if (result.suspicious) {
       const anomalyStr = result.anomalies.map(a => {
         return `${a.type} (${a.severity})`;
@@ -333,10 +333,10 @@ async function runTemporalPublishCheck(packageName, dailyAlerts) {
  * @param {string} packageName
  * @param {Array} dailyAlerts - mutable array; push summary entries here
  */
-async function runTemporalMaintainerCheck(packageName, dailyAlerts) {
+async function runTemporalMaintainerCheck(packageName, dailyAlerts, document = null) {
   if (!isTemporalMaintainerEnabled()) return null;
   try {
-    const result = await detectMaintainerChange(packageName);
+    const result = await detectMaintainerChange(packageName, document);
     if (result.suspicious) {
       const findingsStr = result.findings.map(f => {
         return `${f.type} (${f.severity})`;

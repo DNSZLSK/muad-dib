@@ -1,0 +1,203 @@
+'use strict';
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const { execFile, execFileSync } = require('node:child_process');
+const { asyncTest } = require('../test-utils');
+
+const VERSIONS = ['1.0.0', '1.1.0', '1.2.0'];
+
+// Runs in its own process: the real queue, scan and scan worker, with a fake registry. Every
+// request is recorded, the ones of the scan worker included.
+const DRIVER = `
+  const fs = require('node:fs'), path = require('node:path'), dir = process.argv[1];
+  const src = f => require(path.resolve('src', f));
+  // Replaced first: the other modules take it when they load.
+  src('shared/download').downloadToFile = async (url, dest) => {
+    const v = url.match(/one-doc-(.+)\\.tgz/)[1];
+    if (reg.broken === v) throw new Error('HTTP 503 for ' + url);
+    fs.copyFileSync(path.join(dir, v + '.tgz'), dest);
+  };
+  const state = src('monitor/state'), ingestion = src('monitor/ingestion');
+  const requests = [];
+  const sha = v => 'sha512-' + require('node:crypto').createHash('sha512').update(fs.readFileSync(path.join(dir, v + '.tgz'))).digest('base64');
+  const manifest = v => ({ name: 'one-doc', version: v, scripts: {}, dependencies: reg.dependencies[v] || {}, maintainers: [{ name: 'someone' }],
+    dist: { tarball: 'https://registry.npmjs.org/one-doc/-/one-doc-' + v + '.tgz', integrity: sha(v) } });
+  const reg = { status: 200, shown: ${JSON.stringify(VERSIONS)}, dependencies: {}, alone: true, broken: null };
+  const published = v => new Date(Date.now() - (3 - ${JSON.stringify(VERSIONS)}.indexOf(v)) * 30 * 864e5).toISOString();
+  ingestion._deps.httpsGet = async url => {
+    const p = decodeURIComponent(new URL(url).pathname).split('/').filter(Boolean);
+    requests.push(p.length === 1 ? 'document' : 'version');
+    if (p.length === 2) { if (!reg.alone) throw new Error('HTTP 404 for ' + url); return JSON.stringify(manifest(p[1])); }
+    if (reg.status === 'large') throw Object.assign(new Error('Response exceeded'), { code: 'RESPONSE_TOO_LARGE' });
+    if (reg.status !== 200) throw new Error('HTTP ' + reg.status + ' for ' + url);
+    return JSON.stringify({ name: 'one-doc', 'dist-tags': { latest: reg.shown.at(-1) }, readme: 'x'.repeat(500),
+      time: { created: published('1.0.0'), ...Object.fromEntries(reg.shown.map(v => [v, published(v)])) },
+      versions: Object.fromEntries(reg.shown.map(v => [v, manifest(v)])) });
+  };
+  // Every other way to reach the registry.
+  require('node:https').request = o => { requests.push('other ' + (o.path || o)); throw new Error('no network'); };
+  globalThis.fetch = async url => { const u = String(url);
+    requests.push(u.includes('/downloads/') ? 'downloads' : u.includes('/-/v1/search') ? 'search' : 'other ' + u);
+    return new Response(JSON.stringify({ downloads: 5, total: 2 })); };
+  const q = src('monitor/queue');
+  q.registerWorkerMessageHandler('npm-request', (worker, m) => requests.push('worker ' + m.kind));
+  const seen = new Set();
+  const stats = { errorsByType: { http_error: 0, other: 0 }, scanned: 0, clean: 0, suspect: 0, totalTimeMs: 0, errors: 0,
+    suspectByTier: { t1: 0, t1a: 0, t1b: 0, t2: 0, t3: 0 }, lastReportTime: Date.now(), lastDailyReportDate: state.getParisDateString() };
+  const scan = async (version, more = {}) => {
+    requests.length = 0; const clean = stats.clean, queue = [];
+    await q.processQueueItem({ name: 'one-doc', version, ecosystem: 'npm', ...more }, stats, [], seen, new Map(), queue, false);
+    const e = state.loadScanLedger().filter(l => l.version === version).at(-1) || {};
+    return { requests: requests.filter(r => r !== 'downloads' && r !== 'search'), outcome: e.outcome, status: e.analysisStatus, notDone: e.notDone, clean: stats.clean - clean, errors: stats.errors };
+  };
+  const resolved = v => ({ tarballUrl: manifest(v).dist.tarball, integrity: sha(v) });
+  (async () => { const out = await (async () => { SCENARIO })(); console.log('CASES ' + JSON.stringify(out)); process.exit(0); })()
+    .catch(e => { console.error(e); process.exit(1); });
+`;
+
+function drive(scenario) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muaddib-scan-doc-'));
+  for (const v of VERSIONS) {
+    fs.mkdirSync(path.join(dir, v, 'package'), { recursive: true });
+    fs.writeFileSync(path.join(dir, v, 'package/package.json'), JSON.stringify({ name: 'one-doc', version: v }));
+    execFileSync('tar', ['czf', path.join('..', v + '.tgz'), 'package'], { cwd: path.join(dir, v) });
+  }
+  const env = { ...process.env, MUADDIB_DATA_DIR: dir, MUADDIB_TARBALL_CACHE_DIR: path.join(dir, 'cache'), MUADDIB_NPM_CACHE_DIR: '',
+    MUADDIB_SCAN_LEDGER_FILE: path.join(dir, 'ledger.jsonl'), MUADDIB_WEBHOOK_URL: '', MUADDIB_TRIAGE_MODE: 'enforce',
+    MUADDIB_EVAL_SAMPLE_RATE: '0', MUADDIB_ARCHIVE_DIR: path.join(dir, 'archive') };
+  for (const k of Object.keys(env)) if (k === 'MUADDIB_NO_REGISTRY_FETCH' || k.startsWith('MUADDIB_MONITOR_TEMPORAL')) delete env[k];
+  return new Promise((resolve, reject) => {
+    execFile(process.execPath, ['-e', DRIVER.replace('SCENARIO', () => scenario), dir], { encoding: 'utf8', timeout: 90000, env }, (err, stdout, stderr) => {
+      fs.rmSync(dir, { recursive: true, force: true });
+      const m = /^CASES (.+)$/m.exec(stdout || '');
+      if (m) resolve(JSON.parse(m[1])); else reject(new Error((err && err.message) + '\n' + stdout + stderr));
+    });
+  });
+}
+
+const HISTORY = ['ast', 'dependencies', 'lifecycle', 'maintainer', 'publish'];
+const sorted = r => [...(r.notDone || [])].sort();
+
+module.exports = async function scanDocumentTests() {
+  const scenarios = {
+    once: `return [await scan('1.2.0'), await scan('1.1.0', resolved('1.1.0'))];`,
+    late: `reg.shown = ['1.0.0', '1.1.0']; return scan('1.2.0');`,
+    unserved: `reg.shown = ['1.0.0', '1.1.0']; reg.alone = false; return scan('1.2.0');`,
+    large: `reg.status = 'large'; return scan('1.2.0');`,
+    outage: `reg.status = 503; return scan('1.2.0', resolved('1.2.0'));`,
+    stale: `reg.shown = ['1.0.0', '1.1.0']; return scan('1.2.0', resolved('1.2.0'));`,
+    previous: `reg.broken = '1.1.0'; return scan('1.2.0');`
+  };
+  const jobs = Object.entries(scenarios), results = {};
+  await Promise.all([0, 1, 2].map(async () => {
+    for (let j = jobs.shift(); j; j = jobs.shift()) results[j[0]] = await drive(j[1]).then(value => ({ value }), error => ({ error }));
+  }));
+  const check = (title, key, verify) => asyncTest('SCAN DOCUMENT: ' + title, async () => {
+    if (results[key].error) throw results[key].error;
+    verify(results[key].value);
+  });
+
+  await check('one document per scan, read again for another scan of the package', 'once', rows => {
+    for (const r of rows) {
+      assert.deepEqual(r.requests, ['document']);
+      assert.deepEqual([r.outcome, r.notDone, r.status, r.clean], ['clean', undefined, undefined, 1]);
+    }
+  });
+  const incomplete = (r, requests, notDone) => {
+    assert.deepEqual(r.requests, requests);
+    assert.deepEqual([r.outcome, r.status, r.clean, r.errors], ['incomplete', 'INCONCLUSIVE', 0, 0]);
+    assert.deepEqual(sorted(r), notDone);
+  };
+  await check('a release missing from an old document is scanned, without its history', 'late', r =>
+    incomplete(r, ['document', 'version'], [...HISTORY, 'burst'].sort()));
+  await check('a release npm does not serve is not scanned', 'unserved', r => {
+    assert.deepEqual(r.requests, ['document', 'version']);
+    assert.deepEqual([r.outcome, r.clean], ['dropped', 0]);
+  });
+  await check('a document too large is asked once, the release is scanned', 'large', r =>
+    incomplete(r, ['document', 'version'], [...HISTORY, 'burst'].sort()));
+  await check('an outage is tried three times, then the checks are not done', 'outage', r =>
+    incomplete(r, ['document', 'document', 'document'], HISTORY));
+  await check('the history of an old document is not used for a release already resolved', 'stale', r =>
+    incomplete(r, ['document'], HISTORY));
+  await check('a previous archive that cannot be read leaves one check not done', 'previous', r =>
+    incomplete(r, ['document'], ['ast']));
+
+  await asyncTest('SCAN DOCUMENT: the metadata is the same with a document already read', async () => {
+    const registry = require('../../src/scanner/npm-registry.js');
+    const time = { created: '2025-01-01T00:00:00.000Z', '1.0.0': '2025-01-01T00:00:00.000Z', '1.1.0': '2025-03-01T00:00:00.000Z' };
+    const document = { name: 'scan-document-fixture', readme: 'y'.repeat(200), time, 'dist-tags': { latest: '1.1.0' }, maintainers: [{ name: 'a', email: 'A@example.org' }],
+      versions: { '1.0.0': { dist: { attestations: {} }, maintainers: [{ name: 'a' }] }, '1.1.0': { description: 'd', maintainers: [{ name: 'b' }], dependencies: { x: '1' } } } };
+    const before = globalThis.fetch;
+    let documents = 0;
+    globalThis.fetch = async url => {
+      const own = String(url).endsWith('.org/scan-document-fixture');
+      if (own) documents++;
+      return new Response(JSON.stringify(own ? document : { downloads: 7, total: 3 }));
+    };
+    try {
+      const asked = await registry.getPackageMetadata('scan-document-fixture');
+      const given = await registry.getPackageMetadata('scan-document-fixture', null, { document: registry.describePackument(document) });
+      assert.deepEqual(given, asked);
+      assert.deepEqual([documents, given.readme_size, given.provenance_regressed, given.version_count], [1, 200, true, 2]);
+    } finally { globalThis.fetch = before; }
+  });
+
+  // Characterization: the two sources of the signals are kept as they were, whatever they are worth.
+  await asyncTest('SCAN DOCUMENT: with the temporal checks, the signals come from the reduced document', async () => {
+    const { createScanDocument } = require('../../src/monitor/scan-document.js');
+    const registry = require('../../src/scanner/npm-registry.js');
+    const temporal = ['', '_AST', '_PUBLISH', '_MAINTAINER'].map(k => 'MUADDIB_MONITOR_TEMPORAL' + k);
+    const env = temporal.map(k => process.env[k]), real = registry.getPackageMetadata;
+    const versions = {}, time = { created: '2020-01-01T00:00:00.000Z' };
+    for (let i = 0; i < 6; i++) { versions['1.0.' + i] = { maintainers: [{ name: 'same' }] }; time['1.0.' + i] = `2026-01-0${i + 1}T00:00:00.000Z`; }
+    const document = { name: 'n', time, versions, 'dist-tags': { latest: '1.0.5' }, readme: 'z'.repeat(300) };
+    registry.getPackageMetadata = async (name, version, given) => given.document.fields;
+    for (const k of temporal) process.env[k] = 'false';
+    try {
+      const seen = [];
+      for (const checks of [false, true]) {
+        const d = createScanDocument('n');
+        d.give(document, '1.0.5');
+        if (checks) await d.temporal('1.0.5', []);
+        const m = await d.metadata('1.0.5');
+        seen.push([m.readme_size, m.maintainer_change_recent, m.version_count, m.dependency_change.status, d.notDone().length]);
+      }
+      assert.deepEqual(seen, [[300, false, 6, 'same', 0], [0, true, 6, 'same', 0]]);
+    } finally {
+      registry.getPackageMetadata = real;
+      temporal.forEach((k, i) => { if (env[i] === undefined) delete process.env[k]; else process.env[k] = env[i]; });
+    }
+  });
+
+  await asyncTest('SCAN DOCUMENT: a release alone must be the one requested', async () => {
+    const { releaseAlone } = require('../../src/monitor/scan-document.js');
+    const m = { name: '@s/n', version: '1.0.0', dist: { tarball: 'https://registry.npmjs.org/a.tgz', integrity: 'sha512-x' } };
+    const ask = more => releaseAlone('@s/n', '1.0.0', async url => {
+      assert.equal(url, 'https://registry.npmjs.org/%40s%2Fn/1.0.0');
+      return JSON.stringify({ ...m, ...more });
+    });
+    assert.deepEqual([(await ask()).tarball, (await ask()).integrity, (await ask()).age_days], [m.dist.tarball, 'sha512-x', null]);
+    for (const other of [{ name: 'other' }, { version: '2.0.0' }, { dist: {} }]) assert.equal(await ask(other), null);
+  });
+
+  await asyncTest('SCAN DOCUMENT: a response over the limit has its own error', async () => {
+    const { EventEmitter } = require('node:events');
+    const { _deps } = require('../../src/monitor/ingestion.js');
+    const real = _deps.https;
+    const fake = (type, reply) => ({ get: (url, options, onResponse) => {
+      const req = new EventEmitter(); let destroyed = 0; req.destroy = () => { destroyed++; };
+      setImmediate(() => { const res = new EventEmitter(); Object.assign(res, { statusCode: 200, headers: {}, resume() {} }); onResponse(res); reply(res); assert.equal(destroyed, type); });
+      return req;
+    } });
+    try {
+      _deps.https = fake(1, res => res.emit('data', { length: 65 * 1024 * 1024 }));
+      await assert.rejects(_deps.httpsGet('https://registry.npmjs.org/big'), { code: 'RESPONSE_TOO_LARGE' });
+      _deps.https = fake(0, res => { res.emit('data', Buffer.from('ok')); res.emit('end'); });
+      assert.equal(await _deps.httpsGet('https://registry.npmjs.org/small'), 'ok');
+    } finally { _deps.https = real; }
+  });
+};

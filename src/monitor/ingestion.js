@@ -150,7 +150,9 @@ function httpsGet(url, timeoutMs = 30_000, deadlineMs = Math.max(timeoutMs * 2, 
       res.on('data', (chunk) => {
         total += chunk.length;
         if (total > MAX_RESPONSE_BYTES) {
-          req.destroy(new Error(`Response exceeded ${MAX_RESPONSE_BYTES} bytes for ${url}`));
+          const err = Object.assign(new Error(`Response exceeded ${MAX_RESPONSE_BYTES} bytes for ${url}`), { code: 'RESPONSE_TOO_LARGE' });
+          done(err);
+          req.destroy(err);
           return;
         }
         chunks.push(chunk);
@@ -542,8 +544,23 @@ function extractTarballFromDoc(doc) {
   }
 }
 
+/** GET through the shared registry limiter. */
+async function registryGet(url, timeoutMs, deadlineMs) {
+  await acquireRegistrySlot();
+  try { return await _deps.httpsGet(url, timeoutMs, deadlineMs); } finally { releaseRegistrySlot(); }
+}
+
+/** The full registry document of a package. */
+async function readPackument(packageName, timeoutMs, deadlineMs) {
+  const body = await registryGet(`https://registry.npmjs.org/${encodeURIComponent(packageName)}`, timeoutMs, deadlineMs);
+  try { return JSON.parse(body); } catch (e) {
+    throw new Error(`Invalid JSON from npm registry for ${packageName}: ${e.message}`, { cause: e });
+  }
+}
+
 /**
  * Resolve an exact release, or the newest publication for a name-only task.
+ * `document` (scan-document.js) keeps what the scan needs from the document read here.
  *
  * Uses the full packument (`registry.npmjs.org/<pkg>`) rather than the `/latest`
  * endpoint so we can detect ATO attacks that publish without moving the latest
@@ -552,23 +569,20 @@ function extractTarballFromDoc(doc) {
  * Returned object includes `latestTagVersion` and `recentVersions` so callers
  * can flag the ATO signature and enqueue burst extras for scanning.
  */
-async function getNpmLatestTarball(packageName, requestedVersion = '', { maxRecent } = {}) {
-  const url = `https://registry.npmjs.org/${encodeURIComponent(packageName)}`;
-  await acquireRegistrySlot();
-  let body;
-  try {
-    body = await _deps.httpsGet(url);
-  } finally {
-    releaseRegistrySlot();
-  }
+async function getNpmLatestTarball(packageName, requestedVersion = '', { maxRecent, document } = {}) {
   let packument;
-  try {
-    packument = JSON.parse(body);
-  } catch (e) {
-    throw new Error(`Invalid JSON from npm registry for ${packageName}: ${e.message}`, { cause: e });
+  try { packument = await readPackument(packageName); } catch (err) {
+    if (err.code !== 'RESPONSE_TOO_LARGE' || !requestedVersion) throw err;
+    const release = await require('./scan-document.js').releaseAlone(packageName, requestedVersion, registryGet);
+    if (!release) throw err;
+    if (document) document.lost('document_too_large');
+    return release;
   }
   const result = selectMostRecentVersion(packument, { requestedVersion, maxRecent });
+  if (document) document.give(packument, result ? result.version : requestedVersion);
   if (!result) {
+    const release = requestedVersion ? await require('./scan-document.js').releaseAlone(packageName, requestedVersion, registryGet) : null;
+    if (release) return release;
     return {
       version: '', tarball: null, unpackedSize: 0, scripts: {},
       homepage: '', description: '',
@@ -1729,6 +1743,7 @@ module.exports = {
   getNpmTarballUrl,
   getPyPITarballUrl,
   getNpmLatestTarball,
+  readPackument,
   preResolveNpmBatch,
   preResolvePyPIBatch,
   preResolveShouldShed,

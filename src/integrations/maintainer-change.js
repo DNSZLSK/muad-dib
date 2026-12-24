@@ -119,8 +119,8 @@ function getVersionMaintainers(versionData) {
  * @param {string} packageName - npm package name
  * @returns {Promise<object>} Detection result
  */
-async function detectMaintainerChange(packageName) {
-  const metadata = await fetchPackageMetadata(packageName);
+async function detectMaintainerChange(packageName, document = null) {
+  const metadata = document || await fetchPackageMetadata(packageName);
   const maintainersInfo = getMaintainersHistory(metadata);
   const latest = getLatestVersions(metadata, 2);
 

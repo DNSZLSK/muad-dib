@@ -45,6 +45,7 @@ const path = require('path');
 const https = require('https');
 const { acquireRegistrySlot, releaseRegistrySlot, signal429 } = require('../shared/http-limiter.js');
 const { dependencyChange } = require('../shared/dependency-change.js');
+const { markIncomplete } = require('../shared/completeness.js');
 
 const TRUSTED_DEP_AGE_THRESHOLD_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
@@ -87,25 +88,29 @@ function httpsGet(url, timeoutMs = 30_000) {
  *
  * @param {string} name - Package name
  * @param {string} newVersion - Newly published version
- * @returns {Promise<Array>} findings (empty on error or no new deps)
+ * @param {object} [change] - dependencyChange() of this release, when the caller already read the document
+ * @returns {Promise<Array>} findings (empty when nothing was added; a comparison that could not be made marks the analysis incomplete)
  */
-async function checkDepDiff(name, newVersion) {
+async function checkDepDiff(name, newVersion, change = null) {
   const findings = [];
   try {
     // Route through the shared http-limiter (concurrency + token bucket + 429
     // backoff) instead of a raw uncoordinated httpsGet — this scanner runs inside
     // the monitor worker_threads, where an unbounded fetch joins the per-worker
     // 429 storm. finally-release keeps the semaphore balanced even on reject.
-    await acquireRegistrySlot();
-    let body;
-    try {
-      body = await httpsGet(`https://registry.npmjs.org/${encodeURIComponent(name)}`, PACKUMENT_TIMEOUT_MS);
-    } finally {
-      releaseRegistrySlot();
+    if (!change) {
+      await acquireRegistrySlot();
+      let body;
+      try {
+        body = await httpsGet(`https://registry.npmjs.org/${encodeURIComponent(name)}`, PACKUMENT_TIMEOUT_MS);
+      } finally {
+        releaseRegistrySlot();
+      }
+      change = dependencyChange(JSON.parse(body), newVersion);
     }
-    const packument = JSON.parse(body);
 
-    const { status, previous: prevVersion, added: addedDeps } = dependencyChange(packument, newVersion);
+    const { status, reason, previous: prevVersion, added: addedDeps } = change;
+    if (status === 'unknown') markIncomplete('scanTrustedDepDiff', reason);
     if (status !== 'added') return findings;
 
     console.log(`[SCANNER] trusted-dep-diff: ${name} ${prevVersion} → ${newVersion}: +${addedDeps.length} new dep(s): ${addedDeps.join(', ')}`);
@@ -157,6 +162,7 @@ async function checkDepDiff(name, newVersion) {
   } catch (err) {
     if (/HTTP 429/.test(err.message)) { try { signal429(); } catch { /* limiter best-effort */ } }
     console.log(`[SCANNER] trusted-dep-diff: check failed for ${name}@${newVersion}: ${err.message}`);
+    markIncomplete('scanTrustedDepDiff', 'registry-error');
     return findings;
   }
 }
@@ -201,7 +207,7 @@ async function scanTrustedDepDiff(targetPath, options = {}) {
 
   if (!name || !version) return [];
 
-  return await checkDepDiff(name, version);
+  return await checkDepDiff(name, version, options.dependencyChange);
 }
 
 module.exports = {

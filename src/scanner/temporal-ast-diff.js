@@ -121,11 +121,12 @@ function _fetchVersionMetadataHttp(packageName, version) {
  * Fetch and extract a specific version of an npm package.
  * @param {string} packageName - npm package name (scoped or unscoped)
  * @param {string} version - Exact version string (e.g. "4.17.21")
+ * @param {object} [document] - Registry document: its archive address saves a request
  * @returns {Promise<{dir: string, cleanup: Function}>}
  */
-async function fetchPackageTarball(packageName, version) {
-  const meta = await fetchVersionMetadata(packageName, version);
-  const tarballUrl = meta.dist && meta.dist.tarball;
+async function fetchPackageTarball(packageName, version, document = null) {
+  let tarballUrl = document?.versions?.[version]?.dist?.tarball;
+  if (!tarballUrl) tarballUrl = (await fetchVersionMetadata(packageName, version)).dist?.tarball;
   if (!tarballUrl) {
     throw new Error(`No tarball URL found for ${packageName}@${version}`);
   }
@@ -274,14 +275,14 @@ function extractPatternsFromSource(source, patterns) {
  *   added   = patterns in versionB but NOT in versionA (new dangerous capabilities)
  *   removed = patterns in versionA but NOT in versionB
  */
-async function compareAstPatterns(packageName, versionA, versionB) {
+async function compareAstPatterns(packageName, versionA, versionB, document = null) {
   let cleanupA = null;
   let cleanupB = null;
 
   try {
     const [resultA, resultB] = await Promise.all([
-      fetchPackageTarball(packageName, versionA),
-      fetchPackageTarball(packageName, versionB)
+      fetchPackageTarball(packageName, versionA, document),
+      fetchPackageTarball(packageName, versionB, document)
     ]);
     cleanupA = resultA.cleanup;
     cleanupB = resultB.cleanup;
@@ -304,8 +305,8 @@ async function compareAstPatterns(packageName, versionA, versionB) {
  * @param {string} packageName - npm package name
  * @returns {Promise<object>} Detection result
  */
-async function detectSuddenAstChanges(packageName) {
-  const metadata = await fetchPackageMetadata(packageName);
+async function detectSuddenAstChanges(packageName, document = null) {
+  const metadata = document || await fetchPackageMetadata(packageName);
   const latest = getLatestVersions(metadata, 2);
 
   if (latest.length < 2) {
@@ -323,7 +324,7 @@ async function detectSuddenAstChanges(packageName) {
   }
 
   const [newestEntry, previousEntry] = latest;
-  const diff = await compareAstPatterns(packageName, previousEntry.version, newestEntry.version);
+  const diff = await compareAstPatterns(packageName, previousEntry.version, newestEntry.version, metadata);
 
   const findings = [];
   for (const pattern of diff.added) {

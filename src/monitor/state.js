@@ -1083,7 +1083,9 @@ const SCAN_LEDGER_OUTCOMES = new Set([
   // 'interrupted' = the scan was killed by a protective action (EMERGENCY
   // terminate / bounded-drain shutdown) and respilled for a bounded re-scan —
   // NOT scanned, NOT clean.
-  'static_timeout', 'size_skip', 'dropped', 'spilled', 'deferred_capacity', 'error', 'interrupted', 'unknown'
+  'static_timeout', 'size_skip', 'dropped', 'spilled', 'deferred_capacity', 'error', 'interrupted', 'unknown',
+  // 'incomplete' = scanned, nothing to report, but a check could not be made (notDone). Never clean.
+  'incomplete'
 ]);
 
 function ledgerOutcome(value) {
@@ -1115,9 +1117,11 @@ const CLEAN_LEDGER_OUTCOMES = new Set([
  * @param {string} [e.sandbox]    'none' | 'run' | 'deferred' | 'skip'
  * @param {boolean} [e.firstPublish]
  * @param {string} [e.analysisStatus] 'COMPLETE' | 'INCONCLUSIVE' (recorded only when INCONCLUSIVE)
+ * @param {string[]} [e.notDone]  checks that could not be made; the outcome is then never clean
  * @param {string} [e.source]     where the record originated ('scan','queue_cap',...)
  */
 function appendScanLedger(e) {
+  if (e?.notDone?.length) e = { ...e, analysisStatus: 'INCONCLUSIVE', outcome: CLEAN_LEDGER_OUTCOMES.has(e.outcome) ? 'incomplete' : e.outcome };
   try {
     if (!e || !e.name) return;
     const dir = path.dirname(SCAN_LEDGER_FILE);
@@ -1142,6 +1146,8 @@ function appendScanLedger(e) {
       // Incompleteness contract (architecture lot 1): only written when the scan
       // was INCONCLUSIVE, same lean-ledger rule as isBurstExtra. No routing change.
       ...(e.analysisStatus === 'INCONCLUSIVE' ? { analysisStatus: 'INCONCLUSIVE' } : {}),
+      // Checks that lacked their data (scan-document.js).
+      ...(e.notDone?.length ? { notDone: e.notDone } : {}),
       // Why the scanned archive could not be tied to the requested release (artifact-identity.js).
       ...(e.identity ? { identity: String(e.identity) } : {}),
       // Evaluation random sample (lot 7): every ledger outcome of a drawn package@version

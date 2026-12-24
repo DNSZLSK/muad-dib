@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Monitor: the npm document of a package is read once per scan (`src/monitor/scan-document.js`).** The resolution, the triage, the temporal checks, the reputation and the added-dependency check share it, reduced to what they need; the archive addresses come from it too. It is dropped with the scan. A release missing from the document, or whose document is too large, is resolved from its own version document. A check without its data is listed in the scan ledger (`notDone`), and the scan is recorded as `incomplete`, not clean.
 - **Monitor: count of the requests sent to npm (`src/monitor/npm-requests.js`).** Every request of the monitor and its scan workers is counted by kind (package document, version, tarball, downloads, search, changes), with the 429 refusals and the failures apart; a retry counts. One line in the hourly statistics, one row every 5 minutes in `data/npm-requests/`, kept 90 days, with the number of scans of the interval.
 - **Weekly list of widely used packages: one public file (`scripts/update-popular-packages.js`).** The list is built from the `download-counts` dataset only, two requests a week. The downloads API is no longer asked package by package, and a refused request is not repeated.
 - **Monitor: a release that adds a dependency gets the full scan (`src/shared/dependency-change.js`).** The triage compares its dependencies with the previous publication, using the registry document it already reads. A comparison that cannot be made also gets the full scan. The added-dependency check uses the same comparison.
@@ -25,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Monitor: requests for a scoped package are counted under the right kind (`src/monitor/npm-requests.js`).** An encoded `@` made a package document count as a version.
 - **Deployment: `scripts/deploy.sh` no longer stops without a message.** Any stop names its step. The launcher update is tried up to six times while sandboxes are running. When the running monitor was started on another commit than the one on disk, the next run finishes the deployment (dependencies, permissions, image, restart) instead of answering "Already up to date".
 
 - **Monitor: an npm release not served yet is tried again (`src/monitor/npm-release-retry.js`, `src/monitor/scan-marks.js`).** npm can announce a release a few minutes before serving it. A "not found" answer, for the document or the archive, now leads to three more tries, after 6, 15 and 30 minutes. The wait survives a restart. After the last try the release is recorded as not found, never as clean. The other versions published during the wait are scanned too. A version is marked as scanned at the end of its scan, so a scan cut by a restart is done again. A task that fails outside its scan is tried three times at most.
