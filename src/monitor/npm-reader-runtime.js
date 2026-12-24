@@ -45,6 +45,14 @@ function interrupt(queue, item, interrupted = true) {
   return true;
 }
 
+/** Set aside a release npm does not serve yet. False: no more tries, or no journal to keep it. */
+function postpone(queue, item) {
+  const owner = owners.get(queue);
+  if (!owner?.reader.postpone(item)) return false;
+  retrying.add(item);
+  return true;
+}
+
 function admission(queue, item) {
   const owner = owners.get(queue);
   if (!owner) return null;
@@ -120,7 +128,7 @@ async function runDirect(owner, queue, item, execute) {
         failed = false;
       } finally {
         // Unlike a backlog task, nobody runs it again after an error: leave a line.
-        if (!isSetAside(item) && !queue.includes(item)) {
+        if (!retrying.has(item) && !isSetAside(item) && !queue.includes(item)) {
           history.scanned(item, { laneOf, seenAt, started, direct: true, failed }, scanHistory.verdict());
         }
       }
@@ -265,4 +273,4 @@ function enable(state, queue, stats) {
   }
 }
 
-module.exports = { attach, enable, admission, interrupt, handleInterrupt, runTask, snapshotItems, backlogSize };
+module.exports = { attach, enable, admission, postpone, interrupt, handleInterrupt, runTask, snapshotItems, backlogSize };

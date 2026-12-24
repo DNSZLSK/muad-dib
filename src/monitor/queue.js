@@ -112,6 +112,8 @@ const {
 // From ./ingestion.js
 const { getNpmLatestTarball, getPyPITarballUrl, isPrereleaseVersion } = require('./ingestion.js');
 const { setAside } = require('./pypi-release-retry.js');
+const { isNotServed, triesOf } = require('./npm-release-retry.js');
+const { isTaken, scanOnce } = require('./scan-marks.js');
 const { enqueueScan, dequeueScan, shouldPullNewest } = require('./scan-queue.js');
 const { admitBurstExtra, isEstablishedPackage } = require('./burst-extras.js');
 
@@ -827,6 +829,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
   // still on disk: the downloaded tarball, the static score, and whether the
   // suspect archive already keeps this .tgz.
   const evalCapture = { tgzPath: null, score: null, suspectKeepsTarball: false };
+  let received = false;
 
   try {
     // Pre-download size check: reject packages known to exceed MAX_TARBALL_SIZE
@@ -837,7 +840,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
       console.log(`[MONITOR] SIZE_REJECT: ${name}@${version} — metadata size ${(metaSize / 1024 / 1024).toFixed(1)}MB exceeds ${(MAX_TARBALL_SIZE / 1024 / 1024).toFixed(0)}MB limit (skipped without download)`);
       stats.scanned++;
       stats.totalTimeMs += Date.now() - startTime;
-      return { scanFailed: 'archive too large', unclassified: true };
+      return { scanFailed: 'archive too large', unclassified: true, notReceived: true };
     }
 
     // Pick the local filename extension from the URL so adm-zip / tar both
@@ -875,10 +878,14 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
       await acquireRegistrySlot();
       try {
         await downloadToFile(tarballUrl, tgzPath);
+      } catch (err) {
+        if (ecosystem === 'npm' && isNotServed(err)) err.code = 'RELEASE_NOT_SERVED';
+        throw err;
       } finally {
         releaseRegistrySlot();
       }
     }
+    received = true;
 
     // Check downloaded size
     const fileSize = fs.statSync(tgzPath).size;
@@ -1778,6 +1785,8 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
     // 'interrupted' + spills for a bounded re-scan. Ledgering scan_error here
     // would double-count and bury the interruption as a terminal error.
     if (err && err.code === 'SCAN_INTERRUPTED') throw err;
+    // Not a scan: the caller tries again later or reports the release as not found.
+    if (err && err.code === 'RELEASE_NOT_SERVED') throw err;
     recordError(err, stats);
     stats.scanned++;
     stats.totalTimeMs += Date.now() - startTime;
@@ -1826,7 +1835,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
     try {
       appendScanLedger({ name, version, ecosystem, outcome: 'error', source: 'scan_error' });
     } catch { /* ledger is best-effort */ }
-    return { scanFailed: err.message || 'scan error', sandboxResult: null, staticClean: false };
+    return { scanFailed: err.message || 'scan error', sandboxResult: null, staticClean: false, notReceived: !received };
   } finally {
     // Evaluation capture (lot 7): random sample or near miss, from the tarball
     // already on disk, before the temp dir goes. Never throws.
@@ -2176,6 +2185,19 @@ function ledgerUnresolved(item, reason, detail) {
     firstPublish: item.firstPublish, source: reason });
 }
 
+/** npm answered "not found": try again later, or after the last try report the release as not found. */
+function handleNotServed(item, err, stats, scanQueue, signal) {
+  if (signal && signal.aborted) return;
+  const label = item.version ? `${item.name}@${item.version}` : item.name;
+  if (require('./npm-reader-runtime').postpone(scanQueue, item)) {
+    console.log(`[MONITOR] NPM RETRY: ${label} not served yet (try ${triesOf(item)})`);
+    return;
+  }
+  console.error(`[MONITOR] ERROR resolving npm tarball for ${label}: ${err.message} - not found after ${triesOf(item)} tries`);
+  ledgerUnresolved(item, 'version_introuvable', err.message);
+  recordError(err, stats);
+}
+
 function registryFailureReason(err) {
   return /HTTP 404\b/.test(err.message || '') ? 'version_introuvable' : 'registry_error';
 }
@@ -2196,6 +2218,8 @@ async function resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, 
         } else {
           npmInfo = resolved;
           if (!npmInfo.tarball || (item.version && item.version !== npmInfo.version)) {
+            // A waiting release: this may be an old copy of the document.
+            if (item.notServed && require('./npm-reader-runtime').postpone(scanQueue, item)) return;
             console.log(`[MONITOR] SKIP: ${item.name} - no tarball URL found on npm for ${item.version || 'latest'}`);
             ledgerUnresolved(item, 'version_introuvable');
             return;
@@ -2270,7 +2294,7 @@ async function resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, 
           if (!recent || !recent.tarball || !recent.version) continue;
           // Same key as the scan-time dedup below, else the guard never matches.
           const dedupeKey = `npm/${item.name}@${recent.version}`;
-          if (recentlyScanned.has(dedupeKey)) continue;
+          if (isTaken(recentlyScanned, dedupeKey)) continue;
           if (!admitBurstExtra(recent, {
             parent: item, parentScripts: npmInfo.scripts, isBurst,
             established: isEstablishedPackage(item._npmInfo || npmInfo),
@@ -2311,6 +2335,7 @@ async function resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, 
         if (item._npmInfo) delete item._npmInfo;
       }
     } catch (err) {
+      if (isNotServed(err)) return handleNotServed(item, err, stats, scanQueue, signal);
       console.error(`[MONITOR] ERROR resolving npm tarball for ${item.name}: ${err.message}`);
       ledgerUnresolved(item, registryFailureReason(err), err.message);
       recordError(err, stats);
@@ -2362,26 +2387,24 @@ async function resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, 
 
   // Deduplication: skip if already scanned in the last 24h
   const dedupeKey = `${item.ecosystem}/${item.name}@${item.version}`;
-  if (recentlyScanned.has(dedupeKey)) {
-    console.log(`[MONITOR] SKIP (already scanned): ${item.name}@${item.version}`);
+  if (isTaken(recentlyScanned, dedupeKey)) {
+    const why = recentlyScanned.has(dedupeKey) ? 'already scanned' : 'scan in progress';
+    console.log(`[MONITOR] SKIP (${why}): ${item.name}@${item.version}`);
     return;
   }
-  recentlyScanned.add(dedupeKey);
-  // FIFO eviction (P0c — bounded resource): a Set preserves insertion order, so the
-  // first value is the oldest. Evicting at most one per insert pins the size at the
-  // cap and prevents unbounded heap growth within an uptime (the hourly clear in
-  // daemon.js pruneMemoryCaches remains a coarse backstop).
-  if (recentlyScanned.size > RECENTLY_SCANNED_MAX) {
-    recentlyScanned.delete(recentlyScanned.values().next().value);
+  try {
+    await scanOnce(recentlyScanned, dedupeKey, RECENTLY_SCANNED_MAX, () =>
+      scanResolved(item, stats, dailyAlerts, recentlyScanned, downloadsCache, scanQueue, sandboxAvailable, signal));
+  } catch (err) {
+    if (err?.code !== 'RELEASE_NOT_SERVED') throw err;
+    handleNotServed(item, err, stats, scanQueue, signal);
   }
-  // Coverage numerator: one count per unique (ecosystem, name, version) that
-  // reaches a scan attempt. Excludes ATO burst extras that lose the dedup
-  // race, retries, size-cap rejections — those inflate stats.scanned but
-  // would distort the "% of publishes we covered" reading.
-  stats.uniqueScanAttempts = (stats.uniqueScanAttempts || 0) + 1;
+}
 
+/** Scan a resolved release. @returns {Promise<boolean>} true when its archive was received */
+async function scanResolved(item, stats, dailyAlerts, recentlyScanned, downloadsCache, scanQueue, sandboxAvailable, signal) {
   // Abort check: if timeout fired during URL resolution or dedup, bail out
-  if (signal && signal.aborted) return;
+  if (signal && signal.aborted) return false;
 
   // Temporal analysis: check for sudden lifecycle script changes (npm only)
   // Webhooks are deferred until after sandbox confirms the threat
@@ -2413,7 +2436,7 @@ async function resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, 
   }
 
   // Abort check: if timeout fired during temporal checks, skip the expensive scan
-  if (signal && signal.aborted) return;
+  if (signal && signal.aborted) return false;
 
   // Stage 2 — Pass A triage. Decides whether the static scan runs all 20
   // scanners or a quick_scan subset. Defaults to full when:
@@ -2466,6 +2489,11 @@ async function resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, 
     // HEAVY_REQUEUE_MAX the final pass waits for its slot unbounded.
     _heavyRetries: item._heavyRetries || 0
   }, stats, dailyAlerts, recentlyScanned, downloadsCache, scanQueue, sandboxAvailable, signal);
+  // Coverage numerator: one count per unique (ecosystem, name, version) that
+  // reaches a scan attempt. Excludes ATO burst extras that lose the dedup
+  // race, retries, size-cap rejections - those inflate stats.scanned but
+  // would distort the "% of publishes we covered" reading.
+  stats.uniqueScanAttempts = (stats.uniqueScanAttempts || 0) + 1;
   if (scanResult && scanResult.scanFailed) item._scanFailure = scanResult.scanFailed;
   const sandboxResult = scanResult && scanResult.sandboxResult;
   const staticClean = scanResult && scanResult.staticClean;
@@ -2559,6 +2587,7 @@ async function resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, 
       if (astResult && astResult.suspicious) await tryTemporalAstAlert(astResult);
     }
   }
+  return !scanResult?.notReceived;
 }
 
 module.exports = {
