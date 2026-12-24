@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Tests: state files, reports and alerts always go to a temporary directory (`tests/isolate.js`).** This now also holds for a test file run alone. The new `MUADDIB_LOG_DIR` moves the reports and alerts written to `logs/`. A test run that changes `data/` or `logs/` of the checkout fails.
 - **Monitor: count of the requests sent to npm (`src/monitor/npm-requests.js`).** Every request of the monitor and its scan workers is counted by kind (package document, version, tarball, downloads, search, changes), with the 429 refusals and the failures apart; a retry counts. One line in the hourly statistics, one row every 5 minutes in `data/npm-requests/`, kept 90 days, with the number of scans of the interval.
 - **Weekly list of widely used packages: one public file (`scripts/update-popular-packages.js`).** The list is built from the `download-counts` dataset only, two requests a week. The downloads API is no longer asked package by package, and a refused request is not repeated.
 - **Monitor: a release that adds a dependency gets the full scan (`src/shared/dependency-change.js`).** The triage compares its dependencies with the previous publication, using the registry document it already reads. A comparison that cannot be made also gets the full scan. The added-dependency check uses the same comparison.

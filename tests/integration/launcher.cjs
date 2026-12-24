@@ -1,4 +1,5 @@
 'use strict';
+require('../isolate');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const client = require('../../src/sandbox/launcher');

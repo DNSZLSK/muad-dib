@@ -27,7 +27,7 @@ const path = require('path');
 const readline = require('readline');
 const { isMainThread, threadId } = require('worker_threads');
 const { sanitizePackageName } = require('../shared/download.js');
-const { dataPath } = require('../shared/data-dir.js');
+const { dataPath, logPath } = require('../shared/data-dir.js');
 const { isEvalRandomSample } = require('./eval-sample.js');
 const scanHistory = require('./scan-history');
 
@@ -77,8 +77,8 @@ const DETECTION_COMPACT_INTERVAL = 100;
 
 // Local log persistence directories (parallel to Discord webhooks for offline analysis)
 // Primary: logs/ relative to project root. Fallback: /tmp/ if primary is read-only (EROFS/EACCES).
-const PRIMARY_DAILY_REPORTS_DIR = path.join(__dirname, '..', '..', 'logs', 'daily-reports');
-const PRIMARY_ALERTS_DIR = path.join(__dirname, '..', '..', 'logs', 'alerts');
+const PRIMARY_DAILY_REPORTS_DIR = logPath('daily-reports');
+const PRIMARY_ALERTS_DIR = logPath('alerts');
 const FALLBACK_DAILY_REPORTS_DIR = path.join(require('os').tmpdir(), 'muaddib-daily-reports');
 const FALLBACK_ALERTS_DIR = path.join(require('os').tmpdir(), 'muaddib-alerts');
 
