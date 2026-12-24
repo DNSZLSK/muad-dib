@@ -61,6 +61,7 @@ const { runBundleDetectTests } = require('./scanner/bundle-detect.test');
 const { runDataflowTests } = require('./scanner/dataflow.test');
 const { runPackageTests } = require('./scanner/package.test');
 const { runPackageTypeGuardTests } = require('./scanner/package-type-guards.test');
+const { runInstallCommandTests } = require('./scanner/install-command.test');
 const { runPhantomGypTests } = require('./scanner/phantom-gyp.test');
 const { runNativeDropExecTests } = require('./scanner/native-drop-exec.test');
 const { runBinarySourceTests } = require('./scanner/binary-source.test');
@@ -286,6 +287,7 @@ runMain(async () => {
   await timed('dataflow', runDataflowTests);
   await timed('package', runPackageTests);
   await timed('package-type-guards', runPackageTypeGuardTests);
+  await timed('install-command', runInstallCommandTests);
   await timed('phantom-gyp', runPhantomGypTests);
   await timed('native-drop-exec', runNativeDropExecTests);
   await timed('binary-source', runBinarySourceTests);

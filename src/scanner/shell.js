@@ -21,6 +21,7 @@ const fs = require('fs');
 const path = require('path');
 const { findFiles, forEachSafeFile, debugLog } = require('../utils.js');
 const { getMaxFileSize } = require('../shared/constants.js');
+const { opensRemoteShell } = require('../shared/shell-command.js');
 
 const SHELL_EXCLUDED_DIRS = ['node_modules', '.git', '.muaddib-cache'];
 
@@ -79,7 +80,7 @@ function scanFileContent(file, content, targetPath, threats, patterns = MALICIOU
     .join('\n');
 
   for (const { pattern, name, severity } of patterns) {
-    if (pattern.test(activeContent)) {
+    if (pattern.test(activeContent) || (name === 'reverse_shell' && patterns === MALICIOUS_PATTERNS && opensRemoteShell(content))) {
       threats.push({
         type: name,
         severity: severity,
