@@ -93,7 +93,7 @@ async function runIsolationTests() {
       const skip = ['samples', 'fixtures', 'malware-samples', 'ground-truth', 'node_modules'];
       (function walk(d) { for (const e of fs.readdirSync(d, { withFileTypes: true })) {
         const p = path.join(d, e.name);
-        if (e.isDirectory()) { if (!skip.includes(e.name)) walk(p); } else if (/\\.test\\.js$|\\.cjs$/.test(e.name)) files.push(p);
+        if (e.isDirectory()) { if (!skip.includes(e.name)) walk(p); } else if (/\\.test\\.js$|\\.cjs$/.test(e.name) || (e.name.endsWith('.js') && !e.name.startsWith('run-tests') && /require\\([^)]*src\\//.test(fs.readFileSync(p, 'utf8')))) files.push(p);
       } })(tests);
       // isolate.js is loaded again for each file: no need to list data/ and logs/ every time.
       const list = fs.readdirSync, kept = ['data', 'logs'].map(d => path.resolve(d));
