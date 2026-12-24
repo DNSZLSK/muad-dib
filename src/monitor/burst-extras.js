@@ -13,6 +13,7 @@
  *   - ioc:             the package name is in the IOC database (wildcard or any version),
  *                      or the parent is an IOC match
  *   - ato:             the parent carries the ATO signal (published version != latest tag)
+ *   - waited:          published while the registry did not serve the package yet
  *   - kept_for_signal: kept past the recency cap for an install-hook delta (ingestion.js)
  *   - hook_delta:      its install hooks differ from the resolved version
  *   - burst_new:       burst of a package that is not established (the Shai-Hulud /
@@ -27,7 +28,7 @@ const { _hasInstallHookDelta } = require('./ingestion.js');
 
 const DEFAULT_MAX_QUEUE = 20_000;
 const COUNTER_LOG_INTERVAL_MS = 60_000;
-const REASONS = ['below_threshold', 'ioc', 'ato', 'kept_for_signal', 'hook_delta', 'burst_new'];
+const REASONS = ['below_threshold', 'ioc', 'ato', 'waited', 'kept_for_signal', 'hook_delta', 'burst_new'];
 
 function burstExtraMaxQueue() {
   const v = parseInt(process.env.MUADDIB_BURST_EXTRA_MAX_QUEUE, 10);
@@ -60,6 +61,8 @@ function decideBurstExtra(extra, ctx) {
     return { enqueue: true, reason: 'ioc' };
   }
   if (parent.atoSignal) return { enqueue: true, reason: 'ato' };
+  // Published while npm did not serve the release: this is the only turn that sees them.
+  if (parent.notServed) return { enqueue: true, reason: 'waited' };
   if (extra.keptForSignal) return { enqueue: true, reason: 'kept_for_signal' };
   if (_hasInstallHookDelta(extra.scripts, ctx.parentScripts)) return { enqueue: true, reason: 'hook_delta' };
   if (ctx.isBurst && !ctx.established) return { enqueue: true, reason: 'burst_new' };

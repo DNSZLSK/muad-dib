@@ -266,7 +266,7 @@ async function runScanQueueCapTests() {
   // resolveTarballAndScan checks `signal.aborted` before and right after the temporal
   // load-shed decision: a signal that turns aborted on its third read stops the scan just
   // after the decision, before any download.
-  const abortAfterShedDecision = () => { const s = { reads: 0 }; Object.defineProperty(s, 'aborted', { get() { return ++s.reads >= 3; } }); return s; };
+  const abortAfterShedDecision = () => { const s = Object.assign(new EventTarget(), { reads: 0 }); Object.defineProperty(s, 'aborted', { get() { return ++s.reads >= 3; } }); return s; };
   async function runShedDecision(item, queueLen) {
     const queue = require('../../src/monitor/queue.js');
     const stats = {};

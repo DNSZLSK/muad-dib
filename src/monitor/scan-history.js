@@ -128,7 +128,7 @@ function createScanHistory({ dir, pending = () => {}, ordered = true, now = Date
   function decided(e, laneOf) {
     if (e.reason === 'abandoned') add(abandoned, e.lane);
     else if (e.outcome === 'dropped') refused++;
-    else if (e.reason === 'interrupted_max') push({ k: 'e', at: now(), ...describe(e, e.lane), out: 'interrupted_max' });
+    else if (e.reason === 'interrupted_max' || e.reason === 'scan_failed') push({ k: 'e', at: now(), ...describe(e, e.lane), out: e.reason });
     else if (e.task) add(arrivals, laneOf());
   }
 

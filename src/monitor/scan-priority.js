@@ -132,7 +132,10 @@ function createBacklog(policy, now = Date.now) {
   function add(key, task) {
     remove(key);
     let lane = policy.laneOf(task), late = false;
-    if ((lane === 'popular' || lane === 'few') && task.rev !== undefined && overQuota(task)) {
+    if (task.notServed) {
+      // Counted at its first try: neither counted again nor moved up by the wait.
+      if (task.notServed.lane === 'rest' && lane !== 'known') lane = 'rest';
+    } else if ((lane === 'popular' || lane === 'few') && task.rev !== undefined && overQuota(task)) {
       if (lane === 'popular') late = true;      // served after the others of the lane, never abandoned
       else lane = 'rest';
     }

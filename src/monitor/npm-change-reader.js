@@ -29,6 +29,7 @@ const { loadCachedIOCs } = require('../ioc/updater');
 const { matchVersionedIOC } = require('./webhook');
 const { registerQueued } = require('./queue-coalesce');
 const { createBacklog, revisionOf } = require('./scan-priority');
+const { nextWait, createHeld } = require('./npm-release-retry');
 
 function localChecks(name, version, ecosystem = 'npm') {
   const iocs = loadCachedIOCs();
@@ -51,21 +52,26 @@ const ABANDON_MAX = 20000;
 function createReader({ file, queue, stats, limit = 30000, spillMax = 200000,
   check = localChecks, send = notify, get = httpsGet, log = console.log, fault,
   project = () => {}, onAdmit = () => {}, onCursor = () => {}, blocked = () => false,
-  now = Date.now, timeout = 90000, draining = false, fallback = () => {}, policy = null }) {
+  now = Date.now, timeout = 90000, draining = false, fallback = () => {}, policy = null, heldMax }) {
   const tasks = new Map(), outbox = new Map();
   let waiting = new Set();
+  // Releases npm does not serve yet (npm-release-retry.js): not in the backlog until they are due.
+  const held = createHeld(key => waiting.add(key, tasks.get(key)), heldMax);
   const taken = new Map();                      // key -> lane of the tasks handed out, not finished
   let stopped = false, reading = false, delivering = false;
   let delay = 0, pageSize = CHANGES_LIMIT;
   const count = (key, n = 1) => { stats[key] = (stats[key] || 0) + n; };
 
   function apply(record) {
-    for (const id of record.done || []) { tasks.delete(id); waiting.delete(id); taken.delete(id); }
+    for (const id of record.done || []) { tasks.delete(id); waiting.delete(id); taken.delete(id); held.delete(id); }
     for (const key of record.sent || []) outbox.delete(key);
     for (const event of record.events || []) {
       if (event.task) {
         tasks.set(event.key, event.task);
-        waiting.add(event.key, event.task);
+        if (event.task.notServed) {
+          waiting.delete(event.key);
+          held.add(event.key, event.task.notServed.at);
+        } else waiting.add(event.key, event.task);
         taken.delete(event.key);
       }
       for (const n of event.alerts || []) outbox.set(n.key, n);
@@ -92,7 +98,7 @@ function createReader({ file, queue, stats, limit = 30000, spillMax = 200000,
     waiting = createBacklog(policy, now);
     for (const [key, task] of tasks) {
       if (isKnown(task)) task.known = true;
-      waiting.add(key, task);
+      if (!held.has(key)) waiting.add(key, task);
     }
   }
 
@@ -135,6 +141,7 @@ function createReader({ file, queue, stats, limit = 30000, spillMax = 200000,
     if (stopped || journal.failed || blocked()) return;
     const batch = [];
     policy?.refresh();
+    held.serveDue(now());
     for (const [key, lane] of candidates()) {
       const task = tasks.get(key);
       const item = { ...task, _decisionKey: key };
@@ -178,6 +185,21 @@ function createReader({ file, queue, stats, limit = 30000, spillMax = 200000,
     taken.delete(item._decisionKey);
   }
 
+  // The task itself failed, outside the errors a scan reports. Put it back, twice at most.
+  function fail(item) {
+    const key = item._decisionKey;
+    if (!tasks.has(key)) return;
+    const task = { ...tasks.get(key) };
+    task.failures = (task.failures || 0) + 1;
+    if (task.failures > 2) {
+      write({ done: [key], reason: 'scan_failed', ts: now() });
+      log('[ALERT] npm_scan_error reason=scan_failed key=' + key);
+      project({ ...task, key, lane: item._lane, outcome: 'error', reason: 'scan_failed' });
+      return;
+    }
+    write({ type: 'retry', ts: now(), events: [{ key, task }] });
+  }
+
   function retry(item, interrupted) {
     const key = item._decisionKey;
     if (!tasks.has(key)) return;
@@ -196,13 +218,32 @@ function createReader({ file, queue, stats, limit = 30000, spillMax = 200000,
     write({ type: 'retry', ts: now(), events: [{ key, task }] });
   }
 
+  // Set a release aside until npm serves it. The version found, if any, is kept: a newer one must
+  // not take its place. False after the last try, or when the task is already closed.
+  function postpone(item) {
+    const known = item._decisionKey, key = known || randomUUID();
+    const notServed = nextWait(item, now());
+    if (!notServed || (known && !tasks.has(key))) return false;
+    const base = known ? tasks.get(key) : { ...taskOf(item), seenAt: now(), rev: null };
+    const task = { ...base, version: item.version || '', tarballUrl: undefined, integrity: undefined,
+      isIOCMatch: base.isIOCMatch || item.isIOCMatch, notServed };
+    if (policy && isKnown(task)) task.known = true;
+    write({ type: known ? 'retry' : 'overflow', ts: now(), events: [{ key, task }] });
+    return true;
+  }
+
+  function taskOf(item) {
+    const { name, version, ecosystem, tarballUrl, integrity, unpackedSize, isIOCMatch,
+      isBurst, isATOBurstExtra, atoSignal, firstPublish, _npmSeq } = item;
+    return { name, version, ecosystem, tarballUrl, integrity, unpackedSize, isIOCMatch,
+      isBurst, isATOBurstExtra, atoSignal, firstPublish, _npmSeq, _npmSource: item._npmSource };
+  }
+
   // Other producers share the same admission limit. Journal an overflow
   // before returning to their caller, without retaining full packuments.
   function defer(item) {
-    const { name, version, ecosystem, tarballUrl, integrity, unpackedSize, isIOCMatch,
-      isBurst, isATOBurstExtra, atoSignal, firstPublish, _npmSeq } = item;
-    const task = { name, version, ecosystem, tarballUrl, integrity, unpackedSize, isIOCMatch,
-      isBurst, isATOBurstExtra, atoSignal, firstPublish, _npmSeq, _npmSource: item._npmSource };
+    const { name, version, ecosystem, isATOBurstExtra } = item;
+    const task = taskOf(item);
     const e = { key: randomUUID(), name, version, ecosystem, outcome: 'spilled' };
     let out = [];
     if (policy) {
@@ -373,12 +414,12 @@ function createReader({ file, queue, stats, limit = 30000, spillMax = 200000,
     } finally { clearTimeout(timer); reading = false; }
   }
 
-  const laneOf = key => taken.get(key) || (policy ? waiting.laneOf(key) : undefined);
+  const laneOf = key => taken.get(key) || (held.has(key) && tasks.get(key).notServed.lane) || (policy ? waiting.laneOf(key) : undefined);
   function eachPending(visit) {
     for (const [key, task] of tasks) visit(task.seenAt, laneOf(key));
   }
 
-  return { read, commit, deliver, laneOf, eachPending, drain, ack, release, retry, defer, compact: journal.compact,
+  return { read, commit, deliver, laneOf, eachPending, drain, ack, release, fail, retry, postpone, defer, compact: journal.compact,
     drained: () => !tasks.size && !outbox.size && !delivering && !reading && journal.synced(),
     stop() { stopped = true; }, get pending() { return waiting.size; }, sizes: () => policy ? waiting.sizes() : null };
 }

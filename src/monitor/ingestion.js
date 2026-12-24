@@ -34,6 +34,7 @@ const { acquireRegistrySlot, releaseRegistrySlot } = require('../shared/http-lim
 const { registryAuthHeaders } = require('../shared/registry-auth.js');
 const { loadCachedIOCs } = require('../ioc/updater.js');
 const { npmIntegrity, pypiIntegrity } = require('./artifact-identity');
+const { versionLimit } = require('./npm-release-retry.js');
 const { enqueueScan } = require('./scan-queue.js');
 const {
   saveNpmSeq, CHANGES_STREAM_URL, CHANGES_LIMIT, CHANGES_CATCHUP_MAX,
@@ -551,7 +552,7 @@ function extractTarballFromDoc(doc) {
  * Returned object includes `latestTagVersion` and `recentVersions` so callers
  * can flag the ATO signature and enqueue burst extras for scanning.
  */
-async function getNpmLatestTarball(packageName, requestedVersion = '') {
+async function getNpmLatestTarball(packageName, requestedVersion = '', { maxRecent } = {}) {
   const url = `https://registry.npmjs.org/${encodeURIComponent(packageName)}`;
   await acquireRegistrySlot();
   let body;
@@ -566,7 +567,7 @@ async function getNpmLatestTarball(packageName, requestedVersion = '') {
   } catch (e) {
     throw new Error(`Invalid JSON from npm registry for ${packageName}: ${e.message}`, { cause: e });
   }
-  const result = selectMostRecentVersion(packument, { requestedVersion });
+  const result = selectMostRecentVersion(packument, { requestedVersion, maxRecent });
   if (!result) {
     return {
       version: '', tarball: null, unpackedSize: 0, scripts: {},
@@ -748,7 +749,7 @@ async function realtimePrefetchHighRisk(items, stats) {
     while (idx < selected.length) {
       const it = selected[idx++];
       try {
-        const npmInfo = await getNpmLatestTarball(it.name, it.version);
+        const npmInfo = await getNpmLatestTarball(it.name, it.version, versionLimit(it));
         if (!npmInfo || !npmInfo.tarball) continue;
         // Enrich in place — the item is already enqueued by reference (shed path), so
         // this also lets the eventual scan reuse the URL + hit the prefetch cache.
