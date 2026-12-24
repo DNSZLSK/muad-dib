@@ -18,7 +18,6 @@
  */
 
 'use strict';
-'use strict';
 
 /**
  * npm announces a release a few minutes before the registry serves it everywhere: its CDN keeps
@@ -33,6 +32,8 @@ const MIN = 60 * 1000;
 // The first delay is longer than the life of a cached "not found". All of them end within an hour.
 const DELAYS_MS = [6 * MIN, 15 * MIN, 30 * MIN];
 const MAX_HELD = 5000;
+// Versions published during the wait: the newest is resolved, and up to this many others are queued.
+const WAITED_VERSIONS = 20;
 
 /** The next wait of a task, or null after the last try. `lane` is its place in the scan order. */
 function nextWait(item, now) {
@@ -61,5 +62,6 @@ function createHeld(ready, max = MAX_HELD) {
 
 const isNotServed = err => /^HTTP 404 for /.test(err?.message || '');
 const triesOf = item => (item.notServed?.tries || 0) + 1;
+const versionLimit = item => item.notServed ? { maxRecent: WAITED_VERSIONS } : {};
 
-module.exports = { nextWait, createHeld, isNotServed, triesOf, DELAYS_MS, MAX_HELD };
+module.exports = { nextWait, createHeld, isNotServed, triesOf, versionLimit, DELAYS_MS, MAX_HELD };

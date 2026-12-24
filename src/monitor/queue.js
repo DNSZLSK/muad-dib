@@ -112,7 +112,7 @@ const {
 // From ./ingestion.js
 const { getNpmLatestTarball, getPyPITarballUrl, isPrereleaseVersion } = require('./ingestion.js');
 const { setAside } = require('./pypi-release-retry.js');
-const { isNotServed, triesOf } = require('./npm-release-retry.js');
+const { isNotServed, triesOf, versionLimit } = require('./npm-release-retry.js');
 const { isTaken, scanOnce } = require('./scan-marks.js');
 const { enqueueScan, dequeueScan, shouldPullNewest } = require('./scan-queue.js');
 const { admitBurstExtra, isEstablishedPackage } = require('./burst-extras.js');
@@ -829,7 +829,6 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
   // still on disk: the downloaded tarball, the static score, and whether the
   // suspect archive already keeps this .tgz.
   const evalCapture = { tgzPath: null, score: null, suspectKeepsTarball: false };
-  let received = false;
 
   try {
     // Pre-download size check: reject packages known to exceed MAX_TARBALL_SIZE
@@ -840,7 +839,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
       console.log(`[MONITOR] SIZE_REJECT: ${name}@${version} — metadata size ${(metaSize / 1024 / 1024).toFixed(1)}MB exceeds ${(MAX_TARBALL_SIZE / 1024 / 1024).toFixed(0)}MB limit (skipped without download)`);
       stats.scanned++;
       stats.totalTimeMs += Date.now() - startTime;
-      return { scanFailed: 'archive too large', unclassified: true, notReceived: true };
+      return { scanFailed: 'archive too large', unclassified: true };
     }
 
     // Pick the local filename extension from the URL so adm-zip / tar both
@@ -885,7 +884,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
         releaseRegistrySlot();
       }
     }
-    received = true;
+    if (meta.onReceived) meta.onReceived();
 
     // Check downloaded size
     const fileSize = fs.statSync(tgzPath).size;
@@ -1835,7 +1834,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
     try {
       appendScanLedger({ name, version, ecosystem, outcome: 'error', source: 'scan_error' });
     } catch { /* ledger is best-effort */ }
-    return { scanFailed: err.message || 'scan error', sandboxResult: null, staticClean: false, notReceived: !received };
+    return { scanFailed: err.message || 'scan error', sandboxResult: null, staticClean: false };
   } finally {
     // Evaluation capture (lot 7): random sample or near miss, from the tarball
     // already on disk, before the temp dir goes. Never throws.
@@ -1974,9 +1973,10 @@ async function processQueueItem(item, stats, dailyAlerts, recentlyScanned, downl
 
   // Check daily report between each package scan (not just between poll cycles).
   // Without this, a queue of 50 packages * 3min/each = 150min delay on the report.
-  if (isDailyReportDue(stats)) {
-    await sendDailyReport(stats, dailyAlerts, recentlyScanned, downloadsCache);
-  }
+  // The scan is over: a report that fails must not put it back.
+  try {
+    if (isDailyReportDue(stats)) await sendDailyReport(stats, dailyAlerts, recentlyScanned, downloadsCache);
+  } catch (err) { console.error(`[MONITOR] Daily report failed: ${err.message}`); }
 }
 
 /**
@@ -2211,7 +2211,7 @@ async function resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, 
     let npmInfo = item._npmInfo || null;
     try {
       if (!item.tarballUrl || item.integrity === undefined) {
-        const resolved = await getNpmLatestTarball(item.name, item.version);
+        const resolved = await getNpmLatestTarball(item.name, item.version, versionLimit(item));
         // Real-time prefetch can win the race while the registry call is pending.
         if (item.tarballUrl && item.integrity !== undefined) {
           npmInfo = item._npmInfo || null;
@@ -2393,18 +2393,18 @@ async function resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, 
     return;
   }
   try {
-    await scanOnce(recentlyScanned, dedupeKey, RECENTLY_SCANNED_MAX, () =>
-      scanResolved(item, stats, dailyAlerts, recentlyScanned, downloadsCache, scanQueue, sandboxAvailable, signal));
+    await scanOnce(recentlyScanned, dedupeKey, RECENTLY_SCANNED_MAX, signal, onReceived =>
+      scanResolved(item, stats, dailyAlerts, recentlyScanned, downloadsCache, scanQueue, sandboxAvailable, signal, onReceived));
   } catch (err) {
     if (err?.code !== 'RELEASE_NOT_SERVED') throw err;
     handleNotServed(item, err, stats, scanQueue, signal);
   }
 }
 
-/** Scan a resolved release. @returns {Promise<boolean>} true when its archive was received */
-async function scanResolved(item, stats, dailyAlerts, recentlyScanned, downloadsCache, scanQueue, sandboxAvailable, signal) {
+/** Scan a resolved release. `onReceived` is called once its archive is there. */
+async function scanResolved(item, stats, dailyAlerts, recentlyScanned, downloadsCache, scanQueue, sandboxAvailable, signal, onReceived) {
   // Abort check: if timeout fired during URL resolution or dedup, bail out
-  if (signal && signal.aborted) return false;
+  if (signal && signal.aborted) return;
 
   // Temporal analysis: check for sudden lifecycle script changes (npm only)
   // Webhooks are deferred until after sandbox confirms the threat
@@ -2436,7 +2436,7 @@ async function scanResolved(item, stats, dailyAlerts, recentlyScanned, downloads
   }
 
   // Abort check: if timeout fired during temporal checks, skip the expensive scan
-  if (signal && signal.aborted) return false;
+  if (signal && signal.aborted) return;
 
   // Stage 2 — Pass A triage. Decides whether the static scan runs all 20
   // scanners or a quick_scan subset. Defaults to full when:
@@ -2479,6 +2479,7 @@ async function scanResolved(item, stats, dailyAlerts, recentlyScanned, downloads
   }
 
   const scanResult = await scanPackage(item.name, item.version, item.ecosystem, item.tarballUrl, {
+    onReceived,
     integrity: item.integrity,
     unpackedSize: item.unpackedSize || 0,
     registryScripts: item.registryScripts || null,
@@ -2587,7 +2588,6 @@ async function scanResolved(item, stats, dailyAlerts, recentlyScanned, downloads
       if (astResult && astResult.suspicious) await tryTemporalAstAlert(astResult);
     }
   }
-  return !scanResult?.notReceived;
 }
 
 module.exports = {

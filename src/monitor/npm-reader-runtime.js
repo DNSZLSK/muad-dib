@@ -153,7 +153,7 @@ async function runTask(queue, item, execute) {
       owner.history?.scanned(item, { laneOf: () => item._lane, started }, verdict);
     }
   } catch (err) {
-    owner.reader.release(item);
+    try { owner.reader.fail(item); } catch { /* the journal said it is blocked */ }
     throw err;
   }
 }

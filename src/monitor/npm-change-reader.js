@@ -185,6 +185,21 @@ function createReader({ file, queue, stats, limit = 30000, spillMax = 200000,
     taken.delete(item._decisionKey);
   }
 
+  // The task itself failed, outside the errors a scan reports. Put it back, twice at most.
+  function fail(item) {
+    const key = item._decisionKey;
+    if (!tasks.has(key)) return;
+    const task = { ...tasks.get(key) };
+    task.failures = (task.failures || 0) + 1;
+    if (task.failures > 2) {
+      write({ done: [key], reason: 'scan_failed', ts: now() });
+      log('[ALERT] npm_scan_error reason=scan_failed key=' + key);
+      project({ ...task, key, lane: item._lane, outcome: 'error', reason: 'scan_failed' });
+      return;
+    }
+    write({ type: 'retry', ts: now(), events: [{ key, task }] });
+  }
+
   function retry(item, interrupted) {
     const key = item._decisionKey;
     if (!tasks.has(key)) return;
@@ -404,7 +419,7 @@ function createReader({ file, queue, stats, limit = 30000, spillMax = 200000,
     for (const [key, task] of tasks) visit(task.seenAt, laneOf(key));
   }
 
-  return { read, commit, deliver, laneOf, eachPending, drain, ack, release, retry, postpone, defer, compact: journal.compact,
+  return { read, commit, deliver, laneOf, eachPending, drain, ack, release, fail, retry, postpone, defer, compact: journal.compact,
     drained: () => !tasks.size && !outbox.size && !delivering && !reading && journal.synced(),
     stop() { stopped = true; }, get pending() { return waiting.size; }, sizes: () => policy ? waiting.sizes() : null };
 }

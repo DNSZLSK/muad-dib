@@ -15,14 +15,14 @@ const DRIVER = `
   const src = f => require(path.resolve('src', f));
   const state = src('monitor/state'), ingestion = src('monitor/ingestion');
   src('scanner/npm-registry').getPackageMetadata = async () => null;
-  const reg = { fiche: 404, archive: 404, versions: ['1.0.0'], hold: null };
+  const reg = { fiche: 404, archive: 404, versions: ['1.0.0'], hold: null, times: {} };
   const calls = { fiche: 0, archive: [] };
   const integrity = 'sha512-' + require('node:crypto').createHash('sha512').update(fs.readFileSync(path.join(dir, 'late.tgz'))).digest('base64');
   ingestion._deps.httpsGet = async url => {
     calls.fiche++;
     if (reg.fiche !== 200) throw new Error('HTTP ' + reg.fiche + ' for ' + url);
     return JSON.stringify({ name: 'late', 'dist-tags': { latest: reg.versions.at(-1) },
-      time: Object.fromEntries(reg.versions.map((v, i) => [v, new Date(1e12 + i * 864e5 * 9).toISOString()])),
+      time: Object.fromEntries(reg.versions.map((v, i) => [v, reg.times[v] || new Date(1e12 + i * 864e5 * 9).toISOString()])),
       versions: Object.fromEntries(reg.versions.map(v => [v, { name: 'late', version: v,
         dist: { tarball: 'https://registry.npmjs.org/late/-/late-' + v + '.tgz', integrity } }])) });
   };
@@ -152,6 +152,51 @@ module.exports = async function npmReleaseRetryTests() {
       src('ioc/updater').loadCachedIOCs().packagesMap?.set('late', [{ name: 'late', version: '1.0.0' }]);
       reg.fiche = 200; publish(); await pass(); wait(${minutes[0]}); await pass();
       return [stats.iocPreAlerts, stats.errors];`;
+  scenarios.afterwards = `
+      // Something fails after the scan: one error, and the version is not scanned again.
+      reg.fiche = reg.archive = 200;
+      Object.defineProperty(stats, 'uniqueScanAttempts', { get: () => 0, set() { throw new Error('afterwards'); } });
+      publish(); const n = await pass(); publish(); await pass();
+      return { n, done: done(), errors: stats.errors, seen: [...seen], archive: calls.archive.length };`;
+  scenarios.broken = `
+      // The task itself fails each time, across a restart.
+      publish(); let n = 0;
+      for (; n < 20; n++) {
+        if (n === 1) boot();
+        owner.reader.drain(); const item = queue.shift(); if (!item) break;
+        await runtime.runTask(queue, item, async () => { throw new Error('broken'); }).catch(() => {});
+      }
+      return { n, done: done(), last: ledger().at(-1).slice(1) };`;
+  scenarios.report = `
+      // A daily report that fails is not a failure of the scan.
+      const D = Date; globalThis.Date = class extends D { constructor(...a) { if (a.length) super(...a); else super('2026-12-24T12:00:00Z'); } };
+      Object.defineProperty(stats, 'lastDailyReportDate', { get() { throw new Error('report'); }, set() {} });
+      reg.fiche = reg.archive = 200; publish(); await pass();
+      return [ledger().at(-1)[1], done(), [...seen]];`;
+  scenarios.hang = `
+      // A scan that never ends: its time limit frees the version, the next request scans it.
+      const later = setTimeout; globalThis.setTimeout = (f, ms, ...a) => later(f, ms === 300000 ? 200 : ms, ...a);
+      reg.fiche = reg.archive = 200; reg.hold = new Promise(() => {});
+      publish(); await pass(); const first = [stats.errors, seen.size, done()];
+      globalThis.setTimeout = later; reg.hold = null; publish(); await pass();
+      return { first, last: ledger().at(-1)[1], seen: [...seen] };`;
+  scenarios.interrupted = `
+      // Put back during a scan: the version is free before its next turn.
+      reg.fiche = reg.archive = 200;
+      reg.hold = { then(ok, no) { reg.hold = null; no(Object.assign(new Error('stop'), { code: 'SCAN_INTERRUPTED' })); } };
+      publish(); const n = await pass();
+      const skips = logs.filter(l => /SKIP/.test(l)).length;
+      return { n, skips, last: ledger().at(-1)[1], seen: [...seen] };`;
+  // The document is missing, so the version is unknown; others follow during the wait, on a loaded queue.
+  const during = count => `
+      process.env.MUADDIB_BURST_EXTRA_MAX_QUEUE = '1';
+      publish(); publish('other'); await pass();
+      reg.versions = Array.from({ length: ${count} }, (_, i) => '1.0.' + i);
+      reg.versions.forEach((v, i) => { reg.times[v] = new Date(Date.now() - (${count} - i) * 1000).toISOString(); });
+      reg.fiche = reg.archive = 200; wait(${minutes[0]}); await pass();
+      return { seen: [...seen].filter(k => k.startsWith('npm/late@')).sort(), lost: ledger().filter(e => e[1] === 'dropped') };`;
+  scenarios.two = during(2);
+  scenarios.eight = during(8);
   // Independent processes, at most four at a time.
   const jobs = Object.entries(scenarios), results = {};
   await Promise.all([0, 1, 2, 3].map(async () => {
@@ -206,6 +251,40 @@ module.exports = async function npmReleaseRetryTests() {
   await check('a task put back for lack of a scan slot is scanned at its next turn', 'requeue', r =>
     assert.deepEqual(r, ['clean', ['npm/late@1.0.0']]));
   await check('a known malicious version alerts once', 'ioc', r => assert.deepEqual(r, [1, 0]));
+
+  await check('an error after the scan does not scan the version again', 'afterwards', r =>
+    assert.deepEqual(r, { n: 1, done: true, errors: 1, seen: ['npm/late@1.0.0'], archive: 1 }));
+  await check('a task that always fails ends after three turns, with an error', 'broken', r =>
+    assert.deepEqual(r, { n: 3, done: true, last: ['error', 'scan_failed'] }));
+  await check('a failed daily report does not put the scan back', 'report', r =>
+    assert.deepEqual(r, ['clean', true, ['npm/late@1.0.0']]));
+  await check('a scan that never ends does not hold its version', 'hang', r =>
+    assert.deepEqual(r, { first: [1, 0, true], last: 'clean', seen: ['npm/late@1.0.0'] }));
+  await check('an interrupted scan is done at its next turn, not skipped', 'interrupted', r =>
+    assert.deepEqual(r, { n: 2, skips: 0, last: 'clean', seen: ['npm/late@1.0.0'] }));
+  for (const [key, count] of [['two', 2], ['eight', 8]]) {
+    await check(`every version published during the wait is scanned (${count})`, key, r =>
+      assert.deepEqual(r, { seen: Array.from({ length: count }, (_, i) => 'npm/late@1.0.' + i), lost: [] }));
+  }
+
+  await asyncTest('NPM-RETRY: marks: a time limit marks a received archive, a task put back is never marked', async () => {
+    const { isTaken, scanOnce } = require('../../src/monitor/scan-marks');
+    const seen = new Set(), hang = () => new Promise(() => {});
+    const start = (key, scan) => { const c = new AbortController(); const p = scanOnce(seen, key, 9, c.signal, scan); return { c, p }; };
+    const a = start('received', received => { received(); return hang(); });
+    const b = start('waiting', hang);
+    assert.ok(isTaken(seen, 'received') && isTaken(seen, 'waiting'));
+    a.c.abort(); b.c.abort();
+    assert.deepEqual([[...seen], isTaken(seen, 'waiting')], [['received'], false]);
+    for (const code of ['SCAN_INTERRUPTED', 'HEAVY_LANE_WAIT_TIMEOUT', 'TICKET_WAIT_TIMEOUT']) {
+      await assert.rejects(start(code, async received => { received(); throw Object.assign(new Error(code), { code }); }).p);
+      assert.equal(isTaken(seen, code), false, code);
+    }
+    // The end of an old scan does not free the version for the one that replaced it.
+    let end; const old = start('twice', () => new Promise(r => { end = r; })); old.c.abort();
+    start('twice', hang); end(); await old.p;
+    assert.equal(isTaken(seen, 'twice'), true);
+  });
 
   // The reader alone: limits and order.
   async function reader(title, run) {
