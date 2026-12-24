@@ -24,6 +24,7 @@ const walk = require('../shared/safe-walk.js');
 const { getCallName } = require('../utils.js');
 const { safeParse } = require('../shared/constants.js');
 const { analyzeWithDeobfuscation } = require('../shared/analyze-helper.js');
+const { findEnvironmentSend, mayHoldEnvironment } = require('./env-flow.js');
 
 // Module classification maps for intra-file taint tracking
 const MODULE_SOURCE_METHODS = {
@@ -290,6 +291,19 @@ function analyzeFile(content, filePath, basePath) {
 
   ast = safeParse(content, { locations: true });
   if (!ast) return threats;
+
+  // The whole environment followed by value up to a network call, unlike the co-occurrence below.
+  const sent = mayHoldEnvironment(content) ? findEnvironmentSend(ast) : null;
+  if (sent) {
+    threats.push({
+      type: 'suspicious_dataflow',
+      severity: 'CRITICAL',
+      message: `Suspicious flow: whole process environment given to a network call (${sent.call})`,
+      file: path.relative(basePath, filePath),
+      line: sent.line,
+      taint_tracked: true
+    });
+  }
 
   const sources = [];
   const sinks = [];

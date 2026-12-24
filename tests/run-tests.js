@@ -59,6 +59,7 @@ const { runShellTests } = require('./scanner/shell.test');
 const { runObfuscationTests } = require('./scanner/obfuscation.test');
 const { runBundleDetectTests } = require('./scanner/bundle-detect.test');
 const { runDataflowTests } = require('./scanner/dataflow.test');
+const { runEnvFlowTests } = require('./scanner/env-flow.test');
 const { runPackageTests } = require('./scanner/package.test');
 const { runPackageTypeGuardTests } = require('./scanner/package-type-guards.test');
 const { runPhantomGypTests } = require('./scanner/phantom-gyp.test');
@@ -284,6 +285,7 @@ runMain(async () => {
   await timed('obfuscation', runObfuscationTests);
   await timed('bundle-detect', runBundleDetectTests);
   await timed('dataflow', runDataflowTests);
+  await timed('env-flow', runEnvFlowTests);
   await timed('package', runPackageTests);
   await timed('package-type-guards', runPackageTypeGuardTests);
   await timed('phantom-gyp', runPhantomGypTests);
