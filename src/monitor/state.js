@@ -1476,6 +1476,8 @@ function updateScanStats(result) {
   else if (result === 'confirmed') data.stats.confirmed_malicious++;
   else if (result === 'sandbox_inconclusive') data.stats.sandbox_inconclusive++;
   else if (result === 'sandbox_unconfirmed') { data.stats.sandbox_unconfirmed++; }
+  // A check without its npm data (scan-document.js), not a sandbox without a verdict.
+  else if (result === 'incomplete') data.stats.incomplete = (data.stats.incomplete || 0) + 1;
 
   const today = getParisDateString();
   let dayEntry = data.daily.find(d => d.date === today);
@@ -1492,6 +1494,7 @@ function updateScanStats(result) {
   else if (result === 'confirmed') dayEntry.confirmed++;
   else if (result === 'sandbox_inconclusive') { dayEntry.sandbox_inconclusive = (dayEntry.sandbox_inconclusive || 0) + 1; }
   else if (result === 'sandbox_unconfirmed') { dayEntry.sandbox_unconfirmed = (dayEntry.sandbox_unconfirmed || 0) + 1; }
+  else if (result === 'incomplete') { dayEntry.incomplete = (dayEntry.incomplete || 0) + 1; }
 
   const denom = dayEntry.false_positive + dayEntry.confirmed;
   dayEntry.fp_rate = denom > 0 ? dayEntry.false_positive / denom : 0;

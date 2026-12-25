@@ -104,7 +104,7 @@ function getPollBackoffMs() {
 
 // --- HTTP helpers ---
 
-function httpsGet(url, timeoutMs = 30_000, deadlineMs = Math.max(timeoutMs * 2, 90_000)) {
+function httpsGet(url, timeoutMs = 30_000, deadlineMs = Math.max(timeoutMs * 2, 90_000), headers = {}) {
   return new Promise((resolve, reject) => {
     let settled = false;
     let req;
@@ -123,7 +123,7 @@ function httpsGet(url, timeoutMs = 30_000, deadlineMs = Math.max(timeoutMs * 2, 
       clearTimeout(deadline);
       if (err) reject(err); else resolve(value);
     };
-    req = _deps.https.get(url, { timeout: timeoutMs, headers: registryAuthHeaders(url) }, (res) => {
+    req = _deps.https.get(url, { timeout: timeoutMs, headers: { ...registryAuthHeaders(url), ...headers } }, (res) => {
       if (res.statusCode === 301 || res.statusCode === 302) {
         res.resume();
         const location = res.headers.location;
@@ -131,7 +131,7 @@ function httpsGet(url, timeoutMs = 30_000, deadlineMs = Math.max(timeoutMs * 2, 
         // Hand the deadline off to the recursive call, which has its own.
         settled = true;
         clearTimeout(deadline);
-        return httpsGet(location, timeoutMs, deadlineMs).then(resolve, reject);
+        return httpsGet(location, timeoutMs, deadlineMs, headers).then(resolve, reject);
       }
       if (res.statusCode === 429) {
         res.resume();
@@ -545,9 +545,9 @@ function extractTarballFromDoc(doc) {
 }
 
 /** GET through the shared registry limiter. */
-async function registryGet(url, timeoutMs, deadlineMs) {
+async function registryGet(url, timeoutMs, deadlineMs, headers) {
   await acquireRegistrySlot();
-  try { return await _deps.httpsGet(url, timeoutMs, deadlineMs); } finally { releaseRegistrySlot(); }
+  try { return await _deps.httpsGet(url, timeoutMs, deadlineMs, headers); } finally { releaseRegistrySlot(); }
 }
 
 /** The full registry document of a package. */
@@ -572,9 +572,13 @@ async function readPackument(packageName, timeoutMs, deadlineMs) {
 async function getNpmLatestTarball(packageName, requestedVersion = '', { maxRecent, document } = {}) {
   let packument;
   try { packument = await readPackument(packageName); } catch (err) {
-    if (err.code !== 'RESPONSE_TOO_LARGE' || !requestedVersion) throw err;
-    const release = await require('./scan-document.js').releaseAlone(packageName, requestedVersion, registryGet);
+    if (err.code !== 'RESPONSE_TOO_LARGE') throw err;
+    const { releaseAlone, lastPublished } = require('./scan-document.js');
+    // The npm feed gives a name only.
+    const { version, latest } = requestedVersion ? { version: requestedVersion, latest: null } : await lastPublished(packageName, registryGet);
+    const release = version && await releaseAlone(packageName, version, registryGet);
     if (!release) throw err;
+    release.latestTagVersion = latest;
     if (document) document.lost('document_too_large');
     return release;
   }

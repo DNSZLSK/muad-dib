@@ -7,7 +7,7 @@ const https = require('https');
 const { EventEmitter } = require('events');
 const { computeGroupScore, calculateRiskScore } = require('../../src/scoring.js');
 const { isSuspectClassification } = require('../../src/monitor/classify.js');
-const { test, asyncTest, assert, cleanupTemp } = require('../test-utils');
+const { test, asyncTest, assert, cleanupTemp, runScanDirect } = require('../test-utils');
 const {
   scanTrustedDepDiff,
   checkDepDiff,
@@ -161,6 +161,27 @@ async function runTrustedDepDiffTests() {
   // (that requires registry-state mocking, out of scope for this PR — the
   // finding shape itself is identical to the pre-refactor function and is
   // already covered by tests/integration/monitor.test.js #checkTrustedDepDiff*).
+
+  await asyncTest('TRUSTED-DEP-DIFF: without network only a scan that opted in is incomplete, never a CLI scan', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muaddib-tdd-offline-'));
+    const real = https.get, offline = process.env.MUADDIB_NO_REGISTRY_FETCH, log = console.log;
+    let asked = 0;
+    const scan = options => runScanDirect(dir, options)
+      .then(r => ({ asked, score: r.summary.riskScore, gaps: r.analysis.incomplete.filter(e => e.component === 'scanTrustedDepDiff').map(e => e.reason).join() }));
+    try {
+      fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'fixture-parent', version: '1.0.1', dependencies: { child: '*' } }));
+      https.get = () => { asked++; const req = new EventEmitter(); req.destroy = () => {}; setImmediate(() => req.emit('error', new Error('offline'))); return req; };
+      delete process.env.MUADDIB_NO_REGISTRY_FETCH;
+      console.log = () => {};
+      const cli = await scan({}), monitor = await scan({ trustedDepDiff: true });
+      assert(cli.asked === 0 && cli.gaps === '', 'CLI scan: ' + JSON.stringify(cli));
+      assert(monitor.asked === 1 && monitor.gaps === 'registry-error' && monitor.score === cli.score, 'opted in: ' + JSON.stringify([cli, monitor]));
+    } finally {
+      https.get = real; console.log = log;
+      if (offline !== undefined) process.env.MUADDIB_NO_REGISTRY_FETCH = offline;
+      cleanupTemp(dir);
+    }
+  });
 
   await asyncTest('TRUSTED-DEP-DIFF: opt-in + name/version override triggers checkDepDiff path', async () => {
     // muaddib_test_ scope is reserved; npm always returns 404. The scanner must

@@ -25,13 +25,17 @@ const DRIVER = `
   const sha = v => 'sha512-' + require('node:crypto').createHash('sha512').update(fs.readFileSync(path.join(dir, v + '.tgz'))).digest('base64');
   const manifest = v => ({ name: 'one-doc', version: v, scripts: {}, dependencies: reg.dependencies[v] || {}, maintainers: [{ name: 'someone' }],
     dist: { tarball: 'https://registry.npmjs.org/one-doc/-/one-doc-' + v + '.tgz', integrity: sha(v) } });
-  const reg = { status: 200, shown: ${JSON.stringify(VERSIONS)}, dependencies: {}, alone: true, broken: null };
+  const reg = { status: 200, shown: ${JSON.stringify(VERSIONS)}, dependencies: {}, alone: true, broken: null, latest: '1.2.0' };
   const published = v => new Date(Date.now() - (3 - ${JSON.stringify(VERSIONS)}.indexOf(v)) * 30 * 864e5).toISOString();
-  ingestion._deps.httpsGet = async url => {
+  ingestion._deps.httpsGet = async (url, t, d, headers) => {
     const p = decodeURIComponent(new URL(url).pathname).split('/').filter(Boolean);
-    requests.push(p.length === 1 ? 'document' : 'version');
+    const short = headers?.accept === 'application/vnd.npm.install-v1+json';
+    requests.push(p.length > 1 ? 'version' : short ? 'short document' : 'document');
     if (p.length === 2) { if (!reg.alone) throw new Error('HTTP 404 for ' + url); return JSON.stringify(manifest(p[1])); }
-    if (reg.status === 'large') throw Object.assign(new Error('Response exceeded'), { code: 'RESPONSE_TOO_LARGE' });
+    // The short document has no dates; its versions are in the order of the publications.
+    if (short && reg.status === 'large') return JSON.stringify({ name: 'one-doc', 'dist-tags': { latest: reg.latest }, modified: published('1.2.0'),
+      versions: Object.fromEntries(reg.shown.map(v => [v, manifest(v)])) });
+    if (reg.status === 'large' || reg.status === 'larger') throw Object.assign(new Error('Response exceeded'), { code: 'RESPONSE_TOO_LARGE' });
     if (reg.status !== 200) throw new Error('HTTP ' + reg.status + ' for ' + url);
     return JSON.stringify({ name: 'one-doc', 'dist-tags': { latest: reg.shown.at(-1) }, readme: 'x'.repeat(500),
       time: { created: published('1.0.0'), ...Object.fromEntries(reg.shown.map(v => [v, published(v)])) },
@@ -48,11 +52,15 @@ const DRIVER = `
   const stats = { errorsByType: { http_error: 0, other: 0 }, scanned: 0, clean: 0, suspect: 0, totalTimeMs: 0, errors: 0,
     suspectByTier: { t1: 0, t1a: 0, t1b: 0, t2: 0, t3: 0 }, lastReportTime: Date.now(), lastDailyReportDate: state.getParisDateString() };
   const scan = async (version, more = {}) => {
-    requests.length = 0; const clean = stats.clean, queue = [];
+    requests.length = 0; const clean = stats.clean, queue = Array(reg.waiting || 0).fill({ name: 'other', version: '1.0.0', ecosystem: 'npm' });
     await q.processQueueItem({ name: 'one-doc', version, ecosystem: 'npm', ...more }, stats, [], seen, new Map(), queue, false);
-    const e = state.loadScanLedger().filter(l => l.version === version).at(-1) || {};
-    return { requests: requests.filter(r => r !== 'downloads' && r !== 'search'), outcome: e.outcome, status: e.analysisStatus, notDone: e.notDone, clean: stats.clean - clean, errors: stats.errors };
+    const e = state.loadScanLedger().filter(l => !version || l.version === version).at(-1) || {};
+    const counted = state.loadScanStats(), day = counted.daily.at(-1) || {};
+    let training = []; try { training = fs.readFileSync(path.join(dir, 'ml-training.jsonl'), 'utf8').trim().split('\\n').map(l => JSON.parse(l).label); } catch { /* nothing written */ }
+    return { training, version: e.version, ato: atoOf(), counted: [counted.stats, day].map(c => [c.clean, c.sandbox_inconclusive, c.incomplete || 0]), requests: requests.filter(r => r !== 'downloads' && r !== 'search'), outcome: e.outcome, status: e.analysisStatus, notDone: e.notDone, clean: stats.clean - clean, errors: stats.errors };
   };
+  const said = []; const log = console.log; console.log = (...a) => { said.push(a.join(' ')); log(...a); };
+  const atoOf = () => said.splice(0).some(l => l.includes('ATO SIGNAL'));
   const resolved = v => ({ tarballUrl: manifest(v).dist.tarball, integrity: sha(v) });
   (async () => { const out = await (async () => { SCENARIO })(); console.log('CASES ' + JSON.stringify(out)); process.exit(0); })()
     .catch(e => { console.error(e); process.exit(1); });
@@ -88,6 +96,10 @@ module.exports = async function scanDocumentTests() {
     unserved: `reg.shown = ['1.0.0', '1.1.0']; reg.alone = false; return scan('1.2.0');`,
     large: `reg.status = 'large'; return scan('1.2.0');`,
     outage: `reg.status = 503; return scan('1.2.0', resolved('1.2.0'));`,
+    first: `reg.shown = ['1.0.0']; return scan('1.0.0');`,
+    loaded: `reg.shown = ['1.0.0']; reg.waiting = 2001; return scan('1.0.0');`,
+    nameOnly: `reg.status = 'large'; const a = await scan(''); reg.shown = ['1.0.0', '1.2.0', '1.1.0']; return [a, await scan('')];`,
+    tooLargeTwice: `reg.status = 'larger'; return scan('');`,
     stale: `reg.shown = ['1.0.0', '1.1.0']; return scan('1.2.0', resolved('1.2.0'));`,
     previous: `reg.broken = '1.1.0'; return scan('1.2.0');`
   };
@@ -105,12 +117,26 @@ module.exports = async function scanDocumentTests() {
       assert.deepEqual(r.requests, ['document']);
       assert.deepEqual([r.outcome, r.notDone, r.status, r.clean], ['clean', undefined, undefined, 1]);
     }
+    assert.deepEqual([rows[1].training, rows[1].counted], [['clean'], [[2, 0, 0], [2, 0, 0]]]);
   });
   const incomplete = (r, requests, notDone) => {
     assert.deepEqual(r.requests, requests);
     assert.deepEqual([r.outcome, r.status, r.clean, r.errors], ['incomplete', 'INCONCLUSIVE', 0, 0]);
     assert.deepEqual(sorted(r), notDone);
+    // Neither a clean training sample, nor an inconclusive sandbox.
+    assert.deepEqual([r.training, r.counted], [[], [[0, 0, 1], [0, 0, 1]]]);
   };
+  await check('a first publication has no history to miss: the scan is complete', 'first', r =>
+    assert.deepEqual([r.requests, r.outcome, r.notDone, r.clean, r.training], [['document'], 'clean', undefined, 1, ['clean']]));
+  await check('a first publication is complete without the temporal checks too', 'loaded', r =>
+    assert.deepEqual([r.outcome, r.notDone, r.clean], ['clean', undefined, 1]));
+  await check('a document too large, version unknown: the last publication is scanned, even beside "latest"', 'nameOnly', ([a, b]) => {
+    const asked = ['document', 'short document', 'version'];
+    assert.deepEqual([a.requests, a.version, a.ato, a.outcome, sorted(a)], [asked, '1.2.0', false, 'incomplete', [...HISTORY, 'burst'].sort()]);
+    assert.deepEqual([b.requests, b.version, b.ato, b.outcome], [asked, '1.1.0', true, 'incomplete']);
+  });
+  await check('a short document too large as well is an error, not a clean scan', 'tooLargeTwice', r =>
+    assert.deepEqual([r.requests, r.clean, r.errors], [['document', 'short document'], 0, 1]));
   await check('a release missing from an old document is scanned, without its history', 'late', r =>
     incomplete(r, ['document', 'version'], [...HISTORY, 'burst'].sort()));
   await check('a release npm does not serve is not scanned', 'unserved', r => {

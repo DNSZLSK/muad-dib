@@ -133,6 +133,18 @@ function createScanDocument(name, { signal = null, retryMs = RETRY_MS, now = Dat
   };
 }
 
+/**
+ * The last version published, and the one "latest" points to, from the short document: for a package
+ * whose full document is too large. It has no dates, but keeps the versions in the order they were
+ * published. "latest" alone would miss a version published beside it.
+ */
+async function lastPublished(name, get) {
+  const body = await get(`${REGISTRY_URL}/${encodeURIComponent(name)}`, undefined, undefined, { accept: 'application/vnd.npm.install-v1+json' });
+  const document = JSON.parse(body);
+  const latest = document['dist-tags']?.latest;
+  return { version: Object.keys(document.versions || {}).at(-1) || null, latest: typeof latest === 'string' ? latest : null };
+}
+
 /** One release alone, when the full document is too large or does not have it yet. Null if npm does not serve it. */
 async function releaseAlone(name, version, get) {
   const { npmIntegrity } = require('./artifact-identity.js');
@@ -143,7 +155,7 @@ async function releaseAlone(name, version, get) {
       version, integrity: npmIntegrity(m.dist), tarball: m.dist.tarball, unpackedSize: m.dist.unpackedSize || 0,
       scripts: m.scripts || {}, homepage: typeof m.homepage === 'string' ? m.homepage : '',
       description: typeof m.description === 'string' ? m.description : '',
-      // No history: bursts and a version published beside "latest" cannot be seen.
+      // No dates: the other versions of a burst cannot be seen.
       alone: true, latestTagVersion: null, recentVersions: [], droppedBurstVersions: [], age_days: null, version_count: null
     };
   } catch { return null; }
@@ -164,9 +176,8 @@ function countClean(stats, result, updateScanStats) {
     updateScanStats('clean');
     return 'CLEAN';
   }
-  stats.checksNotDone = (stats.checksNotDone || 0) + 1;
-  updateScanStats('sandbox_inconclusive');
+  updateScanStats('incomplete');
   return `INCOMPLETE (not done: ${missing.join(', ')})`;
 }
 
-module.exports = { createScanDocument, releaseAlone, checksNotDone, countClean };
+module.exports = { createScanDocument, releaseAlone, lastPublished, checksNotDone, countClean };

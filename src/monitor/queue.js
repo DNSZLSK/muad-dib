@@ -422,7 +422,8 @@ function recordTrainingSample(result, params) {
       tier: params.tier || null,
       sandboxResult: params.sandboxResult || null
     });
-    appendTrainingRecord(record);
+    // A scan with a check not done proves nothing: it is not a clean sample.
+    if (record.label !== 'clean' || !result._notDone?.length) appendTrainingRecord(record);
     // Phase 0a: per-scan coverage ledger — record this terminal outcome (best-effort;
     // appendScanLedger swallows its own write errors and never throws).
     appendScanLedger({
@@ -1324,7 +1325,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
           stats.suspectByTier.t3++;
           console.log(`[MONITOR] SUSPECT T3 (low-intent): ${name}@${version} (${counts.join(', ')})`);
           console.log(`[MONITOR] FINDINGS: ${name}@${version} → ${formatFindings(result)}`);
-          updateScanStats(result._notDone.length ? 'sandbox_inconclusive' : 'clean'); // T3 does not inflate suspect stats
+          updateScanStats(result._notDone.length ? 'incomplete' : 'clean'); // T3 does not inflate suspect stats
           recordTrainingSample(result, { name, version, ecosystem, label: 'clean', tier: 3, registryMeta: meta, unpackedSize: meta.unpackedSize, npmRegistryMeta, fileCountTotal, hasTests });
           return { sandboxResult: null, staticClean: true, tier: 3 };
         }
@@ -2232,7 +2233,7 @@ async function resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, 
       }
 
       if (npmInfo) {
-        // No history: neither the burst nor the ATO signal below can be seen.
+        // No history: the burst below cannot be seen.
         if (npmInfo.alone) document.skip('burst');
         // ATO signature: most-recently-published version differs from current
         // dist-tags.latest. Pattern observed in TeamPCP / @antv 2026-05-19:
