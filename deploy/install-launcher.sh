@@ -9,6 +9,13 @@ action=${1:?expected activate, deactivate, stage, unstage, install or update}
 monitor=$units/muaddib-monitor.service.d/launcher.conf
 pilot=$units/muaddib-monitor.service.d/launcher-pilot.conf
 [[ $EUID == 0 ]]
+# Every sandbox holds this lock, shared: it is free only when none runs. Exit 75: try again.
+lock_or_stop() {
+  if ! flock -x -w 150 9; then
+    echo 'Launcher lock busy: a sandbox was running during the whole wait (150 s). The launcher was not updated, try again.' >&2
+    exit 75
+  fi
+}
 if [[ $action == update && ( ! -e $conf/profile || -e $conf/staged ) ]]; then
   [[ ! -e $monitor && ( ! -e $pilot || -f $conf/profile ) ]] || exit 1
   exit 0
@@ -40,7 +47,7 @@ fi
 if [[ $action == unstage ]]; then
   [[ -f $conf/staged && ! -e $monitor ]]
   exec 9<>"$conf/lock"
-  flock -x -w 150 9
+  lock_or_stop
   systemctl stop muaddib-launcher.socket muaddib-launcher.service
   systemctl disable muaddib-launcher.socket
   mv -f "$conf/profile" "$conf/profile.staged"
@@ -123,7 +130,7 @@ install -m 0644 deploy/muaddib-launcher.{socket,service} deploy/muaddib-sandbox.
 [[ ! -L /var/lib/muaddib-launcher-traces ]]
 install -d -o root -g muaddib-submit -m 0750 /var/lib/muaddib-launcher-traces
 exec 9<>"$conf/lock"
-flock -x -w 150 9
+lock_or_stop
 pin=$(docker image inspect --format '{{.Id}}' muaddib-sandbox)
 [[ $pin =~ ^sha256:[0-9a-f]{64}$ ]]
 if [[ $action == update || ( $action == install && -e $conf/staged ) || $restage == 1 ]]; then

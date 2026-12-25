@@ -99,10 +99,6 @@ const {
 
 // From ./temporal.js
 const {
-  runTemporalCheck,
-  runTemporalAstCheck,
-  runTemporalPublishCheck,
-  runTemporalMaintainerCheck,
   getTemporalMaxSeverity,
   tryTemporalAlert,
   tryTemporalAstAlert,
@@ -113,6 +109,7 @@ const {
 const { getNpmLatestTarball, getPyPITarballUrl, isPrereleaseVersion } = require('./ingestion.js');
 const { setAside } = require('./pypi-release-retry.js');
 const { isNotServed, triesOf, versionLimit } = require('./npm-release-retry.js');
+const { createScanDocument, checksNotDone, countClean } = require('./scan-document.js');
 const { isTaken, scanOnce } = require('./scan-marks.js');
 const { enqueueScan, dequeueScan, shouldPullNewest } = require('./scan-queue.js');
 const { admitBurstExtra, isEstablishedPackage } = require('./burst-extras.js');
@@ -425,7 +422,8 @@ function recordTrainingSample(result, params) {
       tier: params.tier || null,
       sandboxResult: params.sandboxResult || null
     });
-    appendTrainingRecord(record);
+    // A scan with a check not done proves nothing: it is not a clean sample.
+    if (record.label !== 'clean' || !result._notDone?.length) appendTrainingRecord(record);
     // Phase 0a: per-scan coverage ledger — record this terminal outcome (best-effort;
     // appendScanLedger swallows its own write errors and never throws).
     appendScanLedger({
@@ -438,6 +436,7 @@ function recordTrainingSample(result, params) {
       maxSeverity: result.summary ? result.summary.riskLevel : null,
       analysisStatus: result._identityIssue ? 'INCONCLUSIVE' : (result.summary ? result.summary.analysisStatus : undefined),
       identity: result._identityIssue,
+      notDone: result._notDone,
       types: [...new Set((result.threats || []).map(t => t.type))],
       sandbox: params.sandboxResult ? 'run' : 'none',
       source: 'scan',
@@ -815,7 +814,7 @@ function workerRegistryMeta(meta, version) {
   return { ...meta, registry_version: version };
 }
 
-async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, stats, dailyAlerts, recentlyScanned, downloadsCache, scanQueue, sandboxAvailable, signal = null) {
+async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, stats, dailyAlerts, recentlyScanned, downloadsCache, scanQueue, sandboxAvailable, signal = null, document = null) {
   // The sandbox runs npm packages only (sandbox-eligibility.js): every sandbox path below
   // (immediate, deferred, first publish) is gated by sandboxAvailable.
   sandboxAvailable = sandboxAvailable && isSandboxEcosystem(ecosystem);
@@ -1035,7 +1034,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
     if (ecosystem === 'npm') {
       try {
         const { getPackageMetadata } = require('../scanner/npm-registry.js');
-        npmRegistryMeta = await getPackageMetadata(name);
+        npmRegistryMeta = await (document ? document.metadata(version) : getPackageMetadata(name));
       } catch (err) {
         console.error(`[ML] npm registry fetch failed for ${name}: ${err.message}`);
       }
@@ -1112,6 +1111,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
       // the per-worker getPackageMetadata fetch (429-storm fix). npm only; the key
       // is set even when null ("main already tried, don't refetch"). pypi leaves it
       // absent so the worker takes the unchanged CLI/else-if path.
+      if (document) scanContext.dependencyChange = await document.dependencies(version);
       if (ecosystem === 'npm') scanContext.npmRegistryMeta = workerRegistryMeta(npmRegistryMeta, version);
       const archiveThreats = extractionFindings(extractReport);
       if (archiveThreats.length > 0) scanContext.extractionFindings = archiveThreats;
@@ -1171,6 +1171,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
     // comment below promised this; the threading was missing until now.
     result._firstPublish = isFirstPublish;
     if (identityIssue) result._identityIssue = identityIssue;
+    result._notDone = checksNotDone(document, result);
 
     // npm registry metadata was fetched ONCE before the worker spawn (hoisted above
     // to feed scanContext.npmRegistryMeta) and is reused here for: isFirstPublishHigh-
@@ -1242,9 +1243,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
           stats.scanned++;
           const elapsed = Date.now() - startTime;
           stats.totalTimeMs += elapsed;
-          stats.clean++;
-          console.log(`[MONITOR] CLEAN (first-publish sandbox OK): ${name}@${version} (${(elapsed / 1000).toFixed(1)}s)`);
-          updateScanStats('clean');
+          console.log(`[MONITOR] ${countClean(stats, result, updateScanStats)} (first-publish sandbox OK): ${name}@${version} (${(elapsed / 1000).toFixed(1)}s)`);
           recordTrainingSample(result, { name, version, ecosystem, label: 'clean', registryMeta: meta, unpackedSize: meta.unpackedSize, npmRegistryMeta, fileCountTotal, hasTests });
           return { sandboxResult, staticClean: true, firstPublishSandbox: true };
         }
@@ -1252,9 +1251,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
         stats.scanned++;
         const elapsed = Date.now() - startTime;
         stats.totalTimeMs += elapsed;
-        stats.clean++;
-        console.log(`[MONITOR] CLEAN: ${name}@${version} (0 findings, ${(elapsed / 1000).toFixed(1)}s)`);
-        updateScanStats('clean');
+        console.log(`[MONITOR] ${countClean(stats, result, updateScanStats)}: ${name}@${version} (0 findings, ${(elapsed / 1000).toFixed(1)}s)`);
         recordTrainingSample(result, { name, version, ecosystem, label: 'clean', registryMeta: meta, unpackedSize: meta.unpackedSize, npmRegistryMeta, fileCountTotal, hasTests });
         return { sandboxResult: null, staticClean: true };
       }
@@ -1270,8 +1267,8 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
         stats.scanned++;
         const elapsed = Date.now() - startTime;
         stats.totalTimeMs += elapsed;
-        stats.clean++;
-        console.log(`[MONITOR] SKIPPED (bundled tooling): ${name}@${version} (${counts.join(', ')})`);
+        const verdict = countClean(stats, result, updateScanStats);
+        console.log(`[MONITOR] ${verdict === 'CLEAN' ? 'SKIPPED' : verdict} (bundled tooling): ${name}@${version} (${counts.join(', ')})`);
 
         const alert = {
           timestamp: new Date().toISOString(),
@@ -1290,7 +1287,6 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
           lowCount: result.threats.filter(t => t.severity === 'LOW').length
         };
         appendAlert(alert);
-        updateScanStats('clean');
         recordTrainingSample(result, { name, version, ecosystem, label: 'clean', registryMeta: meta, unpackedSize: meta.unpackedSize, npmRegistryMeta, fileCountTotal, hasTests });
         return { sandboxResult: null, staticClean: true };
       } else {
@@ -1314,9 +1310,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
           stats.scanned++;
           const elapsed = Date.now() - startTime;
           stats.totalTimeMs += elapsed;
-          stats.clean++;
-          console.log(`[MONITOR] CLEAN (low-signal): ${name}@${version} (${counts.join(', ')})`);
-          updateScanStats('clean');
+          console.log(`[MONITOR] ${countClean(stats, result, updateScanStats)} (low-signal): ${name}@${version} (${counts.join(', ')})`);
           recordTrainingSample(result, { name, version, ecosystem, label: 'clean', registryMeta: meta, unpackedSize: meta.unpackedSize, npmRegistryMeta, fileCountTotal, hasTests });
           return { sandboxResult: null, staticClean: true };
         }
@@ -1331,7 +1325,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
           stats.suspectByTier.t3++;
           console.log(`[MONITOR] SUSPECT T3 (low-intent): ${name}@${version} (${counts.join(', ')})`);
           console.log(`[MONITOR] FINDINGS: ${name}@${version} → ${formatFindings(result)}`);
-          updateScanStats('clean'); // T3 does not inflate suspect stats
+          updateScanStats(result._notDone.length ? 'incomplete' : 'clean'); // T3 does not inflate suspect stats
           recordTrainingSample(result, { name, version, ecosystem, label: 'clean', tier: 3, registryMeta: meta, unpackedSize: meta.unpackedSize, npmRegistryMeta, fileCountTotal, hasTests });
           return { sandboxResult: null, staticClean: true, tier: 3 };
         }
@@ -1365,7 +1359,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
             if (isModelAvailable()) {
               // Defensive: ensure npmRegistryMeta is fetched (should already be from line ~420,
               // but network failures can silently leave it null)
-              if (!npmRegistryMeta) {
+              if (!npmRegistryMeta && !document) {
                 try {
                   const { getPackageMetadata } = require('../scanner/npm-registry.js');
                   npmRegistryMeta = await getPackageMetadata(name);
@@ -2205,13 +2199,15 @@ function registryFailureReason(err) {
 async function resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, downloadsCache, scanQueue, sandboxAvailable, signal) {
   if (signal && signal.aborted) return;
 
+  let document = null;
   if (item.ecosystem === 'npm') {
     // Old persisted tasks can have an URL without its digest. Resolve the
     // requested release again, even if the old URL looks plausible.
     let npmInfo = item._npmInfo || null;
+    document = createScanDocument(item.name, { signal });
     try {
       if (!item.tarballUrl || item.integrity === undefined) {
-        const resolved = await getNpmLatestTarball(item.name, item.version, versionLimit(item));
+        const resolved = await getNpmLatestTarball(item.name, item.version, { ...versionLimit(item), document });
         // Real-time prefetch can win the race while the registry call is pending.
         if (item.tarballUrl && item.integrity !== undefined) {
           npmInfo = item._npmInfo || null;
@@ -2237,6 +2233,8 @@ async function resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, 
       }
 
       if (npmInfo) {
+        // No history: the burst below cannot be seen.
+        if (npmInfo.alone) document.skip('burst');
         // ATO signature: most-recently-published version differs from current
         // dist-tags.latest. Pattern observed in TeamPCP / @antv 2026-05-19:
         // attacker publishes 1-2 versions per package but does NOT bump the latest
@@ -2394,7 +2392,7 @@ async function resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, 
   }
   try {
     await scanOnce(recentlyScanned, dedupeKey, RECENTLY_SCANNED_MAX, signal, onReceived =>
-      scanResolved(item, stats, dailyAlerts, recentlyScanned, downloadsCache, scanQueue, sandboxAvailable, signal, onReceived));
+      scanResolved(item, stats, dailyAlerts, recentlyScanned, downloadsCache, scanQueue, sandboxAvailable, signal, onReceived, document));
   } catch (err) {
     if (err?.code !== 'RELEASE_NOT_SERVED') throw err;
     handleNotServed(item, err, stats, scanQueue, signal);
@@ -2402,7 +2400,7 @@ async function resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, 
 }
 
 /** Scan a resolved release. `onReceived` is called once its archive is there. */
-async function scanResolved(item, stats, dailyAlerts, recentlyScanned, downloadsCache, scanQueue, sandboxAvailable, signal, onReceived) {
+async function scanResolved(item, stats, dailyAlerts, recentlyScanned, downloadsCache, scanQueue, sandboxAvailable, signal, onReceived, document) {
   // Abort check: if timeout fired during URL resolution or dedup, bail out
   if (signal && signal.aborted) return;
 
@@ -2417,19 +2415,9 @@ async function scanResolved(item, stats, dailyAlerts, recentlyScanned, downloads
   const skipTemporal = item.fastTrack || require('./npm-reader-runtime').backlogSize(scanQueue) > TEMPORAL_LOAD_SHED_THRESHOLD;
   if (item.ecosystem === 'npm' && !skipTemporal) {
     // Run all 4 temporal checks in parallel — each is independent.
-    // AST diff alone consumes 5 HTTP semaphore slots per package (2 tarball downloads + 3 metadata).
-    // With 16 workers that's 80 slot requests for 10 slots → workers blocked 80% of the time.
+    // The AST diff downloads two archives per package.
     // Load-shed when queue > 2000: temporal analysis is a luxury during catch-up.
-    const [tempRes, astRes, pubRes, maintRes] = await Promise.allSettled([
-      runTemporalCheck(item.name, dailyAlerts),
-      runTemporalAstCheck(item.name, dailyAlerts),
-      runTemporalPublishCheck(item.name, dailyAlerts),
-      runTemporalMaintainerCheck(item.name, dailyAlerts)
-    ]);
-    temporalResult = tempRes.status === 'fulfilled' ? tempRes.value : null;
-    astResult = astRes.status === 'fulfilled' ? astRes.value : null;
-    publishResult = pubRes.status === 'fulfilled' ? pubRes.value : null;
-    maintainerResult = maintRes.status === 'fulfilled' ? maintRes.value : null;
+    [temporalResult, astResult, publishResult, maintainerResult] = await document.temporal(item.version, dailyAlerts);
   } else if (skipTemporal && item.ecosystem === 'npm' && !item.fastTrack) {
     stats.temporalLoadShed = (stats.temporalLoadShed || 0) + 1; // P2.2: count the coverage degradation
     console.log(`[MONITOR] TEMPORAL LOAD-SHED: ${item.name}@${item.version} (queue=${require('./npm-reader-runtime').backlogSize(scanQueue)} > ${TEMPORAL_LOAD_SHED_THRESHOLD})`);
@@ -2463,8 +2451,7 @@ async function scanResolved(item, stats, dailyAlerts, recentlyScanned, downloads
         };
       } else {
         try {
-          const { getPackageMetadata } = require('../scanner/npm-registry.js');
-          triageMeta = await getPackageMetadata(item.name, item.version);
+          triageMeta = await document.metadata(item.version);
         } catch { /* metadata unavailable → triageRisk will see null and pick 'full' */ }
       }
     } else if (item.ecosystem === 'pypi') {
@@ -2489,7 +2476,7 @@ async function scanResolved(item, stats, dailyAlerts, recentlyScanned, downloads
     // C2 heavy-lane: pass count set by computeHeavyRequeue — at
     // HEAVY_REQUEUE_MAX the final pass waits for its slot unbounded.
     _heavyRetries: item._heavyRetries || 0
-  }, stats, dailyAlerts, recentlyScanned, downloadsCache, scanQueue, sandboxAvailable, signal);
+  }, stats, dailyAlerts, recentlyScanned, downloadsCache, scanQueue, sandboxAvailable, signal, document);
   // Coverage numerator: one count per unique (ecosystem, name, version) that
   // reaches a scan attempt. Excludes ATO burst extras that lose the dedup
   // race, retries, size-cap rejections - those inflate stats.scanned but
@@ -2574,7 +2561,7 @@ async function scanResolved(item, stats, dailyAlerts, recentlyScanned, downloads
         console.log(`[MONITOR] Temporal ${temporalMaxSev} preserved despite static clean scan: ${item.name}@${item.version}`);
         console.log(`[MONITOR] SUSPECT (temporal anomaly, logged only): ${item.name}@${item.version}`);
         stats.suspect++;
-        stats.clean--;
+        if (!document?.notDone().length) stats.clean--; // else it was not counted as clean
         updateScanStats('suspect');
         // Send webhook for CRITICAL/HIGH temporal findings that aren't sandbox-clean
         if (temporalResult && temporalResult.suspicious) await tryTemporalAlert(temporalResult);

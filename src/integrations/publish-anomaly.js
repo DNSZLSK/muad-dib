@@ -97,10 +97,10 @@ function analyzePublishFrequency(metadata) {
  * @param {string} packageName - npm package name
  * @returns {Promise<object>} Detection result with suspicious flag, findings, and stats
  */
-async function detectPublishAnomaly(packageName) {
+async function detectPublishAnomaly(packageName, document = null) {
   let metadata;
   try {
-    metadata = await fetchPackageMetadata(packageName);
+    metadata = document || await fetchPackageMetadata(packageName);
   } catch {
     return {
       packageName,

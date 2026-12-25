@@ -27,7 +27,7 @@ const path = require('path');
 const readline = require('readline');
 const { isMainThread, threadId } = require('worker_threads');
 const { sanitizePackageName } = require('../shared/download.js');
-const { dataPath } = require('../shared/data-dir.js');
+const { dataPath, logPath } = require('../shared/data-dir.js');
 const { isEvalRandomSample } = require('./eval-sample.js');
 const scanHistory = require('./scan-history');
 
@@ -77,8 +77,8 @@ const DETECTION_COMPACT_INTERVAL = 100;
 
 // Local log persistence directories (parallel to Discord webhooks for offline analysis)
 // Primary: logs/ relative to project root. Fallback: /tmp/ if primary is read-only (EROFS/EACCES).
-const PRIMARY_DAILY_REPORTS_DIR = path.join(__dirname, '..', '..', 'logs', 'daily-reports');
-const PRIMARY_ALERTS_DIR = path.join(__dirname, '..', '..', 'logs', 'alerts');
+const PRIMARY_DAILY_REPORTS_DIR = logPath('daily-reports');
+const PRIMARY_ALERTS_DIR = logPath('alerts');
 const FALLBACK_DAILY_REPORTS_DIR = path.join(require('os').tmpdir(), 'muaddib-daily-reports');
 const FALLBACK_ALERTS_DIR = path.join(require('os').tmpdir(), 'muaddib-alerts');
 
@@ -1083,7 +1083,9 @@ const SCAN_LEDGER_OUTCOMES = new Set([
   // 'interrupted' = the scan was killed by a protective action (EMERGENCY
   // terminate / bounded-drain shutdown) and respilled for a bounded re-scan —
   // NOT scanned, NOT clean.
-  'static_timeout', 'size_skip', 'dropped', 'spilled', 'deferred_capacity', 'error', 'interrupted', 'unknown'
+  'static_timeout', 'size_skip', 'dropped', 'spilled', 'deferred_capacity', 'error', 'interrupted', 'unknown',
+  // 'incomplete' = scanned, nothing to report, but a check could not be made (notDone). Never clean.
+  'incomplete'
 ]);
 
 function ledgerOutcome(value) {
@@ -1115,9 +1117,11 @@ const CLEAN_LEDGER_OUTCOMES = new Set([
  * @param {string} [e.sandbox]    'none' | 'run' | 'deferred' | 'skip'
  * @param {boolean} [e.firstPublish]
  * @param {string} [e.analysisStatus] 'COMPLETE' | 'INCONCLUSIVE' (recorded only when INCONCLUSIVE)
+ * @param {string[]} [e.notDone]  checks that could not be made; the outcome is then never clean
  * @param {string} [e.source]     where the record originated ('scan','queue_cap',...)
  */
 function appendScanLedger(e) {
+  if (e?.notDone?.length) e = { ...e, analysisStatus: 'INCONCLUSIVE', outcome: CLEAN_LEDGER_OUTCOMES.has(e.outcome) ? 'incomplete' : e.outcome };
   try {
     if (!e || !e.name) return;
     const dir = path.dirname(SCAN_LEDGER_FILE);
@@ -1142,6 +1146,8 @@ function appendScanLedger(e) {
       // Incompleteness contract (architecture lot 1): only written when the scan
       // was INCONCLUSIVE, same lean-ledger rule as isBurstExtra. No routing change.
       ...(e.analysisStatus === 'INCONCLUSIVE' ? { analysisStatus: 'INCONCLUSIVE' } : {}),
+      // Checks that lacked their data (scan-document.js).
+      ...(e.notDone?.length ? { notDone: e.notDone } : {}),
       // Why the scanned archive could not be tied to the requested release (artifact-identity.js).
       ...(e.identity ? { identity: String(e.identity) } : {}),
       // Evaluation random sample (lot 7): every ledger outcome of a drawn package@version
@@ -1470,6 +1476,8 @@ function updateScanStats(result) {
   else if (result === 'confirmed') data.stats.confirmed_malicious++;
   else if (result === 'sandbox_inconclusive') data.stats.sandbox_inconclusive++;
   else if (result === 'sandbox_unconfirmed') { data.stats.sandbox_unconfirmed++; }
+  // A check without its npm data (scan-document.js), not a sandbox without a verdict.
+  else if (result === 'incomplete') data.stats.incomplete = (data.stats.incomplete || 0) + 1;
 
   const today = getParisDateString();
   let dayEntry = data.daily.find(d => d.date === today);
@@ -1486,6 +1494,7 @@ function updateScanStats(result) {
   else if (result === 'confirmed') dayEntry.confirmed++;
   else if (result === 'sandbox_inconclusive') { dayEntry.sandbox_inconclusive = (dayEntry.sandbox_inconclusive || 0) + 1; }
   else if (result === 'sandbox_unconfirmed') { dayEntry.sandbox_unconfirmed = (dayEntry.sandbox_unconfirmed || 0) + 1; }
+  else if (result === 'incomplete') { dayEntry.incomplete = (dayEntry.incomplete || 0) + 1; }
 
   const denom = dayEntry.false_positive + dayEntry.confirmed;
   dayEntry.fp_rate = denom > 0 ? dayEntry.false_positive / denom : 0;

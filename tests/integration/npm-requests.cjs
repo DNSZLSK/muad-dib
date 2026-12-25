@@ -41,7 +41,7 @@ module.exports = async function runNpmRequestTests() {
     const { kindOf } = load();
     const r = 'registry.npmjs.org';
     const cases = [
-      [r, '/left-pad', 'packument'], [r, '/@s%2Fn', 'packument'], [r, '/@s/n', 'packument'], [r, '/left-pad?write=1', 'packument'],
+      [r, '/left-pad', 'packument'], [r, '/@s%2Fn', 'packument'], [r, '/%40s%2Fn', 'packument'], [r, '/%40s%2Fn/1.0.0', 'version'], [r, '/%40s/n/1.0.0', 'version'], [r, '/@s/n', 'packument'], [r, '/left-pad?write=1', 'packument'],
       [r, '/left-pad/1.0.0', 'version'], [r, '/@s%2Fn/1.0.0', 'version'], [r, '/@s/n/latest', 'version'],
       [r, '/left-pad/-/left-pad-1.0.0.tgz', 'tarball'], [r, '/@s/n/-/n-1.0.0.tgz', 'tarball'],
       [r, '/-/v1/search?text=maintainer:x', 'search'], [r, '/-/rss?limit=200', 'changes'],
