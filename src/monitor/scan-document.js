@@ -70,7 +70,7 @@ function reasonOf(err) {
 }
 
 function createScanDocument(name, { signal = null, retryMs = RETRY_MS, now = Date.now } = {}) {
-  let loaded = null, metadata = null, withTemporal = false;
+  let loaded = null, loadedFor = null, metadata = null, withTemporal = false;
   const skipped = new Set();
 
   async function read(version) {
@@ -89,13 +89,17 @@ function createScanDocument(name, { signal = null, retryMs = RETRY_MS, now = Dat
       }
     }
   }
-  const load = version => (loaded ||= read(version));
+  // The early read of a queued release and its scan can see two different "last" versions.
+  const load = version => {
+    if (!loaded || (loadedFor !== null && loadedFor !== version)) { loadedFor = version; loaded = read(version); }
+    return loaded;
+  };
 
   return {
     /** The document was just read by the resolution of the release. */
-    give(packument, version) { loaded = Promise.resolve(reduce(packument, version)); },
+    give(packument, version) { loadedFor = version; loaded = Promise.resolve(reduce(packument, version)); },
     /** It cannot be read: do not ask for it again. */
-    lost(reason) { loaded = Promise.resolve(nothing(reason)); },
+    lost(reason) { loadedFor = null; loaded = Promise.resolve(nothing(reason)); },
     skip(check) { skipped.add(check); },
     notDone: () => [...skipped],
 

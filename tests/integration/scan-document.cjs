@@ -199,6 +199,26 @@ module.exports = async function scanDocumentTests() {
     }
   });
 
+  await asyncTest('SCAN DOCUMENT: a document read for another version is not used', async () => {
+    const { createScanDocument } = require('../../src/monitor/scan-document.js');
+    const { _deps } = require('../../src/monitor/ingestion.js');
+    const real = _deps.httpsGet, offline = process.env.MUADDIB_NO_REGISTRY_FETCH;
+    const time = { '1.0.0': '2026-01-01', '1.1.0': '2026-01-02', '1.2.0': '2026-01-03' };
+    const document = { name: 'n', time, versions: { '1.0.0': {}, '1.1.0': {}, '1.2.0': { dependencies: { added: '*' } } } };
+    let asked = 0;
+    try {
+      delete process.env.MUADDIB_NO_REGISTRY_FETCH;
+      _deps.httpsGet = async () => { asked++; return JSON.stringify(document); };
+      const d = createScanDocument('n');
+      d.give(document, '1.1.0');
+      const seen = [await d.dependencies('1.1.0'), asked, await d.dependencies('1.2.0'), asked, await d.dependencies('1.2.0'), asked];
+      assert.deepEqual(seen.map(s => s.status ? [s.status, s.previous] : s), [['same', '1.0.0'], 0, ['added', '1.1.0'], 1, ['added', '1.1.0'], 1]);
+    } finally {
+      _deps.httpsGet = real;
+      if (offline !== undefined) process.env.MUADDIB_NO_REGISTRY_FETCH = offline;
+    }
+  });
+
   await asyncTest('SCAN DOCUMENT: a release alone must be the one requested', async () => {
     const { releaseAlone } = require('../../src/monitor/scan-document.js');
     const m = { name: '@s/n', version: '1.0.0', dist: { tarball: 'https://registry.npmjs.org/a.tgz', integrity: 'sha512-x' } };
