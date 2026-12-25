@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Scanner: the list of executed files belongs to one scan (`src/shared/analyze-helper.js`, `src/scan-context.js`).** It is cleared at the end of each scan, like the other per-scan state, so `muaddib watch` and `muaddib daemon` build it again when they scan the same directory. The detection guard worker now uses one directory per package.
 - **Deployment: `scripts/deploy.sh` no longer stops without a message.** Any stop names its step. The launcher update is tried up to six times while sandboxes are running. When the running monitor was started on another commit than the one on disk, the next run finishes the deployment (dependencies, permissions, image, restart) instead of answering "Already up to date".
 
 - **Monitor: an npm release not served yet is tried again (`src/monitor/npm-release-retry.js`, `src/monitor/scan-marks.js`).** npm can announce a release a few minutes before serving it. A "not found" answer, for the document or the archive, now leads to three more tries, after 6, 15 and 30 minutes. The wait survives a restart. After the last try the release is recorded as not found, never as clean. The other versions published during the wait are scanned too. A version is marked as scanned at the end of its scan, so a scan cut by a restart is done again. A task that fails outside its scan is tried three times at most.

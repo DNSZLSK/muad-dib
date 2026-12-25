@@ -30,12 +30,14 @@
  *   utils.js          — file list cache, content cache, extra excludes
  *   scoring.js        — severity weights, risk thresholds (config overrides)
  *   shared/constants.js — max file size (config override), AST cache
+ *   shared/analyze-helper.js — list of the files the package executes
  *   shared/completeness.js — incompleteness record (analysis.status)
  */
 
 const { setExtraExcludes, clearFileListCache } = require('./utils.js');
 const { resetConfigOverrides } = require('./scoring.js');
 const { resetMaxFileSize, clearASTCache } = require('./shared/constants.js');
+const { clearExecutedFiles } = require('./shared/analyze-helper.js');
 const { resetCompleteness } = require('./shared/completeness.js');
 
 /**
@@ -48,6 +50,7 @@ function resetAll() {
   resetConfigOverrides();
   resetMaxFileSize();
   clearASTCache();
+  clearExecutedFiles();
   resetCompleteness();
 }
 
