@@ -20,7 +20,8 @@
 const fs = require('fs');
 const path = require('path');
 const { loadCachedIOCs } = require('../ioc/updater.js');
-const { scanInstallHooks } = require('./install-command.js');
+const installCommand = require('./install-command.js');
+const { markIncomplete } = require('../shared/completeness.js');
 
 const SUSPICIOUS_SCRIPTS = [
   'preinstall',
@@ -192,8 +193,14 @@ async function scanPackageJson(targetPath) {
 
   // Read the hooks as commands: launched scripts, pipes, substitutions, redirections. A type the
   // text patterns above already reported is not reported twice.
-  const reported = new Set(threats.map(t => t.type));
-  threats.push(...scanInstallHooks(targetPath, scripts).filter(t => !reported.has(t.type)));
+  // Its failure costs only its own findings: the others are kept and the analysis is incomplete.
+  try {
+    const reported = new Set(threats.map(t => t.type));
+    threats.push(...installCommand.scanInstallHooks(targetPath, scripts).filter(t => !reported.has(t.type)));
+  } catch (e) {
+    console.error('[WARN] Install command analysis failed: ' + e.message);
+    markIncomplete('installCommands', 'error');
+  }
 
   // v2.10.89: Dependency confusion indicator — repdigit "win-semver" major with install hooks.
   // Catches: @corpweb-ui/wmkt-library, @toprank/partner, @adac-fahrzeugplattform/ui

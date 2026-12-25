@@ -20,32 +20,62 @@
 const fs = require('fs');
 const path = require('path');
 const { getMaxFileSize } = require('../shared/constants.js');
-const { analyzeShellCommand } = require('../shared/shell-command.js');
+const { analyzeShellCommand, createLimits } = require('../shared/shell-command.js');
+const { markIncomplete } = require('../shared/completeness.js');
 
 const INSTALL_HOOKS = ['preinstall', 'install', 'postinstall'];
 const MAX_LAUNCHED_FILES = 50;
+// Paths looked up on disk, found or not, for the whole package.
+const MAX_LOOKUPS = 3000;
+// ELF, PE and Mach-O programs: launched, but not readable as commands.
+const NATIVE_PROGRAM = /^(?:\x7fELF|MZ[^\n]*\0|\ufffd{4})/;
 
-/** Text of a shell script of the package, or null (outside, link, too large, other language). */
-function readScript(root, file) {
+/** Real path of a file of the package, or null: missing (made during the install), or outside. */
+function locate(root, file) {
   try {
     const real = fs.realpathSync(file);
-    if (!real.startsWith(root + path.sep)) return null;
-    const stat = fs.statSync(real);
-    if (!stat.isFile() || stat.size > getMaxFileSize()) return null;
-    const text = fs.readFileSync(real, 'utf8');
-    const firstLine = text.slice(0, 200).split('\n', 1)[0];
-    if (text.includes('\0') || (firstLine.startsWith('#!') && !/\b(?:ba|z|da|k|a)?sh\b/.test(firstLine))) return null;
-    return { real, text };
+    return real.startsWith(root + path.sep) && fs.statSync(real).isFile() ? real : null;
   } catch { return null; }
 }
 
 /**
+ * Text of a launched script, or null when it is not a shell script. A script that is there and
+ * could not be read is recorded in `reached`.
+ */
+function readScript(real, viaShell, limits) {
+  const { reached } = limits;
+  let text;
+  try {
+    const { size } = fs.statSync(real);
+    if (size > getMaxFileSize()) { reached.add('launched-file-too-large'); return null; }
+    if (size > limits.work) { reached.add('work-budget'); return null; }
+    text = fs.readFileSync(real, 'utf8');
+  } catch { reached.add('launched-file-unreadable'); return null; }
+  if (NATIVE_PROGRAM.test(text.slice(0, 200))) { reached.add('launched-file-unreadable'); return null; }
+  // "sh file" ignores the first line of the file, a direct launch obeys it.
+  const firstLine = text.slice(0, 200).split('\n', 1)[0];
+  if (!viaShell && firstLine.startsWith('#!') && !/\b(?:ba|z|da|k|a)?sh\b/.test(firstLine)) return null;
+  // A shell skips the null bytes.
+  return text.replace(/\0/g, '');
+}
+
+/**
  * What an install hook really does: its own command, the npm scripts it runs and the shell
- * scripts it launches, read once each and never outside the package.
+ * scripts it launches, read once each and never outside the package. `reached` receives the
+ * bounds that stopped the reading.
  * @returns {Array<{hook: string, where: string, remoteShell: boolean, dataSent: string|null}>}
  */
-function analyzeInstallHooks(targetPath, scripts) {
+function analyzeInstallHooks(targetPath, scripts, reached) {
   const found = [];
+  const limits = createLimits({ reached });
+  const located = new Map();
+  const find = file => {
+    if (!located.has(file)) {
+      if (located.size >= MAX_LOOKUPS) { reached.add('launched-file-lookups'); return null; }
+      located.set(file, locate(root, file));
+    }
+    return located.get(file);
+  };
   let root;
   try { root = fs.realpathSync(targetPath); } catch { return found; }
   for (const hook of INSTALL_HOOKS) {
@@ -54,8 +84,12 @@ function analyzeInstallHooks(targetPath, scripts) {
     const seenScripts = new Set([hook]);
     const seenFiles = new Set();
     for (let item = queue.shift(); item; item = queue.shift()) {
-      const result = analyzeShellCommand(item.text);
-      if (result.remoteShell || result.dataSent) found.push({ hook, where: item.where, remoteShell: result.remoteShell, dataSent: result.dataSent });
+      // Read when its turn comes: the texts waiting are never all in memory.
+      const text = item.file ? readScript(item.file, item.viaShell, limits) : item.text;
+      if (text === null) continue;
+      const result = analyzeShellCommand(text, limits);
+      const again = found.some(f => f.hook === hook && f.where === item.where);
+      if ((result.remoteShell || result.dataSent) && !again) found.push({ hook, where: item.where, remoteShell: result.remoteShell, dataSent: result.dataSent });
       for (const run of result.npmRun) {
         for (const name of [`pre${run}`, run, `post${run}`]) {
           if (seenScripts.has(name) || !Object.hasOwn(scripts, name) || typeof scripts[name] !== 'string') continue;
@@ -63,18 +97,16 @@ function analyzeInstallHooks(targetPath, scripts) {
           queue.push({ where: `script "${name}"`, text: scripts[name], dir: root });
         }
       }
-      for (const { cwd, file } of result.launched) {
-        // "$(dirname "$0")/x.sh" and "$DIR/x.sh": the unknown part is the directory of the script.
-        const name = file.replace(/^\0[/\\]/, '');
-        if (name.includes('\0')) continue;
-        for (const base of [path.join(root, cwd.replace(/\0/g, '.')), item.dir, root]) {
-          const script = seenFiles.size < MAX_LAUNCHED_FILES && readScript(root, path.resolve(base, name));
-          if (!script) continue;
-          if (!seenFiles.has(script.real)) {
-            seenFiles.add(script.real);
-            queue.push({ where: path.relative(root, script.real), text: script.text, dir: path.dirname(script.real) });
-          }
-          break;
+      for (const { cwd, file, viaShell } of result.launched) {
+        // The directory is not certain (a failed cd, a subshell): every file the name can mean is read.
+        for (const base of new Set([path.join(root, cwd), item.dir, root])) {
+          const real = find(path.resolve(base, file));
+          // Launched directly, then through a shell: the second reading ignores the first line.
+          const key = viaShell ? `shell ${real}` : real;
+          if (!real || seenFiles.has(key) || seenFiles.has(`shell ${real}`)) continue;
+          if (seenFiles.size >= MAX_LAUNCHED_FILES) { reached.add('launched-file-limit'); continue; }
+          seenFiles.add(key);
+          queue.push({ where: path.relative(root, real), file: real, viaShell, dir: path.dirname(real) });
         }
       }
     }
@@ -87,7 +119,8 @@ const DATA_LABEL = { environment: 'the whole environment', identity: 'the identi
 /** Findings of the install hooks, on package.json: they describe what installing the package does. */
 function scanInstallHooks(targetPath, scripts) {
   const threats = [];
-  for (const { hook, where, remoteShell, dataSent } of analyzeInstallHooks(targetPath, scripts)) {
+  const reached = new Set();
+  for (const { hook, where, remoteShell, dataSent } of analyzeInstallHooks(targetPath, scripts, reached)) {
     if (remoteShell) {
       threats.push({ type: 'reverse_shell', severity: 'CRITICAL', message: `Critical: "${hook}" connects a shell to the network (${where}).`, file: 'package.json' });
     }
@@ -95,7 +128,8 @@ function scanInstallHooks(targetPath, scripts) {
       threats.push({ type: 'curl_env_exfil', severity: 'CRITICAL', message: `Critical: "${hook}" sends ${DATA_LABEL[dataSent]} over the network (${where}).`, file: 'package.json' });
     }
   }
+  for (const reason of reached) markIncomplete('installCommands', reason);
   return threats;
 }
 
-module.exports = { scanInstallHooks };
+module.exports = { scanInstallHooks, MAX_LAUNCHED_FILES };

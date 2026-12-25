@@ -21,7 +21,8 @@ const fs = require('fs');
 const path = require('path');
 const { findFiles, forEachSafeFile, debugLog } = require('../utils.js');
 const { getMaxFileSize } = require('../shared/constants.js');
-const { opensRemoteShell } = require('../shared/shell-command.js');
+const shellCommand = require('../shared/shell-command.js');
+const { markIncomplete } = require('../shared/completeness.js');
 
 const SHELL_EXCLUDED_DIRS = ['node_modules', '.git', '.muaddib-cache'];
 
@@ -73,14 +74,26 @@ const SOURCE_SCAN_PATTERN_NAMES = new Set([
 ]);
 const SOURCE_SCAN_EXTENSIONS = ['.js', '.cjs', '.mjs', '.ts', '.jsx', '.tsx'];
 
-function scanFileContent(file, content, targetPath, threats, patterns = MALICIOUS_PATTERNS) {
+/** Does this shell script connect a shell to the network? Its failure costs only this answer. */
+function readsAsRemoteShell(content, limits) {
+  try {
+    return shellCommand.opensRemoteShell(content, limits);
+  } catch (e) {
+    debugLog('[SHELL] command analysis error:', e?.message);
+    limits.reached.add('error');
+    return false;
+  }
+}
+
+// limits: budget of the command analysis, shared by the shell scripts of the package; null for source files.
+function scanFileContent(file, content, targetPath, threats, patterns = MALICIOUS_PATTERNS, limits = null) {
   // Strip comment lines to avoid false positives on documentation
   const activeContent = content.split(/\r?\n/)
     .filter(line => !line.trimStart().startsWith('#'))
     .join('\n');
 
   for (const { pattern, name, severity } of patterns) {
-    if (pattern.test(activeContent) || (name === 'reverse_shell' && patterns === MALICIOUS_PATTERNS && opensRemoteShell(content))) {
+    if (pattern.test(activeContent) || (name === 'reverse_shell' && limits && readsAsRemoteShell(content, limits))) {
       threats.push({
         type: name,
         severity: severity,
@@ -118,12 +131,14 @@ function findExtensionlessFiles(dir, excludedDirs, results = [], depth = 0) {
 
 async function scanShellScripts(targetPath) {
   const threats = [];
+  // The launched scripts are not followed here: every script of the package is read anyway.
+  const limits = shellCommand.createLimits({ launched: null });
 
   // Pass 1: files with shell extensions
   const files = findFiles(targetPath, { extensions: ['.sh', '.bash', '.zsh', '.command'], excludedDirs: SHELL_EXCLUDED_DIRS });
 
   forEachSafeFile(files, (file, content) => {
-    scanFileContent(file, content, targetPath, threats);
+    scanFileContent(file, content, targetPath, threats, MALICIOUS_PATTERNS, limits);
   });
 
   // Pass 2: extensionless files with sh/bash shebang
@@ -134,10 +149,12 @@ async function scanShellScripts(targetPath) {
       const content = fs.readFileSync(file, 'utf8');
       const firstLine = content.split(/\r?\n/, 1)[0];
       if (SHEBANG_RE.test(firstLine)) {
-        scanFileContent(file, content, targetPath, threats);
+        scanFileContent(file, content, targetPath, threats, MALICIOUS_PATTERNS, limits);
       }
     } catch (e) { debugLog('[SHELL] readFile error:', e?.message); }
   }
+
+  for (const reason of limits.reached) markIncomplete('scanShellScripts', reason);
 
   // Pass 3: source files (.js/.ts/...) — only the unambiguous reverse-shell command
   // patterns (revshell commands embedded in child_process exec/spawn string args).

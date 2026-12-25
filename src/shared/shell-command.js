@@ -22,9 +22,29 @@
 //   remoteShell - a shell whose input or output is a network connection
 //   dataSent    - data of the machine (whole environment, identity, sensitive file) given to
 //                 a network tool. A download, a port check or a local server is neither.
-// The reader is linear in the text: nested text is read again at most MAX_DEPTH times.
+// Every text read, nested or not, is charged to one budget (createLimits). When a bound stops the
+// reading, what was found is kept and the reason is recorded: the caller marks the analysis incomplete.
+
+const path = require('path');
 
 const MAX_DEPTH = 8;
+// Characters read again included: three times the largest file accepted by default.
+const WORK_BUDGET = 30 * 1024 * 1024;
+// Words, commands, substitutions and variables: each is an object in memory.
+const MAX_TOKENS = 500000;
+// Distinct scripts one text launches, and distinct npm scripts it runs.
+const MAX_LAUNCHED = 1000;
+const MAX_DIR_LENGTH = 4096;
+// Fixed cost of one read, so that many empty substitutions are not free.
+const READ_COST = 32;
+
+/**
+ * Budget shared by all the texts of one analysis. `reached` holds the bounds that stopped it.
+ * renamed, routed: a script changed the name of the machine, or set a proxy.
+ */
+function createLimits(overrides = {}) {
+  return { work: WORK_BUDGET, tokens: MAX_TOKENS, launched: MAX_LAUNCHED, renamed: false, routed: false, reached: new Set(), ...overrides };
+}
 
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'ash']);
 const SHELL_PROGRAM = /(?:^|[/\\\s:])(?:(?:ba|z|da|k|a)?sh|cmd|powershell|pwsh)(?:\.exe)?(?=$|[\s,])/i;
@@ -65,15 +85,31 @@ function findBackquote(text, from) {
   return text.length;
 }
 
-const newWord = () => ({ text: '', raw: '', subs: [], vars: [] });
+// Kinds of data, from the least to the most serious. Text read from a socket is not data of the
+// machine: between the two, the last one wins.
+const RANK = { identity: 1, file: 2, environment: 3 };
+function strongest(a, b) {
+  if (!b) return a;
+  if (!a || a === 'socket' || b === 'socket') return b;
+  return RANK[b] > RANK[a] ? b : a;
+}
+
+// first: the first substitution or variable of the word, as { sub } or { name, plain }.
+const newWord = () => ({ text: '', raw: '', subs: [], vars: [], first: null });
 
 /**
  * Splits a text into pipelines of commands.
  * A word keeps its text (each substitution or variable replaced by \0), its raw inner text,
  * the texts it substitutes and the variables it uses.
  */
-function parse(text) {
+function parse(text, limits) {
   const pipelines = [];
+  // One more object. False once the budget is spent: the reading stops on what is already split.
+  const token = () => {
+    if (limits.tokens > 0) { limits.tokens--; return true; }
+    limits.reached.add('token-limit');
+    return false;
+  };
   let pipeline = [];
   let command = { words: [], redirects: [], group: null, heredoc: '' };
   let word = null;
@@ -92,7 +128,7 @@ function parse(text) {
   const endCommand = () => {
     endWord();
     redirect = null;
-    if (command.words.length || command.redirects.length || command.group !== null) pipeline.push(command);
+    if (command.words.length || command.redirects.length || command.group !== null) { token(); pipeline.push(command); }
     command = { words: [], redirects: [], group: null, heredoc: '' };
   };
   const endPipeline = () => {
@@ -104,38 +140,46 @@ function parse(text) {
   const expand = i => {
     const start = i;
     let end;
+    let hole;
     if (text[i] === '`') {
       end = findBackquote(text, i + 1);
-      word.subs.push(text.slice(i + 1, end).replace(/\\([`$\\])/g, '$1'));
+      hole = { sub: text.slice(i + 1, end).replace(/\\([`$\\])/g, '$1') };
     } else if (text[i] === '$' && text[i + 1] === '(') {
       end = findClose(text, i + 2, '(', ')');
-      word.subs.push(text.slice(i + 2, end));
+      hole = { sub: text.slice(i + 2, end) };
     } else if (text[i] === '$' && text[i + 1] === '{') {
       const close = text.indexOf('}', i);
       end = close < 0 ? text.length : close;
       const name = /^\w+/.exec(text.slice(i + 2, Math.min(end, i + 130)));
-      if (name) word.vars.push(name[0]);
+      hole = { name: name ? name[0] : null, plain: !!name && end === i + 2 + name[0].length };
     } else if (text[i] === '$') {
       const name = /^(?:[A-Za-z_]\w*|[0-9@*#?])/.exec(text.slice(i + 1, i + 130));
       if (!name) return -1;
-      word.vars.push(name[0]);
+      hole = { name: name[0], plain: true };
       end = i + name[0].length;
     } else if (text[i] === '%') {
       const name = /^%([A-Za-z_]\w*)%/.exec(text.slice(i, i + 130));
       if (!name) return -1;
-      word.vars.push(name[1].toUpperCase());
+      hole = { name: name[1].toUpperCase(), plain: true };
       end = i + name[0].length - 1;
     } else return -1;
+    if (token()) {
+      if (hole.sub !== undefined) word.subs.push(hole.sub);
+      else if (hole.name) word.vars.push(hole.name);
+    }
+    word.first = word.first || hole;
     word.text += '\0';
     word.raw += text.slice(start, end + 1);
     return end;
   };
 
   for (let i = 0; i < text.length; i++) {
+    if (limits.reached.has('token-limit')) break;
     const c = text[i];
     if (c === '\\' && (text[i + 1] === '\n' || text.startsWith('\r\n', i + 1))) { i += text[i + 1] === '\n' ? 1 : 2; continue; }
     if (c === '\n') {
       endPipeline();
+      // Several on one line follow each other: each text is read once.
       for (const h of heredocs) {
         const from = i + 1;
         let at = from;
@@ -175,7 +219,9 @@ function parse(text) {
       if (process) {
         word = word || newWord();
         const end = findClose(text, i + 2, '(', ')');
+        token();
         word.subs.push(text.slice(i + 2, end));
+        word.first = word.first || { sub: null };
         word.text += '\0';
         i = end;
         continue;
@@ -196,7 +242,7 @@ function parse(text) {
     }
     if (c === '(') { endPipeline(); continue; }
 
-    word = word || newWord();
+    if (!word) { token(); word = newWord(); }
     if (c === '\'') {
       const close = text.indexOf('\'', i + 1);
       const end = close < 0 ? text.length : close;
@@ -225,13 +271,6 @@ function parse(text) {
   return pipelines;
 }
 
-/** Host of a word that looks like an address, or null: "https://a.b/c", "a.b", "localhost:80". */
-function hostOf(text) {
-  if (text.startsWith('@') || text.startsWith('-')) return null;
-  const host = text.replace(/^https?:\/\//i, '').split(/[/?#]/, 1)[0].replace(/:\d*$/, '');
-  return host.includes('.') || LOCAL_HOST.test(host) ? host : null;
-}
-
 const KNOWN_PROGRAMS = new Set([...SHELLS, ...NETCAT, ...HTTP_TOOLS, ...DNS_TOOLS, ...COPY_TOOLS, ...IDENTITY_TOOLS, ...READERS, 'env', 'printenv', 'socat', 'telnet']);
 function programName(word) {
   // In a shell c\url is curl, in cmd a\url is a path: the known program wins.
@@ -241,23 +280,113 @@ function programName(word) {
 }
 const isSocket = r => SOCKET_PATH.test(r.target.text);
 
+// Options read when looking for the destination of a command. Any other option makes the
+// destination unknown: a proxy or a configuration file can send the request elsewhere.
+const PLAIN_OPTION = {
+  curl: /^(?:-[fsSLkvgGIiNq#]+|-[dFHXmowA].+|--(?:fail|silent|show-error|location|insecure|verbose|get|head|include|no-buffer|compressed|retry-connrefused|post\d+))$/s,
+  wget: /^(?:-[qSc]+|-nv|--(?:quiet|no-verbose|spider|no-check-certificate|server-response|continue)|-[OtTU].+|--(?:output-document|tries|timeout|header|post-data|post-file|user-agent|method|body-data)=.*)$/s,
+  nc: /^(?:-[vnuzN46]+|-[wiq]\d+)$/
+};
+const VALUE_OPTION = {
+  curl: /^(?:-[fsSLkvgGIiNq#]*[omwXHdFAuT]|--(?:output|upload-file|max-time|connect-timeout|retry|retry-delay|retry-max-time|write-out|request|header|data|data-raw|data-binary|data-urlencode|form|user-agent|user))$/,
+  wget: /^(?:-[qSc]*[OtTU]|--(?:output-document|tries|timeout|header|post-data|user-agent))$/,
+  nc: /^-[vnuzN46]*[wiqp]$/
+};
+
 /**
  * @param {string} text - one or several shell commands
- * @returns {{remoteShell: boolean, dataSent: null|'environment'|'identity'|'file', launched: Array<{cwd: string, file: string}>, npmRun: string[]}}
+ * @param {Object} limits - budget shared with the other texts of the analysis (createLimits)
+ * @returns {{remoteShell: boolean, dataSent: null|'environment'|'identity'|'file', launched: Array<{cwd: string, file: string, viaShell: boolean}>, npmRun: string[]}}
  */
-function analyzeShellCommand(text) {
+function analyzeShellCommand(text, limits = createLimits()) {
   const out = { remoteShell: false, dataSent: null, launched: [], npmRun: [] };
+  const known = new Set();
+  const mentions = new Map();
+  const selfNames = new Set();
   const vars = new Map();
   const files = new Map();
   const sockets = new Set();
   let cwd = '';
 
+  const spend = n => {
+    if (n > limits.work) { limits.reached.add('work-budget'); return false; }
+    limits.work -= n;
+    return true;
+  };
+  // A script or an npm script to follow, once each and within the bound.
+  const follow = (list, key, entry) => {
+    if (limits.launched === null || known.has(key)) return;
+    if (known.size >= limits.launched) { limits.reached.add('launch-limit'); return; }
+    known.add(key);
+    list.push(entry);
+  };
+  const launch = (word, viaShell) => {
+    // "$(dirname "$0")/x.sh" and "$DIR/x.sh": the unknown part is the directory of the script.
+    const file = word.text.replace(/^\0[/\\]/, '');
+    if (!file.includes('\0') && spend(cwd.length)) follow(out.launched, `file ${viaShell} ${cwd}\0${file}`, { cwd, file, viaShell });
+  };
+
   const send = data => {
     if (!data || data === 'socket') return;
-    // The most serious kind is kept: whole environment, then file, then identity.
-    const rank = { identity: 1, file: 2, environment: 3 };
-    if (!out.dataSent || rank[data] > rank[out.dataSent]) out.dataSent = data;
+    out.dataSent = strongest(out.dataSent, data);
   };
+  // The name of the machine sent to the machine itself says nothing to anybody.
+  const sendTo = (where, data) => { if (!where || data !== 'identity') send(data); };
+
+  // How many times a name appears other than as "$NAME" or "${NAME}": assigned, read, unset...
+  function bareMentions(name) {
+    if (!mentions.has(name)) {
+      let count = Infinity;
+      if (spend(text.length)) {
+        count = 0;
+        for (const m of text.matchAll(new RegExp(`\\b${name}\\b`, 'g'))) {
+          const before = text[m.index - 1];
+          const plain = before === '$' || (before === '%' && text[m.index + name.length] === '%') ||
+            (before === '{' && text[m.index - 2] === '$' && text[m.index + name.length] === '}');
+          if (!plain) count++;
+        }
+      }
+      mentions.set(name, count);
+    }
+    return mentions.get(name);
+  }
+  // Is this substitution or variable the name of the machine, and nothing else?
+  function isSelf(hole) {
+    if (!hole) return false;
+    if (typeof hole.sub === 'string') return /^\s*hostname(?:\s+-[a-zA-Z]+)*\s*$/.test(hole.sub) && !redefinesHostname();
+    if (!hole.plain) return false;
+    if (hole.name === 'HOSTNAME' || hole.name === 'COMPUTERNAME') return !limits.renamed && bareMentions(hole.name) === 0;
+    return selfNames.has(hole.name) && bareMentions(hole.name) === 1;
+  }
+  function redefinesHostname() {
+    if (!mentions.has('\0hostname')) {
+      mentions.set('\0hostname', !spend(text.length) || /\bhostname\s*\(\s*\)|\b(?:function|alias)\s+hostname\b/.test(text));
+    }
+    return mentions.get('\0hostname');
+  }
+  // 'local' (loopback), 'self' (own name) or null for a host, given as a whole.
+  const hostKind = (host, word) => (LOCAL_HOST.test(host) ? 'local' : host === '\0' && isSelf(word.first) ? 'self' : null);
+
+  /** Where a command connects: 'local', 'self', or null when it is, or may be, another machine. */
+  function destination(tool, args) {
+    if (limits.routed) return null;
+    let where = null;
+    for (let i = 0; i < args.length; i++) {
+      const value = args[i].text;
+      if (value.startsWith('-') && value !== '-') {
+        if (VALUE_OPTION[tool].test(value)) i++;
+        else if (!PLAIN_OPTION[tool].test(value)) return null;
+        continue;
+      }
+      // nc: the host, then the ports.
+      if (tool === 'nc' && where) continue;
+      const host = tool === 'nc' ? value : value.replace(/^https?:\/\//i, '').split(/[/?#]/, 1)[0].replace(/:\d+$/, '');
+      const kind = hostKind(host, args[i]);
+      if (!kind) return null;
+      where = where === 'self' ? 'self' : kind;
+    }
+    return where;
+  }
   const isRemote = r => isSocket(r) || ((r.op === '<&' || r.op === '>&') && sockets.has(r.target.text));
   const pathData = word => {
     const file = word.text.replace(/^@/, '');
@@ -267,25 +396,39 @@ function analyzeShellCommand(text) {
 
   function wordData(word, depth) {
     let data = null;
-    for (const sub of word.subs) data = run(sub, depth + 1, null) || data;
-    for (const name of word.vars) data = vars.get(name) || (IDENTITY_VARS.has(name) ? 'identity' : null) || data;
+    for (const sub of word.subs) data = strongest(data, run(sub, depth + 1, null));
+    for (const name of word.vars) data = strongest(data, vars.get(name) || (IDENTITY_VARS.has(name) ? 'identity' : null));
     return data;
+  }
+  function assign(name, data, word) {
+    vars.set(name, data);
+    if (/_proxy$/i.test(name)) limits.routed = true;
+    if (name === 'HOSTNAME' || name === 'COMPUTERNAME') limits.renamed = true;
+    if (word && word.text === `${name}=\0` && isSelf(word.first)) selfNames.add(name);
+    else selfNames.delete(name);
   }
 
   function sendWithHttp(name, args, data, input) {
-    const hosts = args.map(w => hostOf(w.text)).filter(Boolean);
-    if (hosts.length && hosts.every(h => LOCAL_HOST.test(h))) return;
+    const where = destination(name, args);
+    if (where === 'local') return;
     for (let i = 0; i < args.length; i++) {
       const previous = i ? args[i - 1].text : '';
       const value = args[i].text;
       if (OUTPUT_OPTION[name].test(previous)) continue;
       const signIn = USER_OPTION.test(previous) && args[i].subs.length === 0;
-      if (!signIn) send(data[i]);
+      if (!signIn) sendTo(where, data[i]);
       const upload = /(?:^|=)[@<](.+)$/s.exec(value) || /^--(?:post|body|upload)-file=(.+)$/s.exec(value) || (UPLOAD_OPTION.test(previous) ? [null, value] : null);
       if (!upload) continue;
-      if (upload[1] === '-') send(input);
+      if (upload[1] === '-') sendTo(where, input);
       else send(pathData({ text: upload[1].split(';')[0] }));
     }
+  }
+
+  function changeDir(dir) {
+    if (!spend(cwd.length + dir.length)) return;
+    const next = path.posix.normalize(`${cwd}${dir.replace(/\0/g, '.')}/`);
+    if (next.length > MAX_DIR_LENGTH) limits.reached.add('path-limit');
+    else cwd = next;
   }
 
   function runCommand(command, depth, input) {
@@ -297,30 +440,42 @@ function analyzeShellCommand(text) {
     if (command.group !== null) return run(command.group, depth + 1, input);
 
     let words = command.words;
-    while (words.length) {
-      const assignment = /^(\w+)=/.exec(words[0].text);
+    // Position of the command after its assignments and prefixes: moving it costs nothing.
+    let at = 0;
+    let fed = false;
+    while (at < words.length) {
+      const text = words[at].text;
+      const assignment = /^(\w+)=/.exec(text);
       if (assignment) {
-        vars.set(assignment[1], wordData(words[0], depth));
-        words = words.slice(1);
-      } else if (KEYWORDS.has(words[0].text)) {
-        if (words[0].text === 'exec' && words.length === 1) {
+        assign(assignment[1], wordData(words[at], depth), words[at]);
+        at++;
+      } else if (KEYWORDS.has(text)) {
+        if (text === 'exec' && at === words.length - 1) {
           for (const r of command.redirects) if (isSocket(r)) sockets.add(r.fd);
         }
-        words = words.slice(1);
-      } else if (words[0].text === 'timeout' || words[0].text === 'env' || words[0].text === 'xargs') {
-        const next = words.findIndex((w, i) => i > 0 && !/^-|^\d+[smh]?$|^\w+=|^\{\}$/.test(w.text));
-        if (next < 0) break;
-        if (words[0].text === 'xargs' && input) {
-          const tail = words.slice(next).map(w => ({ ...w }));
+        at++;
+      } else if (text === 'timeout' || text === 'env' || text === 'xargs') {
+        let next = at + 1;
+        while (next < words.length && /^-|^\d+[smh]?$|^\w+=|^\{\}$/.test(words[next].text)) {
+          if (/^\w+_proxy=/i.test(words[next].text)) limits.routed = true;
+          next++;
+        }
+        if (next >= words.length) break;
+        if (text === 'xargs' && input && !fed) {
+          // The words that follow receive the input, once however many xargs there are.
+          fed = true;
+          const tail = words.slice(next).map(w => (w.text.includes('{}')
+            ? { ...w, text: w.text.replace(/\{\}/g, '\0'), vars: [...w.vars, '\0input'] } : w));
           vars.set('\0input', input);
-          tail.push({ text: '\0', raw: '', subs: [], vars: ['\0input'] });
-          for (const w of tail) if (w.text.includes('{}')) { w.text = w.text.replace(/\{\}/g, '\0'); w.vars = [...w.vars, '\0input']; }
+          tail.push({ ...newWord(), text: '\0', vars: ['\0input'] });
           words = tail;
-        } else words = words.slice(next);
-      } else if (/^cmd(?:\.exe)?$/i.test(words[0].text) && /^\/c$/i.test(words[1]?.text || '')) {
-        words = words.slice(2);
+          at = 0;
+        } else at = next;
+      } else if (/^cmd(?:\.exe)?$/i.test(text) && /^\/c$/i.test(words[at + 1]?.text || '')) {
+        at += 2;
       } else break;
     }
+    if (at) words = words.slice(at);
     if (!words.length) return null;
 
     const name = programName(words[0]);
@@ -328,20 +483,20 @@ function analyzeShellCommand(text) {
     const data = args.map(w => wordData(w, depth));
     if (wordData(words[0], depth) === 'socket') out.remoteShell = true;
 
-    if (name === 'cd') { if (args[0]) cwd = `${cwd}${args[0].text}/`; return null; }
+    if (name === 'cd') { if (args[0]) changeDir(args[0].text); return null; }
     if (name === 'for') {
-      if (args[0]) vars.set(args[0].text, data.find(Boolean) || null);
+      if (args[0]) assign(args[0].text, data.reduce(strongest, null));
       return null;
     }
-    if (name === 'read') { for (const w of args) vars.set(w.text, input); return null; }
+    if (name === 'read') { for (const w of args) assign(w.text, input); return null; }
     if ((name === 'npm' || name === 'yarn' || name === 'pnpm') && args.length) {
       const target = args.filter(w => !w.text.startsWith('-') && w.text !== 'run' && w.text !== 'run-script')[0];
-      if (target) out.npmRun.push(target.text);
+      if (target) follow(out.npmRun, `npm ${target.text}`, target.text);
       return null;
     }
     if (name === 'export' || name === 'declare') {
       if (!args.length || /^-[px]+$/.test(args[0].text)) return 'environment';
-      args.forEach((w, i) => { const a = /^(\w+)=/.exec(w.text); if (a) vars.set(a[1], data[i]); });
+      args.forEach((w, i) => { const a = /^(\w+)=/.exec(w.text); if (a) assign(a[1], data[i], w); });
       return null;
     }
     if (SHELLS.has(name) || name === '.' || name === 'source') {
@@ -352,20 +507,22 @@ function analyzeShellCommand(text) {
         return args[inline + 1] ? run(args[inline + 1].raw, depth + 1, input) : null;
       }
       const file = args.find(w => !w.text.startsWith('-'));
-      if (file) out.launched.push({ cwd, file: file.text });
+      if (file) launch(file, true);
       else if (command.heredoc) return run(command.heredoc, depth + 1, null);
       return null;
     }
-    if (/[/\\]/.test(words[0].text) || /\.(?:sh|bash)$/.test(words[0].text)) out.launched.push({ cwd, file: words[0].text });
+    if (/[/\\]/.test(words[0].text) || /\.(?:sh|bash)$/.test(words[0].text)) launch(words[0], false);
 
     if (NETCAT.has(name)) {
       const option = args.findIndex(w => /^-[a-z]*[ec]$/.test(w.text) || /^--(?:sh-)?exec$/.test(w.text));
       if (option >= 0 && args[option + 1] && SHELL_PROGRAM.test(args[option + 1].text)) out.remoteShell = true;
-      send(input);
-      data.forEach(send);
+      const where = destination('nc', args);
+      // A port check sends nothing. The name it looks up is still sent.
+      if (!args.some(w => /^-[vnuN46]*z[vnuN46]*$/.test(w.text))) sendTo(where, input);
+      for (const d of data) sendTo(where, d);
       return null;
     }
-    if (name === 'telnet') { send(input); return null; }
+    if (name === 'telnet') { sendTo(destination('nc', args), input); return null; }
     if (name === 'socat') {
       const all = args.map(w => w.text);
       if (all.some(a => /^(?:exec|system):/i.test(a) && SHELL_PROGRAM.test(a)) && all.some(a => /^(?:tcp|udp|openssl|ssl)/i.test(a))) out.remoteShell = true;
@@ -387,10 +544,10 @@ function analyzeShellCommand(text) {
 
     if (name === 'printenv' || name === 'set' || name === 'env') return args.length ? null : 'environment';
     if (IDENTITY_TOOLS.has(name)) return 'identity';
-    if (name === 'echo' || name === 'printf') return data.find(Boolean) || null;
+    if (name === 'echo' || name === 'printf') return data.reduce(strongest, null);
     if (READERS.has(name)) {
       if (name === 'tee') args.forEach(w => files.set(w.text, input));
-      return args.map(pathData).find(Boolean) || input;
+      return args.map(pathData).reduce(strongest, null) || input;
     }
     return null;
   }
@@ -402,8 +559,8 @@ function analyzeShellCommand(text) {
     const last = names.length - 1;
     if (last > 0 && network(names[last]) && names.slice(0, last).some(n => SHELLS.has(n))) {
       const looped = pipeline[last].redirects.filter(r => r.op.startsWith('>')).map(r => r.target.text);
-      const read = pipeline.slice(0, last).flatMap(c => [...c.words, ...c.redirects.map(r => r.target)]).map(w => w.text);
-      if (network(names[0]) || looped.some(f => read.includes(f))) out.remoteShell = true;
+      const read = new Set(pipeline.slice(0, last).flatMap(c => [...c.words, ...c.redirects.map(r => r.target)]).map(w => w.text));
+      if (network(names[0]) || looped.some(f => read.has(f))) out.remoteShell = true;
     }
     let data = input;
     for (const command of pipeline) {
@@ -411,7 +568,7 @@ function analyzeShellCommand(text) {
       for (const r of command.redirects) {
         if (r.op !== '>' && r.op !== '>>' && r.op !== '&>' && r.op !== '>&' && r.op !== '>|') continue;
         if (r.fd !== '1') continue;
-        if (isRemote(r)) send(data);
+        if (isRemote(r)) sendTo(isSocket(r) ? hostKind(r.target.text.split('/')[3], r.target) : null, data);
         else if (r.op !== '>&') files.set(r.target.text, data);
         data = null;
       }
@@ -419,11 +576,13 @@ function analyzeShellCommand(text) {
     return data;
   }
 
-  // Returns the kind of data the text writes to its output.
+  // Returns the kind of data the text writes to its output. A text over the remaining budget is
+  // not read, shorter ones after it still are.
   function run(source, depth, input) {
-    if (depth > MAX_DEPTH) return null;
+    if (depth > MAX_DEPTH) { if (source.trim()) limits.reached.add('depth-limit'); return null; }
+    if (!spend(source.length + READ_COST)) return null;
     let data = null;
-    for (const pipeline of parse(source)) data = runPipeline(pipeline, depth, input) || data;
+    for (const pipeline of parse(source, limits)) data = strongest(data, runPipeline(pipeline, depth, input));
     return data;
   }
 
@@ -432,6 +591,6 @@ function analyzeShellCommand(text) {
 }
 
 const NETWORK_SHELL_HINT = /\/dev\/(?:tcp|udp)\/|\b(?:nc|ncat|netcat|socat|telnet)\b/;
-const opensRemoteShell = text => NETWORK_SHELL_HINT.test(text) && analyzeShellCommand(text).remoteShell;
+const opensRemoteShell = (text, limits) => NETWORK_SHELL_HINT.test(text) && analyzeShellCommand(text, limits).remoteShell;
 
-module.exports = { analyzeShellCommand, opensRemoteShell };
+module.exports = { analyzeShellCommand, opensRemoteShell, createLimits, WORK_BUDGET };
