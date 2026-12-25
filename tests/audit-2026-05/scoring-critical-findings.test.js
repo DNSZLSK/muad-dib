@@ -25,6 +25,7 @@ const {
   applyCompoundBoosts,
   computeGroupScore,
   computeGroupScoreDecay,
+require('../isolate');
 } = require('../../src/scoring.js');
 
 let passed = 0;

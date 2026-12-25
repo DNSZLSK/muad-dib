@@ -18,6 +18,7 @@
  *   node tests/benchmark.js --iterations 3   # Average over N runs (default: 1)
  */
 
+require('./isolate');
 const fs = require('fs');
 const path = require('path');
 const os = require('os');
