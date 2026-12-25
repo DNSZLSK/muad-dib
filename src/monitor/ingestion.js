@@ -767,8 +767,12 @@ async function realtimePrefetchHighRisk(items, stats) {
     while (idx < selected.length) {
       const it = selected[idx++];
       try {
-        const npmInfo = await getNpmLatestTarball(it.name, it.version, versionLimit(it));
+        const document = require('./scan-document.js').createScanDocument(it.name), at = Date.now();
+        const npmInfo = await getNpmLatestTarball(it.name, it.version, { ...versionLimit(it), document });
         if (!npmInfo || !npmInfo.tarball) continue;
+        const extract = await document.extract();
+        // Its scan may have started meanwhile, with its own document.
+        if (require('./queue-coalesce.js').isQueued(it)) require('./kept-documents.js').keptDocuments.keep(it, extract, at);
         // Enrich in place — the item is already enqueued by reference (shed path), so
         // this also lets the eventual scan reuse the URL + hit the prefetch cache.
         // A worker may have resolved this same queued item during the await.
