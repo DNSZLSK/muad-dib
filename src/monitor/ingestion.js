@@ -104,7 +104,7 @@ function getPollBackoffMs() {
 
 // --- HTTP helpers ---
 
-function httpsGet(url, timeoutMs = 30_000, deadlineMs = Math.max(timeoutMs * 2, 90_000)) {
+function httpsGet(url, timeoutMs = 30_000, deadlineMs = Math.max(timeoutMs * 2, 90_000), headers = {}) {
   return new Promise((resolve, reject) => {
     let settled = false;
     let req;
@@ -123,7 +123,7 @@ function httpsGet(url, timeoutMs = 30_000, deadlineMs = Math.max(timeoutMs * 2, 
       clearTimeout(deadline);
       if (err) reject(err); else resolve(value);
     };
-    req = _deps.https.get(url, { timeout: timeoutMs, headers: registryAuthHeaders(url) }, (res) => {
+    req = _deps.https.get(url, { timeout: timeoutMs, headers: { ...registryAuthHeaders(url), ...headers } }, (res) => {
       if (res.statusCode === 301 || res.statusCode === 302) {
         res.resume();
         const location = res.headers.location;
@@ -131,7 +131,7 @@ function httpsGet(url, timeoutMs = 30_000, deadlineMs = Math.max(timeoutMs * 2, 
         // Hand the deadline off to the recursive call, which has its own.
         settled = true;
         clearTimeout(deadline);
-        return httpsGet(location, timeoutMs, deadlineMs).then(resolve, reject);
+        return httpsGet(location, timeoutMs, deadlineMs, headers).then(resolve, reject);
       }
       if (res.statusCode === 429) {
         res.resume();
@@ -150,7 +150,9 @@ function httpsGet(url, timeoutMs = 30_000, deadlineMs = Math.max(timeoutMs * 2, 
       res.on('data', (chunk) => {
         total += chunk.length;
         if (total > MAX_RESPONSE_BYTES) {
-          req.destroy(new Error(`Response exceeded ${MAX_RESPONSE_BYTES} bytes for ${url}`));
+          const err = Object.assign(new Error(`Response exceeded ${MAX_RESPONSE_BYTES} bytes for ${url}`), { code: 'RESPONSE_TOO_LARGE' });
+          done(err);
+          req.destroy(err);
           return;
         }
         chunks.push(chunk);
@@ -542,8 +544,23 @@ function extractTarballFromDoc(doc) {
   }
 }
 
+/** GET through the shared registry limiter. */
+async function registryGet(url, timeoutMs, deadlineMs, headers) {
+  await acquireRegistrySlot();
+  try { return await _deps.httpsGet(url, timeoutMs, deadlineMs, headers); } finally { releaseRegistrySlot(); }
+}
+
+/** The full registry document of a package. */
+async function readPackument(packageName, timeoutMs, deadlineMs) {
+  const body = await registryGet(`https://registry.npmjs.org/${encodeURIComponent(packageName)}`, timeoutMs, deadlineMs);
+  try { return JSON.parse(body); } catch (e) {
+    throw new Error(`Invalid JSON from npm registry for ${packageName}: ${e.message}`, { cause: e });
+  }
+}
+
 /**
  * Resolve an exact release, or the newest publication for a name-only task.
+ * `document` (scan-document.js) keeps what the scan needs from the document read here.
  *
  * Uses the full packument (`registry.npmjs.org/<pkg>`) rather than the `/latest`
  * endpoint so we can detect ATO attacks that publish without moving the latest
@@ -552,23 +569,24 @@ function extractTarballFromDoc(doc) {
  * Returned object includes `latestTagVersion` and `recentVersions` so callers
  * can flag the ATO signature and enqueue burst extras for scanning.
  */
-async function getNpmLatestTarball(packageName, requestedVersion = '', { maxRecent } = {}) {
-  const url = `https://registry.npmjs.org/${encodeURIComponent(packageName)}`;
-  await acquireRegistrySlot();
-  let body;
-  try {
-    body = await _deps.httpsGet(url);
-  } finally {
-    releaseRegistrySlot();
-  }
+async function getNpmLatestTarball(packageName, requestedVersion = '', { maxRecent, document } = {}) {
   let packument;
-  try {
-    packument = JSON.parse(body);
-  } catch (e) {
-    throw new Error(`Invalid JSON from npm registry for ${packageName}: ${e.message}`, { cause: e });
+  try { packument = await readPackument(packageName); } catch (err) {
+    if (err.code !== 'RESPONSE_TOO_LARGE') throw err;
+    const { releaseAlone, lastPublished } = require('./scan-document.js');
+    // The npm feed gives a name only.
+    const { version, latest } = requestedVersion ? { version: requestedVersion, latest: null } : await lastPublished(packageName, registryGet);
+    const release = version && await releaseAlone(packageName, version, registryGet);
+    if (!release) throw err;
+    release.latestTagVersion = latest;
+    if (document) document.lost('document_too_large');
+    return release;
   }
   const result = selectMostRecentVersion(packument, { requestedVersion, maxRecent });
+  if (document) document.give(packument, result ? result.version : requestedVersion);
   if (!result) {
+    const release = requestedVersion ? await require('./scan-document.js').releaseAlone(packageName, requestedVersion, registryGet) : null;
+    if (release) return release;
     return {
       version: '', tarball: null, unpackedSize: 0, scripts: {},
       homepage: '', description: '',
@@ -1729,6 +1747,7 @@ module.exports = {
   getNpmTarballUrl,
   getPyPITarballUrl,
   getNpmLatestTarball,
+  readPackument,
   preResolveNpmBatch,
   preResolvePyPIBatch,
   preResolveShouldShed,

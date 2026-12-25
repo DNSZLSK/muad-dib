@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Monitor: the npm document of a package is read once per scan (`src/monitor/scan-document.js`).** The resolution, the triage, the temporal checks, the reputation and the added-dependency check share it, reduced to what they need; the archive addresses come from it too. It is dropped with the scan. A release missing from the document, or whose document is too large, is resolved from its own version document. When the feed gave no version, the last one published is taken from the short document. A check without its data is listed in the scan ledger (`notDone`), and the scan is recorded as `incomplete`, not clean. Such a scan has its own counter in the scan statistics and is not kept as a clean training sample.
 - **Tests: state files, reports and alerts always go to a temporary directory (`tests/isolate.js`).** This now also holds for a test file run alone. The new `MUADDIB_LOG_DIR` moves the reports and alerts written to `logs/`. A test run that changes `data/` or `logs/` of the checkout fails.
 - **Monitor: count of the requests sent to npm (`src/monitor/npm-requests.js`).** Every request of the monitor and its scan workers is counted by kind (package document, version, tarball, downloads, search, changes), with the 429 refusals and the failures apart; a retry counts. One line in the hourly statistics, one row every 5 minutes in `data/npm-requests/`, kept 90 days, with the number of scans of the interval.
 - **Weekly list of widely used packages: one public file (`scripts/update-popular-packages.js`).** The list is built from the `download-counts` dataset only, two requests a week. The downloads API is no longer asked package by package, and a refused request is not repeated.
@@ -26,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Monitor: requests for a scoped package are counted under the right kind (`src/monitor/npm-requests.js`).** An encoded `@` made a package document count as a version.
 - **Scanner: the list of executed files belongs to one scan (`src/shared/analyze-helper.js`, `src/scan-context.js`).** It is cleared at the end of each scan, like the other per-scan state, so `muaddib watch` and `muaddib daemon` build it again when they scan the same directory. The detection guard worker now uses one directory per package.
 - **Deployment: `scripts/deploy.sh` no longer stops without a message.** Any stop names its step. The launcher update is tried up to six times while sandboxes are running. When the running monitor was started on another commit than the one on disk, the next run finishes the deployment (dependencies, permissions, image, restart) instead of answering "Already up to date".
 
