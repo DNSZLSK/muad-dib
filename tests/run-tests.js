@@ -1,55 +1,5 @@
-// Test environment hardening — MUST be set BEFORE any scanner module is required.
-// Reason: since v2.11.9 the FPR-plan gates are default ON, which means each scan
-// triggers a `getPackageMetadata()` fetch to the npm registry to populate
-// MATURE_CAP / METADATA_FACTOR / DELTA_MODE. Test fixtures use synthetic package
-// names ("evil-pkg", "test-foo", etc.) that 404 on npm with a 1-2s timeout per
-// fetch. On a CI run with hundreds of scan-based tests this adds 15+ minutes of
-// pointless network round-trips. We force NO_REGISTRY_FETCH=1 here so tests
-// stay fast and offline-clean. Individual tests that need the registry path
-// can still set their own env via runScan options or sub-process env.
-//
-// Per-CLI-user usage is unaffected: this hardening only applies when the
-// in-process test runner imports the scanner modules.
-if (!process.env.MUADDIB_NO_REGISTRY_FETCH) {
-  process.env.MUADDIB_NO_REGISTRY_FETCH = '1';
-}
-
-// Prod-state isolation — MUST be set BEFORE any monitor module is required.
-// Reason (2026-06-11 incident): the pollPyPIChangelog integration tests stub
-// the HTTP seam but run the REAL savePypiSerial, which wrote a fixture serial
-// (1002) into data/pypi-serial.json. The next daemon restart loaded it and
-// replayed the PyPI changelog from 2011 — ~15K ancient packages queued every
-// poll, queue 45K, EMERGENCY evictions all afternoon. Point the daemon state
-// files at tmp so no test, present or future, can clobber prod state.
-{
-  const os = require('os');
-  const path = require('path');
-  if (!process.env.MUADDIB_PYPI_SERIAL_FILE) {
-    process.env.MUADDIB_PYPI_SERIAL_FILE = path.join(os.tmpdir(), `muaddib-test-pypi-serial-${process.pid}.json`);
-  }
-  if (!process.env.MUADDIB_NPM_SEQ_FILE) {
-    process.env.MUADDIB_NPM_SEQ_FILE = path.join(os.tmpdir(), `muaddib-test-npm-seq-${process.pid}.json`);
-  }
-  // Same isolation rationale for the tarball cache: purgeTarballCache now has an
-  // orphan-file GC pass (state.js Phase 3) that unlinks untracked .tgz on disk. The
-  // existing purge tests call purgeTarballCache() against the real TARBALL_CACHE_DIR,
-  // so without this redirect a `npm test` on a host with a populated cache would
-  // reclaim production tarballs as a side effect. Point it at a per-pid tmp dir.
-  if (!process.env.MUADDIB_TARBALL_CACHE_DIR) {
-    process.env.MUADDIB_TARBALL_CACHE_DIR = path.join(os.tmpdir(), `muaddib-test-tarball-cache-${process.pid}`);
-  }
-  // Every other monitor / feed / ML state file (detections, alerts, ledger, stats, queue
-  // state, cursors...) through one switch (src/shared/data-dir.js): the suite used to append
-  // test detections and alerts to the real data/ files of the checkout it ran in.
-  if (!process.env.MUADDIB_DATA_DIR) {
-    process.env.MUADDIB_DATA_DIR = path.join(os.tmpdir(), `muaddib-test-data-${process.pid}`);
-  }
-  // The tarball archive (suspects >= 20, evaluation random sample and near misses) defaults
-  // to /opt/muaddib/archive: a test that drives scanPackage must never write there.
-  if (!process.env.MUADDIB_ARCHIVE_DIR) {
-    process.env.MUADDIB_ARCHIVE_DIR = path.join(os.tmpdir(), `muaddib-test-archive-${process.pid}`);
-  }
-}
+// Before any module of src/ (test environment, state files outside the checkout).
+require('./isolate');
 
 const { getCounters, runMain } = require('./test-utils');
 
@@ -244,6 +194,7 @@ const { runAutoLabelerTests } = require('./integration/auto-labeler.test');
 // Meta tests (test-suite quality guards)
 const { runNoSourceGrepTests } = require('./meta/no-source-grep.test');
 const { runNoOrphanTestsTests } = require('./meta/no-orphan-tests.test');
+const { runIsolationTests } = require('./meta/isolation.test');
 const { runRuleTestCoverageTests } = require('./meta/rule-test-coverage.test');
 
 // Temporal analysis tests
@@ -580,6 +531,7 @@ runMain(async () => {
   await timed('test-harness', runTestHarnessTests);
   await timed('meta-no-source-grep', runNoSourceGrepTests);
   await timed('meta-no-orphan-tests', runNoOrphanTestsTests);
+  await timed('meta-isolation', runIsolationTests);
   await timed('meta-rule-test-coverage', runRuleTestCoverageTests);
 
   // Drain any still-pending asyncTest promises before the tally — a floating

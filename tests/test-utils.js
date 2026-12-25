@@ -1,3 +1,4 @@
+require('./isolate'); // first: before any module of src/
 const fs = require('fs');
 const path = require('path');
 const os = require('os');

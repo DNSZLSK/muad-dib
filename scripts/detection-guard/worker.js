@@ -53,12 +53,14 @@ async function main([root, jobFile, out, tmp, id]) {
   for (let i = 0; i < items.length; i++) {
     // One claim file per item: the workers share the list without talking to each other.
     try { fs.closeSync(fs.openSync(path.join(tmp, 'claim-' + i), 'wx')); } catch { continue; }
-    const item = items[i], dir = path.join(tmp, 'w' + id), t = Date.now();
+    const item = items[i], dir = path.join(tmp, 'w' + id + '-' + i), t = Date.now();
     let row;
     try {
       const recording = item.registry ? JSON.parse(fs.readFileSync(item.registry, 'utf8')) : null;
       row = await scanOne(root, item, extract(item.archive, item.sha256, dir), recording);
     } catch (err) { row = { k: item.k, error: String(err && err.message) }; }
+    // One directory per package, as in the monitor: a version of the code may keep a result by path.
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* the runner deletes the rest */ }
     fs.appendFileSync(out, JSON.stringify({ ...row, ms: Date.now() - t }) + '\n');
   }
   process.exit(0);
