@@ -339,10 +339,12 @@ function analyzeShellCommand(text, limits = createLimits()) {
       let count = Infinity;
       if (spend(text.length)) {
         count = 0;
-        for (const m of text.matchAll(new RegExp(`\\b${name}\\b`, 'g'))) {
-          const before = text[m.index - 1];
-          const plain = before === '$' || (before === '%' && text[m.index + name.length] === '%') ||
-            (before === '{' && text[m.index - 2] === '$' && text[m.index + name.length] === '}');
+        for (let at = text.indexOf(name); at !== -1; at = text.indexOf(name, at + name.length)) {
+          const before = text[at - 1] || '';
+          const after = text[at + name.length] || '';
+          if (/\w/.test(before) || /\w/.test(after)) continue;
+          const plain = before === '$' || (before === '%' && after === '%') ||
+            (before === '{' && text[at - 2] === '$' && after === '}');
           if (!plain) count++;
         }
       }
@@ -353,7 +355,10 @@ function analyzeShellCommand(text, limits = createLimits()) {
   // Is this substitution or variable the name of the machine, and nothing else?
   function isSelf(hole) {
     if (!hole) return false;
-    if (typeof hole.sub === 'string') return /^\s*hostname(?:\s+-[a-zA-Z]+)*\s*$/.test(hole.sub) && !redefinesHostname();
+    if (typeof hole.sub === 'string') {
+      const [command, ...options] = hole.sub.trim().split(/\s+/);
+      return command === 'hostname' && options.every(o => /^-[a-zA-Z]+$/.test(o)) && !redefinesHostname();
+    }
     if (!hole.plain) return false;
     if (hole.name === 'HOSTNAME' || hole.name === 'COMPUTERNAME') return !limits.renamed && bareMentions(hole.name) === 0;
     return selfNames.has(hole.name) && bareMentions(hole.name) === 1;
