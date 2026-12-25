@@ -48,7 +48,7 @@ const COVERAGE_REPORT_FILE = path.join(ROOT, 'data', 'coverage-audit.json');
 const ALERT_OUTCOMES = new Set(['suspect', 'confirmed']);
 const CLEAN_OUTCOMES = new Set([
   'clean', 'clean_low_signal', 'clean_tooling', 'ml_clean', 'llm_benign',
-  'sandbox_inconclusive', 'sandbox_unconfirmed', 'size_skip', 'static_timeout'
+  'sandbox_inconclusive', 'sandbox_unconfirmed', 'size_skip', 'static_timeout', 'incomplete'
 ]);
 
 /**

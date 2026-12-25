@@ -153,12 +153,13 @@ function emptyDayEntry(date) {
     false_positive: 0,
     confirmed: 0,
     sandbox_inconclusive: 0,
+    incomplete: 0,
     fp_rate: 0
   };
 }
 
 function aggregateDays(days) {
-  const totals = { scanned: 0, clean: 0, suspect: 0, false_positive: 0, confirmed: 0, sandbox_inconclusive: 0 };
+  const totals = { scanned: 0, clean: 0, suspect: 0, false_positive: 0, confirmed: 0, sandbox_inconclusive: 0, incomplete: 0 };
   let fpRateSum = 0;
   let fpRateCount = 0;
   for (const d of days) {
@@ -168,6 +169,7 @@ function aggregateDays(days) {
     totals.false_positive += d.false_positive || 0;
     totals.confirmed += d.confirmed || 0;
     totals.sandbox_inconclusive += d.sandbox_inconclusive || 0;
+    totals.incomplete += d.incomplete || 0;
     if (typeof d.fp_rate === 'number' && d.fp_rate >= 0) {
       fpRateSum += d.fp_rate;
       fpRateCount++;
@@ -239,6 +241,7 @@ function buildMonitorAll() {
       false_positive: stats.false_positive || 0,
       confirmed_malicious: stats.confirmed_malicious || 0,
       sandbox_inconclusive: stats.sandbox_inconclusive || 0,
+      incomplete: stats.incomplete || 0,
       sandbox_unconfirmed: stats.sandbox_unconfirmed || 0
     },
     detectionStats: detection

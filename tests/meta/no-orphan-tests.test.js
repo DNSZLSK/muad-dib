@@ -39,7 +39,7 @@ const ALLOWLIST = new Map([
 ]);
 
 // Files that define or run the harness: never test modules themselves.
-const HARNESS_FILES = new Set(['test-utils.js', 'run-tests.js', 'run-tests-integration.js']);
+const HARNESS_FILES = new Set(['isolate.js', 'test-utils.js', 'run-tests.js', 'run-tests-integration.js']);
 // A *.js that registers named tests through the harness API, whatever its file name
 // (fuzz-test.js was invisible to a *.test.js-only guard).
 const REGISTERS_TESTS_RE = /\b(?:asyncTest|test)\s*\(\s*['"`]/;

@@ -16,6 +16,7 @@
 // Auteur : Claude Opus 4.7 (1M context) sous direction Kéwin Poszalski
 // Date   : 2026-05-17
 
+require('../isolate');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');

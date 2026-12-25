@@ -135,35 +135,9 @@ async function fetchWithRetry(url, opts = {}) {
   return null;
 }
 
-/** `version`: also compare the dependencies of that release with the previous one. */
-async function getPackageMetadata(packageName, version = null) {
-  // Validate package name before building URL
-  if (!NPM_PACKAGE_REGEX.test(packageName)) return null;
-
-  // 1. Registry metadata — read from temporal-analysis cache if warm (monitor pipeline
-  // pre-fetches metadata for temporal checks). Only reads the Map, never fires HTTP.
-  // Falls back to own fetchWithRetry (with retries + 429 handling) on cache miss.
-  let meta = null;
-  try {
-    const { _metadataCache, METADATA_CACHE_TTL } = require('../temporal-analysis.js');
-    const cached = _metadataCache.get(packageName);
-    if (cached && (Date.now() - cached.fetchedAt) < METADATA_CACHE_TTL) {
-      meta = cached.data;
-    }
-  } catch {
-    // temporal-analysis not available — fall through to fetchWithRetry
-  }
-  if (!meta) {
-    const registryUrl = REGISTRY_URL + '/' + encodeURIComponent(packageName);
-    await acquireRegistrySlot();
-    try {
-      meta = await fetchWithRetry(registryUrl);
-    } finally {
-      releaseRegistrySlot();
-    }
-  }
+/** What a registry document says about the package, without any request. */
+function describePackument(meta) {
   if (!meta) return null;
-
   const createdAt = meta.time?.created || null;
   const ageDays = createdAt
     ? Math.floor((Date.now() - new Date(createdAt).getTime()) / (1000 * 60 * 60 * 24))
@@ -210,6 +184,95 @@ async function getPackageMetadata(packageName, version = null) {
     }
   }
   const provenanceRegressed = !latestHasProvenance && anyPriorHadProvenance;
+
+  const versionCount = meta.versions ? Object.keys(meta.versions).length : 0;
+  const description = (typeof latestMeta?.description === 'string' ? latestMeta.description
+    : (typeof meta.description === 'string' ? meta.description : ''));
+
+  let advancedSignals = {};
+  try {
+    advancedSignals = computeAdvancedRegistrySignals(meta);
+  } catch (err) {
+    debugLog('[registry-signals] failed for ' + meta.name + ': ' + err.message);
+  }
+
+  // FPR plan Chantier 3 : the delta multiplier needs the per-version publish
+  // timeline to pick the 3 versions immediately preceding the scanned one.
+  // We export it as a compact { version : ISO string } map so consumers don't
+  // have to re-fetch the packument. Skip the meta-keys "created" / "modified"
+  // - those are top-level package timestamps, not version timestamps.
+  const versionTimes = {};
+  if (meta.time && typeof meta.time === 'object') {
+    for (const [k, v] of Object.entries(meta.time)) {
+      if (k === 'created' || k === 'modified') continue;
+      if (typeof v !== 'string') continue;
+      versionTimes[k] = v;
+    }
+  }
+
+  return { maintainer, fields: {
+    created_at: createdAt,
+    age_days: ageDays,
+    has_readme: hasReadme,
+    has_repository: hasRepository,
+    version_count: versionCount,
+    readme_size: readmeText.length,
+    description,
+    // FPR plan : the "live latest" version for the package, used by the mature
+    // stable cap to fire only when the scanned version IS this one. Historical
+    // / pinned-old / vendored versions bypass the cap so we don't mask attacks
+    // captured in static fixtures (e.g. eslint-scope 3.7.2, chalk 5.6.1).
+    latest_version: latestVersion || null,
+    // P4 : full dist-tags map ({ latest, next, canary, ... }) so scoring can tell a
+    // maintainer-controlled pre-release channel version (inherits partial reputation)
+    // from a historical / pinned-old version (no reputation).
+    dist_tags: (meta['dist-tags'] && typeof meta['dist-tags'] === 'object') ? meta['dist-tags'] : null,
+    // F3 : list of maintainer email addresses (lowercased, unique) for DNS
+    // MX / RDAP downstream checks. Empty array if no emails published.
+    maintainer_emails: maintainerEmails,
+    // C3 : per-version publish timestamps for delta-mode selectPriorVersions.
+    time: versionTimes,
+    // P3 : Sigstore-backed publish provenance on the live latest version, and
+    // whether it regressed (earlier versions had it, latest does not).
+    has_provenance: latestHasProvenance,
+    provenance_regressed: provenanceRegressed,
+    ...advancedSignals
+  } };
+}
+
+/**
+ * `version`: also compare the dependencies of that release with the previous one.
+ * `document`: describePackument() of a document already read, which is then not requested.
+ */
+async function getPackageMetadata(packageName, version = null, { document = null } = {}) {
+  // Validate package name before building URL
+  if (!NPM_PACKAGE_REGEX.test(packageName)) return null;
+
+  // 1. Registry metadata — read from temporal-analysis cache if warm (monitor pipeline
+  // pre-fetches metadata for temporal checks). Only reads the Map, never fires HTTP.
+  // Falls back to own fetchWithRetry (with retries + 429 handling) on cache miss.
+  let meta = null;
+  if (!document) try {
+    const { _metadataCache, METADATA_CACHE_TTL } = require('../temporal-analysis.js');
+    const cached = _metadataCache.get(packageName);
+    if (cached && (Date.now() - cached.fetchedAt) < METADATA_CACHE_TTL) {
+      meta = cached.data;
+    }
+  } catch {
+    // temporal-analysis not available — fall through to fetchWithRetry
+  }
+  if (!document && !meta) {
+    const registryUrl = REGISTRY_URL + '/' + encodeURIComponent(packageName);
+    await acquireRegistrySlot();
+    try {
+      meta = await fetchWithRetry(registryUrl);
+    } finally {
+      releaseRegistrySlot();
+    }
+  }
+  const described = document || describePackument(meta);
+  if (!described) return null;
+  const { maintainer, fields } = described;
 
   // 2. Weekly downloads + author package count (parallel).
   // The author count comes from /-/v1/search?text=maintainer: which — unlike the
@@ -267,62 +330,12 @@ async function getPackageMetadata(packageName, version = null) {
 
   const weeklyDownloads = Number.isSafeInteger(downloadsData?.downloads) && downloadsData.downloads >= 0
     ? downloadsData.downloads : null;
-  const versionCount = meta.versions ? Object.keys(meta.versions).length : 0;
-  const description = (typeof latestMeta?.description === 'string' ? latestMeta.description
-    : (typeof meta.description === 'string' ? meta.description : ''));
-
-  let advancedSignals = {};
-  try {
-    advancedSignals = computeAdvancedRegistrySignals(meta);
-  } catch (err) {
-    debugLog('[registry-signals] failed for ' + packageName + ': ' + err.message);
-  }
-
-  // FPR plan Chantier 3 : the delta multiplier needs the per-version publish
-  // timeline to pick the 3 versions immediately preceding the scanned one.
-  // We export it as a compact { version : ISO string } map so consumers don't
-  // have to re-fetch the packument. Skip the meta-keys "created" / "modified"
-  // - those are top-level package timestamps, not version timestamps.
-  const versionTimes = {};
-  if (meta.time && typeof meta.time === 'object') {
-    for (const [k, v] of Object.entries(meta.time)) {
-      if (k === 'created' || k === 'modified') continue;
-      if (typeof v !== 'string') continue;
-      versionTimes[k] = v;
-    }
-  }
-
   return {
-    created_at: createdAt,
-    age_days: ageDays,
+    ...fields,
     weekly_downloads: weeklyDownloads,
     author_package_count: authorPackageCount,
-    has_readme: hasReadme,
-    has_repository: hasRepository,
-    version_count: versionCount,
-    readme_size: readmeText.length,
-    description,
-    // FPR plan : the "live latest" version for the package, used by the mature
-    // stable cap to fire only when the scanned version IS this one. Historical
-    // / pinned-old / vendored versions bypass the cap so we don't mask attacks
-    // captured in static fixtures (e.g. eslint-scope 3.7.2, chalk 5.6.1).
-    latest_version: latestVersion || null,
-    // P4 : full dist-tags map ({ latest, next, canary, ... }) so scoring can tell a
-    // maintainer-controlled pre-release channel version (inherits partial reputation)
-    // from a historical / pinned-old version (no reputation).
-    dist_tags: (meta['dist-tags'] && typeof meta['dist-tags'] === 'object') ? meta['dist-tags'] : null,
-    // F3 : list of maintainer email addresses (lowercased, unique) for DNS
-    // MX / RDAP downstream checks. Empty array if no emails published.
-    maintainer_emails: maintainerEmails,
-    // C3 : per-version publish timestamps for delta-mode selectPriorVersions.
-    time: versionTimes,
-    // P3 : Sigstore-backed publish provenance on the live latest version, and
-    // whether it regressed (earlier versions had it, latest does not).
-    has_provenance: latestHasProvenance,
-    provenance_regressed: provenanceRegressed,
-    ...(version && { dependency_change: dependencyChange(meta, version) }),
-    ...advancedSignals
+    ...(version && meta && { dependency_change: dependencyChange(meta, version) })
   };
 }
 
-module.exports = { getPackageMetadata };
+module.exports = { getPackageMetadata, describePackument };

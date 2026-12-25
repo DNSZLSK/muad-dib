@@ -343,8 +343,8 @@ function getLatestVersions(metadata, count = 2) {
  * @param {string} packageName - npm package name
  * @returns {Promise<object>} Detection result with suspicious flag, findings, and metadata
  */
-async function detectSuddenLifecycleChange(packageName) {
-  const metadata = await fetchPackageMetadata(packageName);
+async function detectSuddenLifecycleChange(packageName, document = null) {
+  const metadata = document || await fetchPackageMetadata(packageName);
   const latest = getLatestVersions(metadata, 2);
 
   if (latest.length < 2) {

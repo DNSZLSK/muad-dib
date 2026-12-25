@@ -147,7 +147,26 @@ function runRefreshSandboxImageTests() {
     '',
   ].join('\n');
   const FAKE_CHOWN = '#!/usr/bin/env bash\necho "chown $*" >> "$FAKE_DOCKER_STATE/calls"\nexit 0\n';
-  const FAKE_SYSTEMCTL = '#!/usr/bin/env bash\necho "systemctl $*" >> "$FAKE_DOCKER_STATE/calls"\nexit 0\n';
+  // `started` holds the start time of the monitor, as `systemctl show --timestamp=unix` gives it.
+  const FAKE_SYSTEMCTL = [
+    '#!/usr/bin/env bash',
+    'echo "systemctl $*" >> "$FAKE_DOCKER_STATE/calls"',
+    'case "$1" in',
+    '  show) cat "$FAKE_DOCKER_STATE/started" 2>/dev/null ;;',
+    '  restart) echo "@$(date +%s)" > "$FAKE_DOCKER_STATE/started" ;;',
+    '  is-active) [ ! -f "$FAKE_DOCKER_STATE/inactive" ] ;;',
+    'esac',
+    '',
+  ].join('\n');
+  const FAKE_NPM = '#!/usr/bin/env bash\necho "npm $*" >> "$FAKE_DOCKER_STATE/calls"\n';
+  // Launcher update: exit 1 with launcher-fail; exit 75 (lock busy) as many times as launcher-busy says.
+  const FAKE_LAUNCHER = [
+    'echo "launcher $1" >> "$FAKE_DOCKER_STATE/calls"',
+    'n=$(cat "$FAKE_DOCKER_STATE/launcher-busy" 2>/dev/null || echo 0)',
+    'if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$FAKE_DOCKER_STATE/launcher-busy"; exit 75; fi',
+    'test ! -f "$FAKE_DOCKER_STATE/launcher-fail"',
+    '',
+  ].join('\n');
 
   function setupDeploy() {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muaddib-deploy-'));
@@ -157,8 +176,7 @@ function runRefreshSandboxImageTests() {
     for (const d of [path.join(origin, 'docker'), path.join(origin, 'deploy'), state, bin]) fs.mkdirSync(d, { recursive: true });
     fs.writeFileSync(path.join(origin, 'docker', 'Dockerfile'), 'FROM scratch\n');
     fs.copyFileSync(SCRIPT, path.join(origin, 'deploy', 'refresh-sandbox-image.sh'));
-    fs.writeFileSync(path.join(origin, 'deploy', 'install-launcher.sh'),
-      'echo "launcher $1" >> "$FAKE_DOCKER_STATE/calls"\ntest ! -f "$FAKE_DOCKER_STATE/launcher-fail"\n');
+    fs.writeFileSync(path.join(origin, 'deploy', 'install-launcher.sh'), FAKE_LAUNCHER);
     fs.writeFileSync(path.join(origin, 'package.json'), '{"name":"x","version":"0.0.0"}\n');
     fs.mkdirSync(path.join(origin, 'scripts'));
     fs.writeFileSync(path.join(origin, 'scripts', 'fix-permissions.sh'), 'echo permissions >> "$FAKE_DOCKER_STATE/calls"\n');
@@ -167,7 +185,11 @@ function runRefreshSandboxImageTests() {
     git(origin, 'add', '-A');
     git(origin, 'commit', '-q', '-m', 'v1');
     const install = path.join(dir, 'install');
-    spawnSync('git', ['clone', '-q', origin, install], { encoding: 'utf8' });
+    // The checkout is 1000 s old and the monitor started 500 s ago: it runs the code on disk.
+    const now = Math.floor(Date.now() / 1000);
+    spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'clone', '-q', origin, install], { encoding: 'utf8', env: { ...process.env, GIT_COMMITTER_DATE: `@${now - 1000} +0000` } });
+    fs.writeFileSync(path.join(state, 'started'), `@${now - 500}\n`);
+    fs.writeFileSync(path.join(bin, 'npm'), FAKE_NPM, { mode: 0o755 });
     fs.writeFileSync(path.join(bin, 'docker'), FAKE_DOCKER, { mode: 0o755 });
     fs.writeFileSync(path.join(bin, 'sudo'), FAKE_SUDO, { mode: 0o755 });
     fs.writeFileSync(path.join(bin, 'systemctl'), FAKE_SYSTEMCTL, { mode: 0o755 });
@@ -271,6 +293,59 @@ function runRefreshSandboxImageTests() {
     fs.writeFileSync(path.join(env.state, 'launcher-fail'), '');
     const r = deploy(env);
     assert(r.status !== 0 && r.calls.includes('launcher update') && !r.calls.includes('systemctl restart'), 'ignored launcher failure');
+  }));
+  const count = (r, re) => (r.calls.match(re) || []).length;
+  const LAUNCHER = /launcher update/g;
+  const RESTART = /systemctl restart muaddib-monitor/g;
+
+  test('DEPLOY: a launcher lock busy twice is tried again, then the monitor restarts', withDeploy(env => {
+    env.commit('README.md', 'update\n');
+    fs.writeFileSync(path.join(env.state, 'launcher-busy'), '2');
+    const r = deploy(env);
+    assert(r.status === 0 && count(r, LAUNCHER) === 3 && count(r, RESTART) === 1, `exit ${r.status}, calls=${r.calls}`);
+    assert(/launcher busy \(try 2 of 6\)/.test(r.out), 'each busy try is reported: ' + r.out.slice(-800));
+  }));
+  test('DEPLOY: a launcher error other than a busy lock is not tried again, and the stop is explained', withDeploy(env => {
+    env.commit('README.md', 'update\n');
+    fs.writeFileSync(path.join(env.state, 'launcher-fail'), '');
+    const r = deploy(env);
+    assert(r.status === 1 && count(r, LAUNCHER) === 1, `exit ${r.status}, calls=${r.calls}`);
+    assert(/STOPPED during: launcher update \(exit 1\)/.test(r.out) && /monitor was not restarted/.test(r.out), r.out.slice(-800));
+  }));
+  test('DEPLOY: stopped after the pull, the next run finishes the job and the one after does nothing', withDeploy(env => {
+    const before = originHead(env);
+    env.commit('package-lock.json', '{}\n');
+    fs.writeFileSync(path.join(env.state, 'launcher-busy'), '6');
+    const calls = path.join(env.state, 'calls');
+    const first = deploy(env);
+    assert(first.status !== 0 && count(first, LAUNCHER) === 6 && count(first, RESTART) === 0, `exit ${first.status}, calls=${first.calls}`);
+    assert(/STOPPED during: launcher update/.test(first.out) && first.head === originHead(env), first.out.slice(-800));
+    fs.unlinkSync(calls);
+    const second = deploy(env);
+    assert(second.status === 0 && count(second, RESTART) === 1, `exit ${second.status}, calls=${second.calls} ${second.out.slice(-800)}`);
+    assert(second.out.includes(`still runs ${before.slice(0, 8)}`) && !/Already up to date/.test(second.out), second.out.slice(-800));
+    assert(/npm ci/.test(second.calls), 'dependencies changed since the running code: ' + second.calls);
+    fs.unlinkSync(calls);
+    const third = deploy(env);
+    assert(third.status === 0 && count(third, RESTART) === 0 && /Already up to date/.test(third.out), `exit ${third.status}, calls=${third.calls}`);
+  }));
+  test('DEPLOY: dependencies left by an interrupted deployment are installed with the next commit', withDeploy(env => {
+    env.commit('package-lock.json', '{}\n');
+    fs.writeFileSync(path.join(env.state, 'launcher-fail'), '');
+    deploy(env);
+    for (const f of ['launcher-fail', 'calls']) fs.unlinkSync(path.join(env.state, f));
+    env.commit('README.md', 'next\n');
+    const r = deploy(env);
+    assert(r.status === 0 && /npm ci/.test(r.calls) && count(r, RESTART) === 1, `exit ${r.status}, calls=${r.calls}`);
+  }));
+  test('DEPLOY: unchanged HEAD with a stopped monitor or an unknown start time fails without a restart', withDeploy(env => {
+    fs.writeFileSync(path.join(env.state, 'inactive'), '');
+    const stopped = deploy(env);
+    assert(stopped.status !== 0 && count(stopped, RESTART) === 0 && /not active/.test(stopped.out) && /permissions/.test(stopped.calls), stopped.calls + stopped.out.slice(-800));
+    fs.unlinkSync(path.join(env.state, 'inactive'));
+    fs.writeFileSync(path.join(env.state, 'started'), '');
+    const unknown = deploy(env);
+    assert(unknown.status !== 0 && count(unknown, RESTART) === 0 && /cannot tell which code/.test(unknown.out), unknown.out.slice(-800));
   }));
   test('DEPLOY: failed reconciliation stops deployment', withDeploy(env => {
     env.commit('scripts/fix-permissions.sh', 'exit 1\n');

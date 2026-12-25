@@ -35,7 +35,7 @@ function kindOf(host, pathname) {
   if (host === 'api.npmjs.org') return 'downloads';
   if (host === 'replicate.npmjs.com') return 'changes';
   if (host !== 'registry.npmjs.org') return null;
-  const parts = String(pathname).split('?')[0].replace(/%2f/gi, '/').split('/').filter(Boolean);
+  const parts = String(pathname).split('?')[0].replace(/%2f/gi, '/').replace(/%40/g, '@').split('/').filter(Boolean);
   if (parts[0] === '-') return parts[1] === 'rss' ? 'changes' : parts.includes('search') ? 'search' : 'other';
   if (parts.includes('-')) return 'tarball';
   const rest = parts.length - (parts[0] && parts[0].startsWith('@') ? 2 : 1);
