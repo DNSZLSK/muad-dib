@@ -19,12 +19,11 @@
 
 /**
  * Follows the whole process environment (process.env as one value, not one variable) through
- * a file, up to the argument of a network call. A file that only holds both, one next to the
- * other, is not reported: the value itself must reach the call.
+ * a file, up to the argument of a network call: the value itself must reach the call.
  *
  * A value is null (not followed), 'env' (the environment or a copy of it), 'text' (a text or
- * a list made from it) or { depth, props } (an object with followed fields). Reading one
- * variable, filtering or hashing ends the flow. Names are resolved by scope.
+ * a list made from it) or { depth, props } (an object with followed fields). Names are
+ * resolved by scope.
  *
  * The work is counted in steps, one per node visited or name looked up, plus the length of the
  * constant texts read. A bound that stops the following is returned in `reached`.
