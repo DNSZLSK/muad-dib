@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Install commands read as commands (`src/shared/shell-command.js`, `src/scanner/install-command.js`).** Quotes, pipes, substitutions, redirections and launched shell scripts are followed, to report a shell connected to the network (`reverse_shell`) or machine data sent over it (`curl_env_exfil`). Used by the CLI and by both analyses of the monitor.
 
+- **Whole environment followed to a network call (`src/scanner/env-flow.js`).** `process.env` taken as one value is followed through copies, encodings and local functions up to the argument of a network call, and reported as `suspicious_dataflow`.
+
 - **Detection guard (`scripts/detection-guard/`, `npm run guard`).** Compares the detection of known malicious versions before and after a change, by static analysis only. A version no longer detected blocks the pull request (`detection-guard` commit status). The samples stay outside the repository.
 
 - **Monitor: 30-day scan history (`src/monitor/scan-history.js`, `MUADDIB_SCAN_HISTORY=1`, off by default).** One line per finished scan and one per minute with the arrivals and the oldest unfinished version of each lane, in daily files under `data/scan-history/` (100 MB a day, 1 GB in total). A failed write never stops the scans: the lost lines are counted and reported.

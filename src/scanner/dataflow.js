@@ -24,6 +24,8 @@ const walk = require('../shared/safe-walk.js');
 const { getCallName } = require('../utils.js');
 const { safeParse } = require('../shared/constants.js');
 const { analyzeWithDeobfuscation } = require('../shared/analyze-helper.js');
+const envFlow = require('./env-flow.js');
+const { markIncomplete } = require('../shared/completeness.js');
 
 // Module classification maps for intra-file taint tracking
 const MODULE_SOURCE_METHODS = {
@@ -273,7 +275,8 @@ function buildTaintMap(ast) {
 }
 
 async function analyzeDataFlow(targetPath, options = {}) {
-  return analyzeWithDeobfuscation(targetPath, analyzeFile, {
+  const budget = envFlow.createFlowBudget();
+  return analyzeWithDeobfuscation(targetPath, (content, file, base) => analyzeFile(content, file, base, budget), {
     deobfuscate: options.deobfuscate,
     component: 'analyzeDataFlow',
     byteBudget: options.byteBudget
@@ -281,15 +284,44 @@ async function analyzeDataFlow(targetPath, options = {}) {
 }
 
 /**
+ * The network call given the whole environment, or null. A failure here costs only this rule: the
+ * other findings of the file are kept, and the analysis is incomplete.
+ */
+function environmentSend(ast, content, budget) {
+  try {
+    if (!envFlow.mayHoldEnvironment(content)) return null;
+    const { sent, reached } = envFlow.findEnvironmentSend(ast, { length: content.length, budget });
+    for (const reason of reached) markIncomplete('environmentFlow', reason);
+    return sent;
+  } catch {
+    markIncomplete('environmentFlow', 'error');
+    return null;
+  }
+}
+
+/**
  * Check if a VariableDeclarator init expression is a source-generating expression.
  * Used to track which variables hold data from sensitive sources.
  */
-function analyzeFile(content, filePath, basePath) {
+function analyzeFile(content, filePath, basePath, budget) {
   const threats = [];
   let ast;
 
   ast = safeParse(content, { locations: true });
   if (!ast) return threats;
+
+  // The whole environment followed by value up to a network call, unlike the co-occurrence below.
+  const sent = environmentSend(ast, content, budget);
+  if (sent) {
+    threats.push({
+      type: 'suspicious_dataflow',
+      severity: 'CRITICAL',
+      message: `Suspicious flow: whole process environment given to a network call (${sent.call})`,
+      file: path.relative(basePath, filePath),
+      line: sent.line,
+      taint_tracked: true
+    });
+  }
 
   const sources = [];
   const sinks = [];
