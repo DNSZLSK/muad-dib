@@ -60,6 +60,7 @@ const {
   computeLedgerRollup,
   loadLastDailyReportTs
 } = require('./state.js');
+const { runningCounts, storedCounts } = require('./scan-buckets.js');
 const {
   HIGH_CONFIDENCE_MALICE_TYPES,
   hasIOCMatch,
@@ -1271,10 +1272,7 @@ function buildDailyReportEmbed(stats, dailyAlerts, ledgerRollup) {
   // counts, pypi*, avg scan time) stays on the in-memory counters + daily-stats.json:
   // best-effort since the last reset, may under-count after a restart.
   const headline = (ledger && ledger.headline && ledger.headline.scanned > 0) ? ledger.headline : null;
-  const hScanned = headline ? headline.scanned : stats.scanned;
-  const hClean = headline ? headline.clean : stats.clean;
-  const hIncomplete = (headline ? headline.incomplete : stats.incomplete) || 0;
-  const hSuspect = headline ? headline.suspect : stats.suspect;
+  const { scanned: hScanned, clean: hClean, incomplete: hIncomplete, suspect: hSuspect, errors: hErrors } = headline || runningCounts(stats);
 
   // Prefer in-memory dailyAlerts for top suspects (richer data), fallback to disk
   const top3 = dailyAlerts.length > 0
@@ -1356,7 +1354,7 @@ function buildDailyReportEmbed(stats, dailyAlerts, ledgerRollup) {
   if (yesterday) {
     const dScanned = formatDelta(hScanned, yesterday.scanned || 0);
     const dSuspect = formatDelta(hSuspect, yesterday.suspect || 0);
-    const dErrors = formatDelta(stats.errors, yesterday.errors || 0);
+    const dErrors = formatDelta(stats.errors, yesterday.errors || 0); // every failure, as stored
     trendsText = `${dScanned} scanned, ${dSuspect} suspects, ${dErrors} errors`;
   }
 
@@ -1420,7 +1418,9 @@ function buildDailyReportEmbed(stats, dailyAlerts, ledgerRollup) {
         { name: 'Clean', value: `${hClean}`, inline: true },
         { name: 'Incomplete', value: `${hIncomplete}`, inline: true },
         { name: 'Suspects', value: `${hSuspect}`, inline: true },
-        { name: 'Errors', value: formatErrorBreakdown(stats.errors, stats.errorsByType), inline: true },
+        { name: 'Errors', value: `${hErrors}`, inline: true },
+        // Downloads and packages never scanned included.
+        { name: 'Failures by cause', value: formatErrorBreakdown(stats.errors, stats.errorsByType), inline: true },
         { name: 'Coverage', value: coverageText, inline: true },
         { name: 'Timeouts', value: timeoutText, inline: true },
         { name: 'vs Yesterday', value: trendsText, inline: false },
@@ -1522,15 +1522,17 @@ async function sendDailyReport(stats, dailyAlerts, recentlyScanned, downloadsCac
 
   const payload = buildDailyReportEmbed(stats, dailyAlerts, ledgerRollup);
 
+  const counts = headline || runningCounts(stats);
   // Persist locally with full raw metrics (independent of webhook — enables trend analysis).
   // Headline (scanned/clean/suspect/byTier) follows the same source as the embed: ledger
   // window when available, in-memory counters otherwise. headlineSource records which.
   persistDailyReport(payload, {
     headlineSource: headline ? 'ledger' : 'counters',
     scanned: publishedScanned,
-    clean: headline ? headline.clean : stats.clean,
-    incomplete: (headline ? headline.incomplete : stats.incomplete) || 0,
-    suspect: headline ? headline.suspect : stats.suspect,
+    clean: counts.clean,
+    incomplete: counts.incomplete,
+    suspect: counts.suspect,
+    failedScans: counts.errors,
     errors: stats.errors,
     errorsByType: { ...stats.errorsByType },
     avgScanTimeMs: stats.scanned > 0 ? Math.round(stats.totalTimeMs / stats.scanned) : 0,
@@ -1652,12 +1654,10 @@ function buildReportFromDisk() {
     : scanData.daily.filter(d => d.date >= today);
 
   // Aggregate counters
-  const agg = { scanned: 0, clean: 0, incomplete: 0, suspect: 0 };
+  const agg = { scanned: 0, clean: 0, incomplete: 0, suspect: 0, errors: 0 };
   for (const d of sinceDays) {
-    agg.scanned += d.scanned || 0;
-    agg.clean += d.clean || 0;
-    agg.incomplete += d.incomplete || 0;
-    agg.suspect += d.suspect || 0;
+    const counts = storedCounts(d);
+    for (const k of Object.keys(agg)) agg[k] += counts[k];
   }
 
   // Load detections since last report for top suspects
@@ -1697,6 +1697,7 @@ function buildReportEmbedFromDisk() {
         { name: 'Clean', value: `${agg.clean}`, inline: true },
         { name: 'Incomplete', value: `${agg.incomplete}`, inline: true },
         { name: 'Suspects', value: `${agg.suspect}`, inline: true },
+        { name: 'Errors', value: `${agg.errors}`, inline: true },
         { name: 'Top Suspects', value: top3Text, inline: false }
       ],
       footer: {

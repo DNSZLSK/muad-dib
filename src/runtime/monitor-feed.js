@@ -42,6 +42,7 @@ const {
   getDetectionStats,
   getParisDateString
 } = require('../monitor/state.js');
+const { runningCounts, storedCounts } = require('../monitor/scan-buckets.js');
 
 const pkg = require('../../package.json');
 
@@ -63,7 +64,9 @@ function emptyToday(date) {
     date,
     scanned: 0,
     clean: 0,
+    incomplete: 0,
     suspect: 0,
+    failedScans: 0,
     suspectByTier: { t1: 0, t1a: 0, t1b: 0, t2: 0, t3: 0 },
     errors: 0,
     errorsByType: { too_large: 0, tar_failed: 0, http_error: 0, timeout: 0, static_timeout: 0, other: 0 },
@@ -83,7 +86,9 @@ function readToday() {
     date,
     scanned: data.scanned || 0,
     clean: data.clean || 0,
+    incomplete: data.incomplete || 0,
     suspect: data.suspect || 0,
+    failedScans: runningCounts(data).errors, // `errors` also counts packages never scanned
     suspectByTier: {
       t1: (data.suspectByTier && data.suspectByTier.t1) || 0,
       t1a: (data.suspectByTier && data.suspectByTier.t1a) || 0,
@@ -207,7 +212,8 @@ function buildMonitorWindow(range) {
   for (let i = days - 1; i >= 0; i--) {
     const ms = todayMs - i * 24 * 60 * 60 * 1000;
     const dateStr = new Date(ms).toISOString().slice(0, 10);
-    byDay.push(dateIndex.get(dateStr) || emptyDayEntry(dateStr));
+    const day = dateIndex.get(dateStr);
+    byDay.push(day ? { ...day, suspect: storedCounts(day).suspect } : emptyDayEntry(dateStr));
   }
 
   return {
@@ -239,7 +245,7 @@ function buildMonitorAll() {
     allTime: {
       total_scanned: stats.total_scanned || 0,
       clean: stats.clean || 0,
-      suspect: stats.suspect || 0,
+      suspect: storedCounts(stats).suspect, // confirmed, unconfirmed and inconclusive ones included
       false_positive: stats.false_positive || 0,
       confirmed_malicious: stats.confirmed_malicious || 0,
       sandbox_inconclusive: stats.sandbox_inconclusive || 0,

@@ -641,6 +641,7 @@ if (command === 'version' || command === '--version' || command === '-v') {
   const wantDaily = options.includes('--daily');
   const wantJson = options.includes('--json');
 
+  const { storedCounts } = require('../src/monitor/scan-buckets.js');
   const data = loadScanStats();
 
   if (wantJson) {
@@ -658,26 +659,29 @@ if (command === 'version' || command === '--version' || command === '-v') {
     console.log('  Date         Scanned  Clean  Incomplete  Suspect  Errors  FP  Confirmed  FP Rate');
     console.log('  ' + '-'.repeat(80));
     for (const d of last7) {
+      const c = storedCounts(d);
       const fpRate = (d.fp_rate * 100).toFixed(1) + '%';
-      console.log(`  ${d.date}   ${String(d.scanned).padStart(5)}  ${String(d.clean).padStart(5)}  ${String(d.incomplete || 0).padStart(10)}  ${String(d.suspect).padStart(7)}  ${String(d.errors || 0).padStart(6)}  ${String(d.false_positive).padStart(2)}  ${String(d.confirmed).padStart(9)}  ${fpRate.padStart(7)}`);
+      console.log(`  ${d.date}   ${String(d.scanned).padStart(5)}  ${String(c.clean).padStart(5)}  ${String(c.incomplete).padStart(10)}  ${String(c.suspect).padStart(7)}  ${String(c.errors).padStart(6)}  ${String(d.false_positive).padStart(2)}  ${String(d.confirmed).padStart(9)}  ${fpRate.padStart(7)}`);
     }
     console.log('');
     process.exit(0);
   }
 
   // Default: global stats
-  const s = data.stats;
+  const s = data.stats, c = storedCounts(s);
   const globalDenom = s.false_positive + s.confirmed_malicious;
   const globalFpRate = globalDenom > 0 ? ((s.false_positive / globalDenom) * 100).toFixed(1) + '%' : 'N/A';
 
   console.log('\n  MUAD\'DIB Scan Stats\n');
   console.log(`  Total scanned:      ${s.total_scanned}`);
-  console.log(`  Clean:              ${s.clean}`);
-  console.log(`  Incomplete:         ${s.incomplete || 0}`);
-  console.log(`  Suspect:            ${s.suspect}`);
-  console.log(`  False positives:    ${s.false_positive}`);
-  console.log(`  Confirmed malicious: ${s.confirmed_malicious}`);
-  console.log(`  Errors:             ${s.errors || 0}`);
+  console.log(`  Clean:              ${c.clean}`);
+  console.log(`  Incomplete:         ${c.incomplete}`);
+  console.log(`  Suspect:            ${c.suspect}`);
+  console.log(`    confirmed by the sandbox:     ${c.sandbox.confirmed}`);
+  console.log(`    not confirmed by the sandbox: ${c.sandbox.unconfirmed}`);
+  console.log(`    sandbox without a verdict:    ${c.sandbox.inconclusive}`);
+  console.log(`  Errors:             ${c.errors}`);
+  if (c.unclassified) console.log(`  Not classified:     ${c.unclassified} (counted by an older version)`);
   console.log(`  FP rate:            ${globalFpRate}`);
   console.log('');
   process.exit(0);
