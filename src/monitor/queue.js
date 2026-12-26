@@ -108,7 +108,7 @@ const {
 const { getNpmLatestTarball, getPyPITarballUrl, isPrereleaseVersion } = require('./ingestion.js');
 const { setAside } = require('./pypi-release-retry.js');
 const { isNotServed, triesOf, versionLimit } = require('./npm-release-retry.js');
-const { createScanDocument, checksNotDone, isComplete, countIncomplete, countClean } = require('./scan-document.js');
+const { createScanDocument, checksNotDone, isComplete, countIncomplete, countClean, isTooLarge, countTooLarge } = require('./scan-document.js');
 const { keptDocuments } = require('./kept-documents.js');
 const { isTaken, scanOnce } = require('./scan-marks.js');
 const { enqueueScan, dequeueScan, shouldPullNewest } = require('./scan-queue.js');
@@ -838,7 +838,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
       console.log(`[MONITOR] SIZE_REJECT: ${name}@${version} — metadata size ${(metaSize / 1024 / 1024).toFixed(1)}MB exceeds ${(MAX_TARBALL_SIZE / 1024 / 1024).toFixed(0)}MB limit (skipped without download)`);
       stats.scanned++;
       stats.totalTimeMs += Date.now() - startTime;
-      return { scanFailed: 'archive too large', unclassified: true };
+      return countTooLarge({ name, version, ecosystem }, stats, updateScanStats);
     }
 
     // Pick the local filename extension from the URL so adm-zip / tar both
@@ -891,7 +891,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
       console.log(`[MONITOR] SKIP: ${name}@${version} — tarball too large (${(fileSize / 1024 / 1024).toFixed(1)}MB)`);
       stats.scanned++;
       stats.totalTimeMs += Date.now() - startTime;
-      return { scanFailed: 'archive too large', unclassified: true };
+      return countTooLarge({ name, version, ecosystem }, stats, updateScanStats);
     }
     // The publisher controls the archive, so an identity failure never stops the scan:
     // it is recorded, findings are kept, and the release cannot end up CLEAN.
@@ -1778,9 +1778,11 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
     if (err && err.code === 'SCAN_INTERRUPTED') throw err;
     // Not a scan: the caller tries again later or reports the release as not found.
     if (err && err.code === 'RELEASE_NOT_SERVED') throw err;
-    recordError(err, stats);
+    const tooLarge = isTooLarge(err);
+    if (!tooLarge) recordError(err, stats);
     stats.scanned++;
     stats.totalTimeMs += Date.now() - startTime;
+    if (tooLarge) return countTooLarge({ name, version, ecosystem }, stats, updateScanStats, err.message);
     // Per-worker resourceLimits breach: the worker died on ITS V8 cap
     // (ERR_WORKER_OUT_OF_MEMORY) instead of blowing the process RSS. Same
     // garde-fou as static_timeout: a package that OOMs the scanner must NOT
