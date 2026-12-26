@@ -109,6 +109,7 @@ const { getNpmLatestTarball, getPyPITarballUrl, isPrereleaseVersion } = require(
 const { setAside } = require('./pypi-release-retry.js');
 const { isNotServed, triesOf, versionLimit } = require('./npm-release-retry.js');
 const { createScanDocument, checksNotDone, isComplete, countIncomplete, countClean } = require('./scan-document.js');
+const { keptDocuments } = require('./kept-documents.js');
 const { isTaken, scanOnce } = require('./scan-marks.js');
 const { enqueueScan, dequeueScan, shouldPullNewest } = require('./scan-queue.js');
 const { admitBurstExtra, isEstablishedPackage } = require('./burst-extras.js');
@@ -2199,7 +2200,7 @@ async function resolveTarballAndScan(item, stats, dailyAlerts, recentlyScanned, 
     // Old persisted tasks can have an URL without its digest. Resolve the
     // requested release again, even if the old URL looks plausible.
     let npmInfo = item._npmInfo || null;
-    document = createScanDocument(item.name, { signal });
+    document = createScanDocument(item.name, { signal, kept: keptDocuments.take(item) });
     try {
       if (!item.tarballUrl || item.integrity === undefined) {
         const resolved = await getNpmLatestTarball(item.name, item.version, { ...versionLimit(item), document });

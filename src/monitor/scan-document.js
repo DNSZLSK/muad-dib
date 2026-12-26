@@ -69,8 +69,8 @@ function reasonOf(err) {
   return status ? 'http_' + status[1] : 'registry_error';
 }
 
-function createScanDocument(name, { signal = null, retryMs = RETRY_MS, now = Date.now } = {}) {
-  let loaded = null, loadedFor = null, metadata = null, withTemporal = false;
+function createScanDocument(name, { signal = null, kept = null, retryMs = RETRY_MS, now = Date.now } = {}) {
+  let loaded = kept && Promise.resolve(kept.data), loadedFor = kept && kept.version, metadata = null, withTemporal = false;
   const skipped = new Set();
 
   async function read(version) {
@@ -100,6 +100,11 @@ function createScanDocument(name, { signal = null, retryMs = RETRY_MS, now = Dat
     give(packument, version) { loadedFor = version; loaded = Promise.resolve(reduce(packument, version)); },
     /** It cannot be read: do not ask for it again. */
     lost(reason) { loadedFor = null; loaded = Promise.resolve(nothing(reason)); },
+    /** What this document holds, for the scan of the same release (kept-documents.js). Null without a history. */
+    async extract() {
+      const data = await loaded;
+      return data && !data.missing ? { version: loadedFor, data } : null;
+    },
     skip(check) { skipped.add(check); },
     notDone: () => [...skipped],
 

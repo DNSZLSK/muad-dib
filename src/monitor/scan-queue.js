@@ -290,7 +290,7 @@ function _isPriority(item) {
  */
 function dequeueScan(scanQueue, opts = {}) {
   const item = _dequeue(scanQueue, opts);
-  unregisterQueued(item);
+  unregisterQueued(item, { forScan: true });
   return item;
 }
 

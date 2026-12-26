@@ -53,7 +53,7 @@ const DRIVER = `
     suspectByTier: { t1: 0, t1a: 0, t1b: 0, t2: 0, t3: 0 }, lastReportTime: Date.now(), lastDailyReportDate: state.getParisDateString() };
   const scan = async (version, more = {}) => {
     requests.length = 0; const clean = stats.clean, queue = Array(reg.waiting || 0).fill({ name: 'other', version: '1.0.0', ecosystem: 'npm' });
-    await q.processQueueItem({ name: 'one-doc', version, ecosystem: 'npm', ...more }, stats, [], seen, new Map(), queue, false);
+    await q.processQueueItem(more.item || { name: 'one-doc', version, ecosystem: 'npm', ...more }, stats, [], seen, new Map(), queue, false);
     const e = state.loadScanLedger().filter(l => !version || l.version === version).at(-1) || {};
     const counted = state.loadScanStats(), day = counted.daily.at(-1) || {};
     let training = []; try { training = fs.readFileSync(path.join(dir, 'ml-training.jsonl'), 'utf8').trim().split('\\n').map(l => JSON.parse(l).label); } catch { /* nothing written */ }
@@ -61,6 +61,16 @@ const DRIVER = `
   };
   const said = []; const log = console.log; console.log = (...a) => { said.push(a.join(' ')); log(...a); };
   const atoOf = () => said.splice(0).some(l => l.includes('ATO SIGNAL'));
+  // Queued, read early, then taken by a worker.
+  const early = async change => {
+    const { enqueueScan, dequeueScan } = src('monitor/scan-queue'), item = { name: 'one-doc', version: '', ecosystem: 'npm' }, waiting = [];
+    process.env.MUADDIB_REALTIME_PREFETCH = '1'; requests.length = 0;
+    enqueueScan(waiting, item, stats);
+    await ingestion.realtimePrefetchHighRisk([item], stats);
+    const read = [...requests], { keptDocuments } = src('monitor/kept-documents'), kept = keptDocuments.size().items;
+    dequeueScan(waiting); change?.(item);
+    return { read, kept, scan: await scan(item.version, { item }), left: keptDocuments.size() };
+  };
   const resolved = v => ({ tarballUrl: manifest(v).dist.tarball, integrity: sha(v) });
   (async () => { const out = await (async () => { SCENARIO })(); console.log('CASES ' + JSON.stringify(out)); process.exit(0); })()
     .catch(e => { console.error(e); process.exit(1); });
@@ -92,6 +102,10 @@ const sorted = r => [...(r.notDone || [])].sort();
 module.exports = async function scanDocumentTests() {
   const scenarios = {
     once: `return [await scan('1.2.0'), await scan('1.1.0', resolved('1.1.0'))];`,
+    early: `reg.dependencies['1.2.0'] = { added: '1.0.0' }; return early();`,
+    notEarly: `reg.dependencies['1.2.0'] = { added: '1.0.0' }; return scan('');`,
+    earlyOther: `return early(item => Object.assign(item, { version: '1.1.0', _npmInfo: null }, resolved('1.1.0')));`,
+    earlyLarge: `reg.status = 'large'; return early();`,
     late: `reg.shown = ['1.0.0', '1.1.0']; return scan('1.2.0');`,
     unserved: `reg.shown = ['1.0.0', '1.1.0']; reg.alone = false; return scan('1.2.0');`,
     large: `reg.status = 'large'; return scan('1.2.0');`,
@@ -119,6 +133,85 @@ module.exports = async function scanDocumentTests() {
     }
     assert.deepEqual([rows[1].training, rows[1].counted], [['clean'], [[2, 0, 0], [2, 0, 0]]]);
   });
+  await check('a queued release read early is not read again by its scan, with the same result', 'early', r => {
+    assert.deepEqual([r.read, r.kept, r.scan.requests, r.left], [['document'], 1, ['worker packument'], { items: 0, bytes: 0 }]);
+    if (results.notEarly.error) throw results.notEarly.error;
+    assert.deepEqual({ ...r.scan, requests: null }, { ...results.notEarly.value, requests: null });
+    // The worker asks for the added dependency, seen in the document in both cases.
+    assert.deepEqual(results.notEarly.value.requests, ['document', 'worker packument']);
+  });
+  await check('a release read early under another version is read again', 'earlyOther', r =>
+    assert.deepEqual([r.kept, r.scan.version, r.scan.requests, r.left.items], [1, '1.1.0', ['document'], 0]));
+  await check('a document without a history is not kept', 'earlyLarge', r =>
+    assert.deepEqual([r.kept, r.scan.outcome], [0, 'incomplete']));
+
+  const { createKeeper, keptDocuments } = require('../../src/monitor/kept-documents.js');
+  const task = (name = 'kept', version = '1.0.0') => ({ name, version, ecosystem: 'npm' });
+  const extract = (text = 'x', version = '1.0.0') => ({ version, data: { text } });
+  await asyncTest('KEPT DOCUMENTS: an extract serves its own item once, for its version', async () => {
+    const k = createKeeper(), item = task(), twin = task();
+    assert.equal(k.keep(item, extract(), Date.now()), true);
+    assert.equal(k.take(twin), null);
+    assert.deepEqual(k.take(item), extract());
+    assert.equal(k.take(item), null);
+    k.keep(item, extract('x', '2.0.0'), Date.now());
+    assert.equal(k.take(item), null);
+    assert.deepEqual(k.size(), { items: 0, bytes: 0 });
+  });
+  await asyncTest('KEPT DOCUMENTS: five minutes from the request, then it is gone', async () => {
+    let now = 1e6; const k = createKeeper({ now: () => now }), a = task(), b = task();
+    k.keep(a, extract(), 1e6); k.keep(b, extract(), 1e6);
+    now += 299_999; assert.deepEqual(k.take(a), extract());
+    now += 1; assert.equal(k.take(b), null);
+    assert.equal(k.keep(a, extract(), 1e6), false);
+    const short = createKeeper({ maxAgeMs: 20 });
+    short.keep(a, extract(), Date.now());
+    await new Promise(r => setTimeout(r, 80));
+    assert.deepEqual(short.size(), { items: 0, bytes: 0 });
+  });
+  await asyncTest('KEPT DOCUMENTS: nothing is kept for an item whose scan started during the early read', async () => {
+    const ingestion = require('../../src/monitor/ingestion.js'), { enqueueScan, dequeueScan } = require('../../src/monitor/scan-queue.js');
+    const real = ingestion._deps.httpsGet, on = process.env.MUADDIB_REALTIME_PREFETCH;
+    const document = { name: 'kept', 'dist-tags': { latest: '1.0.0' }, time: { '1.0.0': '2026-01-01' },
+      versions: { '1.0.0': { dist: { tarball: 'https://registry.npmjs.org/kept/-/kept-1.0.0.tgz' } } } };
+    try {
+      process.env.MUADDIB_REALTIME_PREFETCH = '1';
+      for (const started of [false, true]) {
+        const queue = [], item = task('kept', '');
+        enqueueScan(queue, item, {});
+        ingestion._deps.httpsGet = async () => { if (started) dequeueScan(queue); return JSON.stringify(document); };
+        await ingestion.realtimePrefetchHighRisk([item], {});
+        assert.equal(keptDocuments.size().items, started ? 0 : 1);
+        if (!started) dequeueScan(queue);
+        keptDocuments.drop(item);
+      }
+    } finally {
+      ingestion._deps.httpsGet = real;
+      if (on === undefined) delete process.env.MUADDIB_REALTIME_PREFETCH; else process.env.MUADDIB_REALTIME_PREFETCH = on;
+    }
+  });
+  await asyncTest('KEPT DOCUMENTS: the total size has a fixed limit, in bytes', async () => {
+    const one = Buffer.byteLength(JSON.stringify(extract('é'.repeat(100)).data));
+    const k = createKeeper({ maxBytes: 2 * one }), items = [task(), task(), task()];
+    assert.deepEqual(items.map(i => k.keep(i, extract('é'.repeat(100)), Date.now())), [true, true, false]);
+    assert.deepEqual([k.size(), k.take(items[2])], [{ items: 2, bytes: 2 * one }, null]);
+    k.drop(items[0]);
+    assert.equal(k.keep(items[2], extract('é'.repeat(100)), Date.now()), true);
+  });
+  await asyncTest('KEPT DOCUMENTS: an item that leaves the queue without a scan loses its extract', async () => {
+    const { enqueueScan, evictFromScanQueueBulk } = require('../../src/monitor/scan-queue.js');
+    const spill = process.env.MUADDIB_QUEUE_SPILL; delete process.env.MUADDIB_QUEUE_SPILL;
+    try {
+      const queue = [], items = ['kept-a', 'kept-b', 'kept-c'].map(n => task(n));
+      for (const i of items) { enqueueScan(queue, i, {}, 3); keptDocuments.keep(i, extract(), Date.now()); }
+      assert.equal(keptDocuments.size().items, 3);
+      enqueueScan(queue, task('kept-d'), {}, 3);
+      assert.equal(keptDocuments.size().items, 2);
+      evictFromScanQueueBulk(queue, 0, 'test', () => {});
+      assert.deepEqual(keptDocuments.size(), { items: 0, bytes: 0 });
+    } finally { if (spill !== undefined) process.env.MUADDIB_QUEUE_SPILL = spill; }
+  });
+
   const incomplete = (r, requests, notDone) => {
     assert.deepEqual(r.requests, requests);
     assert.deepEqual([r.outcome, r.status, r.clean, r.errors], ['incomplete', 'INCONCLUSIVE', 0, 0]);
