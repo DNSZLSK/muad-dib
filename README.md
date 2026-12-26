@@ -343,7 +343,7 @@ Last measured **v2.11.48** (2026-05-26), **rules-only** (the ML classifier is in
 
 **What the ground-truth rows measure.** The 99 ground-truth samples (`tests/ground-truth/attacks.json`) are 16 synthetic fixtures, 69 reconstructions of documented attacks and 14 samples derived from real 2026 packages (2 of them marked as reconstructions). They are small (median 3 files and 2.6 KB, largest 81 KB) and were written alongside the rules that detect them. Replaying them shows that known attack shapes are still detected after a change: it is a non-regression suite, not a measure of detection on real published malware, which comes with dilution, decoy files, the file cap and realistic reachability. The Datadog row is measured on real samples; operational coverage against the GHSA malware feed is described in the Evaluation Methodology.
 
-**ML classifier: inactive.** An XGBoost model lives in `src/ml/` but is never wired into `muaddib scan`, and runs LOG-ONLY in the monitor since 2026-04-08 (the trained model collapsed, pending retrain). All numbers above are rules-only.
+**ML classifier: inactive.** An XGBoost model lives in `src/ml/` but no command calls it. All numbers above are rules-only.
 
 Full protocol, per-track history, the PyPI cap-35 caveat, operational (GHSA-denominated) coverage, and the ML retrain methodology: [Evaluation Methodology](docs/EVALUATION_METHODOLOGY.md).
 
@@ -379,7 +379,7 @@ npm test
 
 ### Testing
 
-- **<!--stat:tests-->4545<!--/stat:tests--> tests** across <!--stat:testFiles-->202<!--/stat:testFiles--> modular test files
+- **<!--stat:tests-->4545<!--/stat:tests--> tests** across <!--stat:testFiles-->203<!--/stat:testFiles--> modular test files
 - **56 fuzz tests** - Malformed inputs, ReDoS, unicode, binary
 - **Datadog 17K benchmark** - 14,587 confirmed malware samples (in-scope)
 - **Ground-truth replay** - non-regression suite of attack samples, mostly reconstructions (96 at v2.11.48: 95.74% at score >= 3, 88.30% at score >= 20, on 94 in-scope)

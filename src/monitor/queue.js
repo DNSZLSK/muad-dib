@@ -1334,77 +1334,15 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
         console.log(`[MONITOR] SUSPECT ${tierLabel}: ${name}@${version} (${counts.join(', ')})`);
         console.log(`[MONITOR] FINDINGS: ${name}@${version} → ${formatFindings(result)}`);
 
-        // ML Phase 2: classifier filter for T1 zone (score 20-34)
-        // Guard rails in classifyPackage() ensure HC types and high-score packages are never suppressed.
-        // Hoisted so trySendWebhook can use ML result to prevent suppression (p >= 0.90).
-        //
-        // DISABLED (2026-04-08): Model has collapsed — predicts p≈0.002 for ALL inputs (always "clean"),
-        // including clearly malicious patterns (lifecycle+exec+staged_payload). This suppresses real
-        // threats as ml_clean (false negatives). Disabled until model is retrained on corrected JSONL
-        // data with balanced labels. The classifier still runs in LOG-ONLY mode to collect data for
-        // retraining validation, but its prediction is never used for filtering.
-        //
-        // Guards added: ecosystem === 'npm' (PyPI has no npm registry metadata),
-        // npmRegistryMeta fallback fetch (ensure metadata is never null for ML features).
-        let mlResult = null;
         const riskScore = result.summary.riskScore || 0;
-        if ((tier === '1a' || tier === '1b') && riskScore >= 20 && riskScore < 35 && ecosystem === 'npm') {
+        // The metadata feeds the reputation factor below: retry a failed fetch here.
+        if ((tier === '1a' || tier === '1b') && riskScore >= 20 && riskScore < 35 && ecosystem === 'npm'
+            && !npmRegistryMeta && !document) {
           try {
-            const { classifyPackage, isModelAvailable } = require('../ml/classifier.js');
-            if (isModelAvailable()) {
-              // Defensive: ensure npmRegistryMeta is fetched (should already be from line ~420,
-              // but network failures can silently leave it null)
-              if (!npmRegistryMeta && !document) {
-                try {
-                  const { getPackageMetadata } = require('../scanner/npm-registry.js');
-                  npmRegistryMeta = await getPackageMetadata(name);
-                  if (!npmRegistryMeta) {
-                    console.warn(`[ML] Registry metadata unavailable for ${name} — ML features will be zero-filled`);
-                  }
-                } catch (fetchErr) {
-                  console.warn(`[ML] Registry metadata fetch failed for ${name}: ${fetchErr.message}`);
-                }
-              }
-              const enrichedMeta = { npmRegistryMeta, fileCountTotal, hasTests, unpackedSize: meta.unpackedSize, registryMeta: meta };
-              mlResult = classifyPackage(result, enrichedMeta);
-              // LOG-ONLY: record ML prediction for retraining data but do NOT filter.
-              // When model is retrained and validated, remove the 'true ||' guard below.
-              console.log(`[MONITOR] ML LOG-ONLY: ${name}@${version} (prediction=${mlResult.prediction}, p=${mlResult.probability}, score=${riskScore})`);
-              const ML_FILTER_ENABLED = false;
-              if (ML_FILTER_ENABLED && mlResult.prediction === 'clean') {
-                // DISABLED: model collapsed (p≈0.002 for all inputs). Re-enable after retrain.
-                console.log(`[MONITOR] ML CLEAN: ${name}@${version} (p=${mlResult.probability}, score=${riskScore})`);
-                stats.mlFiltered++;
-                stats.scanned++;
-                const elapsed = Date.now() - startTime;
-                stats.totalTimeMs += elapsed;
-                // Not a suspect any more (skip sandbox/webhook)
-                countClean(stats, result, updateScanStats);
-                recordTrainingSample(result, { name, version, ecosystem, label: 'ml_clean', tier, registryMeta: meta, unpackedSize: meta.unpackedSize, npmRegistryMeta, fileCountTotal, hasTests });
-                return { sandboxResult: null, unclassified: true, mlFiltered: true, tier };
-              }
-            }
-          } catch (err) {
-            // Non-fatal: ML failure must never block the scan pipeline
-            console.error(`[ML] Classifier error for ${name}@${version}: ${err.message}`);
-          }
-        }
-
-        // Shadow model: log-only prediction for ALL score >= 20 npm packages.
-        // Runs independently of classifyPackage — no effect on mlResult, webhooks,
-        // or any decisions. Collects shadow validation data for the retrained model.
-        if (riskScore >= 20 && ecosystem === 'npm') {
-          try {
-            const { isShadowModelAvailable, runShadowPrediction } = require('../ml/classifier.js');
-            if (isShadowModelAvailable()) {
-              const shadowMeta = { npmRegistryMeta, fileCountTotal, hasTests, unpackedSize: meta.unpackedSize, registryMeta: meta };
-              runShadowPrediction(result, shadowMeta, `${name}@${version}`, riskScore);
-            }
-          } catch (err) {
-            // Non-fatal: shadow failure must never block the pipeline
-            if (err.code !== 'MODULE_NOT_FOUND') {
-              console.error(`[ML-SHADOW] Error for ${name}@${version}: ${err.message}`);
-            }
+            const { getPackageMetadata } = require('../scanner/npm-registry.js');
+            npmRegistryMeta = await getPackageMetadata(name);
+          } catch (fetchErr) {
+            console.warn(`[MONITOR] Registry metadata fetch failed for ${name}: ${fetchErr.message}`);
           }
         }
 
@@ -1758,7 +1696,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
 
         // After the review: one ledger line per scan, with its final outcome.
         recordTrainingSample(result, { name, version, ecosystem, label: 'suspect', tier, sandboxResult, registryMeta: meta, unpackedSize: meta.unpackedSize, npmRegistryMeta, fileCountTotal, hasTests });
-        await trySendWebhook(name, version, ecosystem, adjustedResult, sandboxResult, mlResult, llmResult);
+        await trySendWebhook(name, version, ecosystem, adjustedResult, sandboxResult, llmResult);
         const staticScore = result.summary.riskScore || 0;
         const hasHCThreats = hasHighConfidenceThreat(result);
         const isDormant = sandboxResult && sandboxResult.score === 0 && (result.summary.riskScore || 0) >= 20;

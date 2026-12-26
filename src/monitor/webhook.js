@@ -114,7 +114,7 @@ function getWebhookThreshold(reputationFactor) {
   return 20;                                 // new/unknown — default bar
 }
 
-function shouldSendWebhook(result, sandboxResult, mlResult) {
+function shouldSendWebhook(result, sandboxResult) {
   if (!getWebhookUrl()) return false;
 
   const staticScore = (result && result.summary) ? (result.summary.riskScore || 0) : 0;
@@ -131,14 +131,7 @@ function shouldSendWebhook(result, sandboxResult, mlResult) {
   // Sandbox can miss time-bombs, env-specific, browser-only payloads.
   if (hasIOCMatch(result)) return true;
 
-  // 1b. ML malicious with high probability — prevent suppression.
-  // ML1 saw enough signals to classify as malicious (p >= 0.90).
-  // Sandbox clean doesn't disprove ML (time bombs, env checks, targeted).
-  // Guard: require ≥1 HIGH/CRITICAL finding. ALL-LOW = expert FP system overrides ML.
-  if (mlResult && mlResult.prediction !== 'clean' && mlResult.probability >= 0.90
-      && hasHighOrCritical(result)) return true;
-
-  // 1c. Stealth-exec + obfuscation compound — reputation-independent bypass.
+  // 1b. Stealth-exec + obfuscation compound — reputation-independent bypass.
   // A detached/silent background process shipped with obfuscator.io-mangled code
   // is the account-takeover / CI-supply-chain fingerprint. On an established
   // package the reputationFactor (0.1x) crushes the raw score below `threshold`
@@ -703,12 +696,9 @@ function buildAlertData(name, version, ecosystem, result, sandboxResult, llmResu
   return webhookData;
 }
 
-async function trySendWebhook(name, version, ecosystem, result, sandboxResult, mlResult, llmResult) {
-  if (!shouldSendWebhook(result, sandboxResult, mlResult)) {
-    if (mlResult && mlResult.prediction !== 'clean' && mlResult.probability >= 0.90
-        && !hasHighOrCritical(result)) {
-      console.log(`[MONITOR] ML DEFERRED (all LOW): ${name}@${version} (ML p=${mlResult.probability.toFixed(3)})`);
-    } else if (sandboxResult && sandboxResult.score === 0) {
+async function trySendWebhook(name, version, ecosystem, result, sandboxResult, llmResult) {
+  if (!shouldSendWebhook(result, sandboxResult)) {
+    if (sandboxResult && sandboxResult.score === 0) {
       console.log(`[MONITOR] SUPPRESSED (sandbox clean, low static): ${name}@${version}`);
     }
     return;
@@ -1358,19 +1348,6 @@ function buildDailyReportEmbed(stats, dailyAlerts, ledgerRollup) {
     trendsText = `${dScanned} scanned, ${dSuspect} suspects, ${dErrors} errors`;
   }
 
-  // --- ML stats ---
-  let mlText;
-  try {
-    const { isModelAvailable } = require('../ml/classifier.js');
-    if (isModelAvailable()) {
-      mlText = stats.mlFiltered > 0 ? `${stats.mlFiltered} filtered` : '0 filtered';
-    } else {
-      mlText = 'No model loaded';
-    }
-  } catch {
-    mlText = 'No model loaded';
-  }
-
   // --- LLM Detective stats ---
   let llmText;
   try {
@@ -1424,7 +1401,6 @@ function buildDailyReportEmbed(stats, dailyAlerts, ledgerRollup) {
         { name: 'Coverage', value: coverageText, inline: true },
         { name: 'Timeouts', value: timeoutText, inline: true },
         { name: 'vs Yesterday', value: trendsText, inline: false },
-        { name: 'ML', value: mlText, inline: true },
         { name: 'LLM Detective', value: llmText, inline: true },
         { name: 'Top Suspects', value: top3Text, inline: false }
       ],

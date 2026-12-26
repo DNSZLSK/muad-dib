@@ -28,13 +28,13 @@
 
 | Metric | Value |
 |--------|-------|
-| Tests | **<!--stat:tests-->4545<!--/stat:tests-->** across <!--stat:testFiles-->202<!--/stat:testFiles--> files |
+| Tests | **<!--stat:tests-->4545<!--/stat:tests-->** across <!--stat:testFiles-->203<!--/stat:testFiles--> files |
 | Rules | **<!--stat:rulesTotal-->281<!--/stat:rulesTotal-->** (<!--stat:rulesCore-->276<!--/stat:rulesCore--> RULES + <!--stat:rulesParanoid-->5<!--/stat:rulesParanoid--> PARANOID - v2.11.67/70 Phantom Gyp added PKG-023 + COMPOUND-017) |
 | Scanners | **<!--stat:scanners-->22<!--/stat:scanners--> isolated** (run in sequence) + 2 pre-analysis (module-graph, deobfuscate) + 1 async parser bootstrap (python-ast WASM) + 6 conditional/post-processing (paranoid, 3× temporal-*, reachability, phantom-gyp) + 1 metadata (npm-registry) |
 | TPR@3 (Ground Truth, v2.11.48 measure) | **95.74%** (90/94 in-scope) — full re-measurement on enriched GT |
 | TPR@20 (Ground Truth, v2.11.48 measure) | **88.30%** (83/94 in-scope) — **+3.1pp vs v2.11.47** via Track D `recon_exfil_direct_ip` compound (closes GT-095 gap, boosts GT-091/GT-092) |
 | FPR rules (Benign curated, v2.11.48 measure) | **1.10%** (6/545 scanned of 548) — **unchanged after Track D** (sameFile gate + public-IP-only filter prevent new FPs). Drop from 15.6% (v2.10.95) attributable to F1-F14 contextual caps. 6 remaining FPs are real: meteor, prisma, @prisma/client, drizzle-orm, scrypt, liquid |
-| FPR after ML T1 (offline replay, v2.11.48) | **1.10%** (6/545) — same as raw, classifier filters 0 additional. Not applied to `scan`; only `evaluate` runs it |
+| FPR after ML T1 (offline replay, v2.11.48) | **1.10%** (6/545) — same as raw, classifier filters 0 additional. No longer measured: no command runs the classifier |
 | FPR (Benign random, v2.11.48 measure) | **2.50%** (5/200) |
 | FPR PyPI (v2.11.48, first honest measurement) | **9.68%** (12/124 scanned of 132) — Track D fixed the downloader (was 82/132 biased at v2.11.47, 6.10%). All 12 FPs at score 25-35 = cap-PyPI-35 artifact (Track E target) |
 | ADR (Adversarial + Holdout, v2.11.48) | **96.26%** (103/107) |
@@ -66,7 +66,7 @@ src/
 │   ├── monorepo.js        # Lerna/pnpm-workspace/turbo detection (Sprint 1 MR-C2 fix)
 │   ├── trusted-dep-diff.js # Diff against trusted dep tarballs (opt-in)
 │   └── ...                # package, shell, typosquat, dependencies, hash, gh-actions
-├── ml/                    # ML classifier (T1 filter, Phase 2)
+├── ml/                    # Training records, ML classifier (not called)
 ├── rules/index.js         # 281 threat rules (276 RULES + 5 PARANOID, MITRE mapped)
 ├── response/playbooks.js  # Remediation playbooks
 ├── sandbox/               # Docker dynamic analysis

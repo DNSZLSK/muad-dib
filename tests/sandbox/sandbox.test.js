@@ -1738,7 +1738,7 @@ async function runSandboxTests() {
       const orig = console.log;
       console.log = (...a) => { logs.push(a.join(' ')); };
       try {
-        await wh.trySendWebhook('left-pad', '1.3.0', 'npm', result, r, null, null);
+        await wh.trySendWebhook('left-pad', '1.3.0', 'npm', result, r, null);
       } finally {
         console.log = orig;
         if (url !== undefined) process.env.MUADDIB_WEBHOOK_URL = url;

@@ -729,7 +729,7 @@ Each run uses `runSingleSandbox()` with a 60s timeout. Early exit on score >= 80
 | **TPR@3** (Ground Truth, v2.11.48) | **95.74%** (90/94 in-scope) | Ground-truth replay (non-regression; the samples are mostly reconstructions, median 3 files). **96 attack samples** (94 in-scope; 2 out-of-scope GT-005 colors / GT-009 faker, protestware with `min_threats=0`). Enrichment 2026-05-25: +22 samples (Track C synthetic for PYSRC/PYAST/AST-092/AICONF-004/PKG-022, Track A real tarballs from VPS archive, Track B reconstructions from `data/all-review-results.json`). 13 PyPI samples (was 0). |
 | **TPR@20** (Ground Truth, v2.11.48) | **88.30%** (83/94 in-scope) | Operational alert threshold = 20. **+3.1pp vs v2.11.47** — Track D `recon_exfil_direct_ip` compound (MUADDIB-COMPOUND-016, sameFile) closed GT-095 gap (risk 3→50) and `linux_fingerprint_exec` (AST-093) boosted GT-091/GT-092. 2 remaining `tpr3-only` samples by design (GT-072, GT-077). |
 | **FPR** (Benign curated, v2.11.48) | **1.10%** (6/545 scanned of 548) | **Unchanged after Track D** — the new compound + types created zero new FPs (sameFile gate + public-IP-only filter). Drop from 15.6% (v2.10.95) attributable to F1-F14 contextual FP caps (v2.10.97 → v2.11.31). 6 remaining FPs are real legit-pattern hits: meteor, prisma, @prisma/client, drizzle-orm, scrypt, liquid. |
-| **FPR after ML T1 (offline replay, v2.11.48)** | **1.10%** (6/545) | Same as raw — classifier filters 0 additional FPs in this run. **Not applied to `muaddib scan`**; only `evaluate` runs it. Kept as a reference for retrain validation. |
+| **FPR after ML T1 (offline replay, v2.11.48)** | **1.10%** (6/545) | Same as raw — classifier filters 0 additional FPs in this run. No longer measured: no command runs the classifier. |
 | **FPR** (Benign random, v2.11.48) | **2.50%** (5/200) | 200 random npm packages, stratified sampling. Down from 7.0% at v2.10.95. |
 | **FPR PyPI** (v2.11.48, first honest measurement) | **9.68%** (12/124 scanned of 132) | **Track D fixed the PyPI downloader** — removed `pip --no-binary :all:` (forced compile of wheel-only packages, timed out 38% of the time) + added `.whl` extraction via `extractArchive()`. Brought 42 previously-skipped giants (numpy/pandas/django/matplotlib/scikit-learn/...) into scope. All 12 FPs cluster at score 25-35: this is the cap-PyPI-35 artifact (Track E target), not new rule misfires. 8 residual fails are >500MB packages (torch, tensorflow, scipy, opencv-python, ansible, playwright) hitting the 30s `PACK_TIMEOUT_MS`. |
 | **ADR** (Adversarial + Holdout, v2.11.48) | **96.26%** (103/107) | 67 adversarial + 40 holdout. 107 available on disk. Global threshold=20. Stable vs v2.10.95. |
@@ -808,9 +808,9 @@ The Wild TPR of 92.5% reflects detection on in-scope packages only (those contai
 
 ## 16. ML Classifier — Status & Retrain (offline only; moved from README 2026-07-01)
 
-The XGBoost classifier (`src/ml/classifier.js`) is **not wired into `muaddib scan`** and has never affected an operator's scan result. In `muaddib monitor` it runs **LOG-ONLY since 2026-04-08** (`src/monitor/queue.js:1154`): the trained model collapsed — it predicts p≈0.002 for every input, including clearly malicious lifecycle+exec+staged-payload patterns — and was disabled pending retrain on balanced JSONL data. The published operational FPR/TPR are therefore **rules-only**.
+The XGBoost classifier (`src/ml/classifier.js`) is **not called by any command**: not by `muaddib scan`, not by `muaddib monitor`, not by `muaddib evaluate`. The published FPR/TPR are **rules-only**. The monitor still writes the training records.
 
-The numbers below come from offline `muaddib evaluate` replay against a frozen bench. They describe what the model *would* contribute if it worked, not what an operator gets today.
+The numbers below come from the former offline `muaddib evaluate` replay against a frozen bench. They are kept as history.
 
 | Metric (offline `evaluate` replay) | Result | Details |
 |--------|--------|---------|
@@ -818,7 +818,7 @@ The numbers below come from offline `muaddib evaluate` replay against a frozen b
 | ML TPR | 99.93% (2,918/2,920 holdout) | 377 confirmed_malicious via OSSF/GHSA/npm correlation |
 | FPR after ML T1 (v2.11.48) | 1.10% (6/545) | Classifier filters 0/6 raw FPs — never applied during real scans |
 
-**Retrain methodology (v2.10.51):** ground truth = 377 confirmed_malicious via auto-labeler (OSSF malicious-packages, GitHub Advisory Database, npm takedown correlation); dataset = 56,564 samples (14,602 malicious / 41,962 clean), stratified 80/20; grid search depth=4, estimators=300, lr=0.05, AUC-ROC=0.999, F1=0.960; 23 leaky/dead features removed. When a retrained model passes shadow validation, the LOG-ONLY guard at `src/monitor/queue.js:1187` is flipped and these numbers move back into the operational table.
+**Retrain methodology (v2.10.51):** ground truth = 377 confirmed_malicious via auto-labeler (OSSF malicious-packages, GitHub Advisory Database, npm takedown correlation); dataset = 56,564 samples (14,602 malicious / 41,962 clean), stratified 80/20; grid search depth=4, estimators=300, lr=0.05, AUC-ROC=0.999, F1=0.960; 23 leaky/dead features removed.
 
 ## 17. Operational Coverage (v2.11.67+) & Known Caveats (moved from README 2026-07-01)
 
