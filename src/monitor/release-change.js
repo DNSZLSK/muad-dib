@@ -122,12 +122,23 @@ function compareRelease(release, manifest, result) {
   return { reason, unchecked };
 }
 
-/** Compare a scanned release and keep the outcome with its result: `_alertReason`, and the check when it was not made. */
+/**
+ * Compare a scanned release and keep the outcome with its result: `_alertReason`, and the check when it
+ * was not made. Never throws: a failure here costs the comparison, not the scan and its other alerts.
+ */
 async function checkRelease(document, version, dir, result) {
   if (!document) return;
-  const { reason, unchecked } = compareRelease(await document.release(version), readManifest(dir), result);
-  if (reason) result._alertReason = reason;
-  if (unchecked) document.skip(`release_change:${unchecked}`);
+  let step = 'document_error';
+  try {
+    const release = await document.release(version);
+    step = 'comparison_error';
+    const { reason, unchecked } = compareRelease(release, readManifest(dir), result);
+    if (reason) result._alertReason = reason;
+    if (unchecked) document.skip(`release_change:${unchecked}`);
+  } catch (err) {
+    console.error(`[MONITOR] Release not compared (${step}): ${version}: ${err?.message}`);
+    document.skip(`release_change:${step}`);
+  }
 }
 
 /** A release with a reason to alert is a suspect, whatever its reputation left of the score. */

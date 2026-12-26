@@ -25,6 +25,9 @@ const CASES = {
   'quiet-no-document': { manifest: { dependencies: { 'dep-old': '^1.0.0' } }, old: {}, status: 503 },
   'quiet-old-removed': { manifest: { dependencies: { 'dep-old': '^1.0.0' } }, old: null, recent: { dependencies: { 'dep-old': '^1.0.0' } } },
   'quiet-known': { manifest: { dependencies: { 'dep-old': '^1.0.0' } }, old: { dependencies: { 'dep-old': '^1.0.0' } }, recent: { dependencies: { 'dep-old': '^1.0.0' } } },
+  'also-by-score-unread': { manifest: { ...HOOK, dependencies: { 'dep-fresh': '^1.0.0' } }, files: { 'setup.js': SETUP }, old: {}, young: true, broken: 'document' },
+  'new-command-uncompared': { manifest: HOOK, files: { 'setup.js': SETUP }, old: {}, broken: 'comparison' },
+  'quiet-uncompared': { manifest: {}, old: {}, broken: 'comparison' },
   'nothing-installed': { manifest: {}, old: {}, status: 503 }
 };
 
@@ -63,6 +66,14 @@ const DRIVER = `
   };
   require('node:https').request = () => { throw new Error('no network'); };
   globalThis.fetch = async () => new Response(JSON.stringify({ downloads: current.young ? 5 : 5e6, total: 2 }));
+  // A failure of the rule itself: its document cannot be read, or the comparison throws.
+  const documents = src('monitor/scan-document'), create = documents.createScanDocument;
+  documents.createScanDocument = (...args) => {
+    const document = create(...args), fail = () => { throw new Error('simulated failure'); };
+    if (current.broken === 'document') document.release = async () => fail();
+    if (current.broken === 'comparison') document.release = async () => ({ get reason() { return fail(); } });
+    return document;
+  };
   const state = src('monitor/state'), q = src('monitor/queue');
   const stats = { errorsByType: {}, scanned: 0, clean: 0, incomplete: 0, suspect: 0, totalTimeMs: 0, errors: 0,
     suspectByTier: { t1: 0, t1a: 0, t1b: 0, t2: 0, t3: 0 }, lastReportTime: Date.now(), lastDailyReportDate: state.getParisDateString() };
@@ -151,7 +162,18 @@ async function runReleaseChangeMonitorTests() {
         for (const k of [line.alertReason, ...(line.notDone || []).filter(n => n.startsWith('release_change:'))]) if (k) day[k] = (day[k] || 0) + 1;
       }
       const total = Object.values(days).reduce((a, d) => { for (const [k, n] of Object.entries(d)) a[k] = (a[k] || 0) + n; return a; }, {});
-      assert.deepEqual(total, { new_install_command: 4, suspect_new_dependency: 1, 'release_change:http_503': 1, 'release_change:old_versions_missing': 1 });
+      assert.deepEqual(total, { new_install_command: 4, suspect_new_dependency: 1, 'release_change:http_503': 1, 'release_change:old_versions_missing': 1,
+        'release_change:document_error': 1, 'release_change:comparison_error': 2 });
+    });
+    await asyncTest('RELEASE CHANGE MONITOR: a failure of the rule leaves the scan and the alert of the score as they are', async () => {
+      const r = seen('also-by-score-unread'), whole = seen('also-by-score');
+      assert.deepEqual([r.sent.length, r.outcome, r.score, r.types], [1, 'suspect', whole.score, whole.types], JSON.stringify(r));
+      assert.deepEqual([r.reason, r.notDone.includes('release_change:document_error')], [undefined, true]);
+    });
+    await asyncTest('RELEASE CHANGE MONITOR: a comparison that throws is written down, and the scan is not clean', async () => {
+      const suspect = seen('new-command-uncompared'), quiet = seen('quiet-uncompared');
+      assert.deepEqual([suspect.outcome, suspect.before, suspect.notDone], ['suspect', seen('new-command').before, ['release_change:comparison_error']], JSON.stringify(suspect));
+      assert.deepEqual([quiet.outcome, quiet.status, quiet.notDone], ['incomplete', 'INCONCLUSIVE', ['release_change:comparison_error']], JSON.stringify(quiet));
     });
     await asyncTest('RELEASE CHANGE MONITOR: a release that installs nothing has nothing to compare', async () =>
       assert.ok(!seen('nothing-installed').notDone.some(n => n.startsWith('release_change')), JSON.stringify(out['nothing-installed'])));
