@@ -145,6 +145,7 @@ async function fetchAllGhsaMalware(ecosystem, opts = {}) {
     for (const adv of json) rows.push(...parseAdvisory(adv, [ecosystem]));
     pathName = _nextLink(headers && headers.link);
   }
+  rows.truncated = Boolean(pathName); // stopped by maxPages, the list goes on
   return rows;
 }
 

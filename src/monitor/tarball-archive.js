@@ -198,6 +198,7 @@ async function archiveSuspectTarball(packageName, version, tarballUrl, scanResul
     const metadata = {
       package: packageName,
       version,
+      ecosystem: scanResult.ecosystem || null,
       timestamp: new Date().toISOString(),
       score: scanResult.score || 0,
       priority: scanResult.priority || null,
@@ -219,6 +220,7 @@ async function archiveSuspectTarball(packageName, version, tarballUrl, scanResul
   const metadata = {
     package: packageName,
     version,
+    ecosystem: scanResult.ecosystem || null,
     timestamp: new Date().toISOString(),
     score: scanResult.score || 0,
     priority: scanResult.priority || null,

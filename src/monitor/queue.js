@@ -1418,6 +1418,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
           evalCapture.suspectKeepsTarball = riskScore >= getArchiveTgzMinScore();
           archiveSuspectTarball(name, version, tarballUrl, {
             score: riskScore,
+            ecosystem,
             priority: tierLabel,
             rulesTriggered: (result.threats || []).map(t => t.ruleId || t.type).filter(Boolean),
             llmVerdict: null // LLM runs after this point; updated by webhook if needed

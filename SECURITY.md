@@ -537,7 +537,7 @@ MUAD'DIB includes a ground-truth dataset of **96 supply-chain attack samples** a
 
 Run `muaddib evaluate` to re-measure at any time.
 
-**Operational coverage (v2.11.73+):** beyond the static ground-truth TPR above, `scripts/coverage-audit.js` (Phase 5) computes an honest **operational TPR** by joining the GitHub Advisory Database malware denominator (`data/ghsa-malware.jsonl`, refreshed by the active GHSA poller every ~15 min) against real scan-ledger outcomes and the tarball archive (`classifyCoverage()`: alerted / scannedClean / dropped / neverSeen). This GHSA-denominated rate is the true production detection rate. It is distinct from the ledger `alertRate` (an operational throughput signal, NOT TPR). It runs daily on the VPS via `muaddib-coverage-audit.timer` (05:00 UTC), surfacing `scannedClean` misses as human-gated ground-truth candidates (`data/gt-proposals.json`).
+**Operational coverage (v2.11.73+):** beyond the static ground-truth TPR above, `scripts/coverage-audit.js` compares the packages named by GitHub malware advisories with what the monitor recorded. Its **operational TPR** counts only the packages alerted before their advisory; every other case has its own class, and the classes add up to the total (ARCHITECTURE.md, Operational Coverage Audit). It is distinct from the ledger `alertRate` (an operational throughput signal, NOT TPR). It runs daily on the VPS via `muaddib-coverage-audit.timer` (05:00 UTC), proposing `scannedClean` misses for the ground truth (`data/gt-proposals.json`), reviewed by hand.
 
 ## Evaluation Methodology Caveats (v2.11.48)
 

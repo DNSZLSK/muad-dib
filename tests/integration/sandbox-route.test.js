@@ -44,7 +44,7 @@ function runSandboxRouteTests() {
       fs.writeFileSync(workerPath, `require('worker_threads').parentPort.postMessage({type:'result',data:${JSON.stringify(data)}});`);
       const driver = `
         const fs = require('fs'), path = require('path');
-        require(${src('monitor/tarball-archive.js')}).archiveSuspectTarball = async () => false;
+        require(${src('monitor/tarball-archive.js')}).archiveSuspectTarball = async (n, v, u, r) => { console.log('ARCHIVED ' + r.ecosystem); return false; };
         const sb = require(${src('sandbox/index.js')});
         sb.runSandbox = async () => { console.log('SANDBOX RAN'); return { score: 0, severity: 'CLEAN', findings: [], all_runs: [{}] }; };
         const state = require(${src('monitor/state.js')});
@@ -79,6 +79,7 @@ function runSandboxRouteTests() {
     const out = scan('py-route', 'pypi', true);
     assert(out.includes('SUSPECT T1b:'), 'must exercise T1b: ' + out.slice(-400));
     assert(/SANDBOX N\/A \(pypi/.test(out) && !/no Docker/.test(out), out.slice(-600));
+    assert(out.includes('ARCHIVED pypi'), out.slice(-600));
     assert(out.includes('DEFERRED []') && out.includes('"na":1') && !out.includes('SANDBOX RAN'), out.slice(-400));
   });
 
@@ -86,6 +87,7 @@ function runSandboxRouteTests() {
     const out = scan('npm-route', 'npm', false);
     assert(out.includes('SUSPECT T1b:'), 'must exercise T1b: ' + out.slice(-400));
     assert(!/SKIPPED|no Docker/.test(out) && /SANDBOX DEFERRED \(T1b, sandbox unavailable/.test(out), out.slice(-600));
+    assert(out.includes('ARCHIVED npm'), out.slice(-600));
     assert(out.includes('DEFERRED ["npm-route"]') && out.includes('"deferred":1'), out.slice(-400));
   });
 }
