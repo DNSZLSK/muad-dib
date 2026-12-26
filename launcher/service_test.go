@@ -92,19 +92,26 @@ func TestSocket(t *testing.T) {
 	}
 	// The completed run keeps its slot until the client closes.
 	c.Close()
-	for end := time.Now().Add(3 * time.Second); len(slots) == 0 && time.Now().Before(end); {
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitFor(t, "slot of the completed run", func() bool { return len(slots) == 1 })
 	for _, reason := range []string{"IMAGE", "RUNTIME", "SOURCE", "OUTPUT_LIMIT", "ENGINE", "CLEANUP"} {
 		f := func(context.Context, request, map[string]string, string, *header) ([]byte, []byte, string) {
 			return nil, nil, reason
 		}
-		if h := call(t, client(t, f), good); h.Reason != reason || h.Status == "completed" {
+		c := client(t, f)
+		if h := call(t, c, good); h.Reason != reason || h.Status == "completed" {
 			t.Fatal(h)
 		}
-	}
-	if len(slots) != 0 {
-		t.Fatal("lost quarantine")
+		// The answer comes before the slot is given back or kept aside; the launcher closes after.
+		if _, e := io.Copy(io.Discard, c); e != nil {
+			t.Fatal(reason, e)
+		}
+		want := 1
+		if reason == "CLEANUP" {
+			want = 0
+		}
+		if len(slots) != want {
+			t.Fatal(reason, "slots:", len(slots))
+		}
 	}
 }
 func TestDisconnect(t *testing.T) {
