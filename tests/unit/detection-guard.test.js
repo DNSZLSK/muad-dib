@@ -314,6 +314,29 @@ async function runDetectionGuardTests() {
     assert(!merge(out, [{ k: 'p@1.0.0', id: 'MAL-1' }], [])[0].withdrawn, 'a restored advisory brings it back');
   });
 
+  // The guard also runs older versions of the code, which may keep a result by path.
+  test('GUARD WORKER: one directory per package, removed after its scan', () => {
+    if (process.platform === 'win32') skipTest('the worker runs on Linux');
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'muaddib-guard-dir-'));
+    const file = (name, text) => { fs.mkdirSync(path.dirname(path.join(home, name)), { recursive: true }); fs.writeFileSync(path.join(home, name), text); return path.join(home, name); };
+    try {
+      file('code/src/monitor/classify.js', 'exports.isSuspectClassification = () => ({ suspect: false, tier: null });');
+      file('code/src/index.js', 'exports.run = async dir => ({ summary: { riskScore: 0 }, threats: [{ type: dir }] });');
+      file('pack/package/package.json', '{}');
+      fs.mkdirSync(path.join(home, 'tmp'));
+      spawnSync('tar', ['-czf', 'a.tgz', '-C', 'pack', 'package'], { cwd: home });
+      const archive = path.join(home, 'a.tgz'), out = path.join(home, 'out.jsonl');
+      const sha256 = crypto.createHash('sha256').update(fs.readFileSync(archive)).digest('hex');
+      const job = file('job.json', JSON.stringify({ items: ['a@1', 'b@1'].map(k => ({ k, name: k[0], version: '1', ecosystem: 'npm', sha256, archive })) }));
+      spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'detection-guard', 'worker.js'), path.join(home, 'code'), job, out, path.join(home, 'tmp'), '0'], { cwd: home });
+      const rows = fs.readFileSync(out, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+      const dirs = rows.map(r => r.types && r.types[0]);
+      assert(dirs.length === 2 && dirs[0] && dirs[1] && dirs[0] !== dirs[1], 'directories: ' + JSON.stringify(rows));
+      const left = fs.readdirSync(path.join(home, 'tmp')).filter(f => !f.startsWith('claim-'));
+      assert(!left.length, 'left behind: ' + left);
+    } finally { cleanupTemp(home); }
+  });
+
   // The workers need Linux with user namespaces, like the guard itself.
   const runnable = process.platform === 'linux' && spawnSync('unshare', ['-rn', 'true']).status === 0;
   const HANG = 'for (;;) {}';

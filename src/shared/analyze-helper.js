@@ -55,6 +55,11 @@ function executedFiles(targetPath) {
   return rel;
 }
 
+/** The list belongs to one scan: the same directory can hold other files at the next one. */
+function clearExecutedFiles() {
+  _executedCache = { target: null, rel: new Set() };
+}
+
 // Files run by an install hook (preinstall, install, postinstall), and what they require or
 // spawn, are analyzed even in a directory the JavaScript walk excludes (dist/, build/, out/,
 // output/). Only install hooks seed this set: main/bin/exports targets in those directories
@@ -231,4 +236,4 @@ function analyzeWithDeobfuscation(targetPath, analyzeFileFn, options = {}) {
   return threats;
 }
 
-module.exports = { analyzeWithDeobfuscation, executedFiles, budgetOrder };
+module.exports = { analyzeWithDeobfuscation, executedFiles, clearExecutedFiles, budgetOrder };
