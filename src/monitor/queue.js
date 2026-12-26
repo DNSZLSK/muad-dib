@@ -236,11 +236,11 @@ const INLINE_EXTRACT_MAX_BYTES = (parseInt(process.env.MUADDIB_INLINE_EXTRACT_MB
 // the (default 0) inline window; the tiny inline path stays available for operators.
 // Resolves to the extraction report ({ dir, partial, ... }): a partial tar extraction is
 // scanned, not dropped (partial-extraction evasion, 2026-11-14).
-function extractGated(archivePath, destDir, compressedSize) {
+function extractGated(archivePath, destDir, compressedSize, ecosystem) {
   if (compressedSize > INLINE_EXTRACT_MAX_BYTES) {
-    return extractInPool(archivePath, destDir, { detailed: true });
+    return extractInPool(archivePath, destDir, { detailed: true, ecosystem });
   }
-  return Promise.resolve(extractArchiveDetailed(archivePath, destDir));
+  return Promise.resolve(extractArchiveDetailed(archivePath, destDir, { ecosystem }));
 }
 
 // First-publish sandbox: max pending sandbox items before deferring first-publish clean scans
@@ -952,7 +952,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
         let bypassQuickScan = false;
         try {
           const _crumb = beginOp('extract:quickscan', { name, version, unpackedSizeMb: Math.round(unpackedSize / 1024 / 1024) });
-          try { extractReport = await extractGated(tgzPath, tmpDir, fileSize); } finally { endOp(_crumb); }
+          try { extractReport = await extractGated(tgzPath, tmpDir, fileSize, ecosystem); } finally { endOp(_crumb); }
           extractedDir = extractReport.dir;
           checkIdentity(extractedDir);
 
@@ -1002,7 +1002,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
 
     if (!extractedDir) {
       const _crumb = beginOp('extract:prework', { name, version, unpackedSizeMb: Math.round((meta.unpackedSize || 0) / 1024 / 1024) });
-      try { extractReport = await extractGated(tgzPath, tmpDir, fileSize); } finally { endOp(_crumb); }
+      try { extractReport = await extractGated(tgzPath, tmpDir, fileSize, ecosystem); } finally { endOp(_crumb); }
       extractedDir = extractReport.dir;
       checkIdentity(extractedDir);
     }

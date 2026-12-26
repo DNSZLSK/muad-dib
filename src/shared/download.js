@@ -342,6 +342,13 @@ function _extractTarGzImpl(tgzPath, destDir) {
   };
 }
 
+/** The same report on the files npm would install (npm-layout.js). */
+function _asInstalledByNpm(report, archivePath, destDir) {
+  const { dir, problem } = require('./npm-layout.js').npmLayout(archivePath, destDir);
+  const seen = dir ? { ...report, dir } : report;
+  return problem && !seen.partial ? { ...seen, partial: true, tarError: problem, hostileMembers: [] } : seen;
+}
+
 function _hasAnyEntry(dir) {
   try { return fs.readdirSync(dir).length > 0; } catch { return false; }
 }
@@ -434,6 +441,7 @@ function extractArchive(archivePath, destDir, options = {}) {
 /**
  * Same as extractArchive, but returns the extraction report so the caller can scan a
  * partial extraction and attach its findings (see extractionFindings).
+ * With `options.ecosystem` 'npm', `dir` holds the files npm installs (npm-layout.js).
  * Zip archives keep the all-or-nothing refusal: pip refuses to install a wheel with an
  * escaping entry, so a refused wheel is not an installable evasion.
  *
@@ -443,7 +451,10 @@ function extractArchive(archivePath, destDir, options = {}) {
  */
 function extractArchiveDetailed(archivePath, destDir, options = {}) {
   const format = options.format || detectArchiveFormat(archivePath);
-  if (format === 'targz') return _extractTarGzImpl(archivePath, destDir);
+  if (format === 'targz') {
+    const report = _extractTarGzImpl(archivePath, destDir);
+    return options.ecosystem === 'npm' ? _asInstalledByNpm(report, archivePath, destDir) : report;
+  }
   if (format === 'zip') return { dir: _extractZipImpl(archivePath, destDir), partial: false };
   throw new Error(`Unsupported archive format for ${path.basename(archivePath)}`);
 }
@@ -527,7 +538,7 @@ function extractArchiveOffThread(archivePath, destDir, options = {}) {
  * import it by name. New code should call extractArchive instead.
  */
 function extractTarGz(tgzPath, destDir) {
-  return _extractTarGzImpl(tgzPath, destDir).dir;
+  return extractArchiveDetailed(tgzPath, destDir, { format: 'targz', ecosystem: 'npm' }).dir;
 }
 
 /**

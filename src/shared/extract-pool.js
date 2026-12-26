@@ -154,7 +154,7 @@ function _assign(entry, job) {
     _dispatch();
   }, JOB_TIMEOUT_MS);
   if (job.timer && typeof job.timer.unref === 'function') job.timer.unref();
-  entry.worker.postMessage({ id: job.id, archivePath: job.archivePath, destDir: job.destDir, format: job.format });
+  entry.worker.postMessage({ id: job.id, archivePath: job.archivePath, destDir: job.destDir, format: job.format, ecosystem: job.ecosystem });
 }
 
 function _dispatch() {
@@ -194,6 +194,7 @@ function extractInPool(archivePath, destDir, options = {}) {
       archivePath,
       destDir,
       format: (options && options.format) || null,
+      ecosystem: (options && options.ecosystem) || null,
       detailed: !!(options && options.detailed),
       resolve,
       reject,

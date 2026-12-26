@@ -186,6 +186,8 @@ const { runMonitorMemoryTests } = require('./integration/monitor-memory.test');
 const { runMonitorPreResolveTests } = require('./integration/monitor-pre-resolve.test');
 const { runNoModelDecisionTests } = require('./integration/no-model-decision.test');
 const { runReleaseChangeTests } = require('./unit/release-change.test');
+const { runPackageManifestTests } = require('./unit/package-manifest.test');
+const { runNpmLayoutTests } = require('./unit/npm-layout.test');
 const { runReleaseChangeMonitorTests } = require('./integration/release-change-monitor.test');
 const { runTriageTests } = require('./integration/triage.test');
 const { runTriageAddedDependencyTests } = require('./integration/triage-added-dependency.test');
@@ -303,6 +305,8 @@ runMain(async () => {
   await timed('monitor-pre-resolve', runMonitorPreResolveTests);
   await timed('no-model-decision', runNoModelDecisionTests);
   await timed('release-change', runReleaseChangeTests);
+  await timed('package-manifest', runPackageManifestTests);
+  await timed('npm-layout', runNpmLayoutTests);
   await timed('release-change-monitor', runReleaseChangeMonitorTests);
   await timed('triage', runTriageTests);
   await timed('triage-added-dependency', runTriageAddedDependencyTests);
