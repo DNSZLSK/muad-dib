@@ -120,6 +120,15 @@ Never skip documentation updates when publishing a new version.
 - Never commit directly to master
 - Do not create commits automatically — the user handles commits manually
 
+### Public text: PR descriptions, CHANGELOG entries, commit messages
+
+The repository is public and is not a logbook. Write what changes and why, nothing else.
+
+- **PR description:** one sentence, then 3 or 4 bullets at most. Add "Depends on #N" when needed.
+- **CHANGELOG entry:** 2 or 3 short sentences.
+- **Never in public text:** measurements, test tallies, limits, reasoning, attacker analysis, next steps. They go to the private notes.
+- Applies to every PR, including those that touch detection. Reread the text before each push and cut what does not fit.
+
 ### Pre-push checklist (mirrors the CI `test` job gate)
 
 Run `npm run ci:local` before every push. It replays the exact PR gate from `.github/workflows/scan.yml` in order:
