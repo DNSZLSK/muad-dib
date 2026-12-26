@@ -183,6 +183,7 @@ const { runEscalationTests } = require('./integration/escalation.test');
 const { runSandboxRouteTests } = require('./integration/sandbox-route.test');
 const { runMonitorMemoryTests } = require('./integration/monitor-memory.test');
 const { runMonitorPreResolveTests } = require('./integration/monitor-pre-resolve.test');
+const { runNoModelDecisionTests } = require('./integration/no-model-decision.test');
 const { runTriageTests } = require('./integration/triage.test');
 const { runTriageAddedDependencyTests } = require('./integration/triage-added-dependency.test');
 const { runTriageGtTests } = require('./integration/triage-gt.test');
@@ -297,6 +298,7 @@ runMain(async () => {
   await timed('mem-trend-instrumentation', runMemTrendInstrumentationTests);
   await timed('restart-tracking', runRestartTrackingTests);
   await timed('monitor-pre-resolve', runMonitorPreResolveTests);
+  await timed('no-model-decision', runNoModelDecisionTests);
   await timed('triage', runTriageTests);
   await timed('triage-added-dependency', runTriageAddedDependencyTests);
   await timed('triage-gt', runTriageGtTests);

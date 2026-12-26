@@ -715,9 +715,7 @@ MUAD'DIB 2.12.5 Scanner
 |   +-- 41 issues remédiées (14 CRITICAL, 18 HIGH, 9 MEDIUM)
 |
 +-- ML Classifier (v2.10.0-v2.10.5) — INACTIF depuis 2026-04-08
-|   +-- Jamais appele par `muaddib scan` (rules + FP caps uniquement)
-|   +-- `muaddib monitor` : LOG-ONLY (modele collapse, p≈0.002 pour tout input)
-|   +-- `muaddib evaluate` : seule commande qui execute encore le filtre (replay offline)
+|   +-- Appele par aucune commande (rules + FP caps uniquement)
 |   +-- Historique: ML1 XGBoost (P=0.978/R=0.933) + ML2 Bundler (P=0.992/R=1.000)
 |
 +-- Webhook Triage P1/P2/P3 (v2.10.5)
@@ -798,7 +796,7 @@ Voir [Evaluation Methodology](docs/EVALUATION_METHODOLOGY.md#14-datadog-17k-benc
 - **ADR** (Adversarial Detection Rate) : taux de detection sur 107 samples malveillants evasifs — 67 adversariaux (7 vagues red team) + 40 holdouts (4 batches de 10). 107 disponibles sur disque, seuil global=20.
 - **Holdout** (pre-tuning) : taux de detection sur 10 samples jamais vus avec regles gelees (mesure de generalisation)
 
-Datasets : 14 587 samples Datadog in-scope, 548 npm curated + 200 npm random + 132 PyPI packages benins, 107 samples adversariaux/holdout, **96 attaques ground-truth** (94 in-scope + 2 hors-scope : GT-005 colors, GT-009 faker, protestware min_threats=0; 13 samples PyPI added 2026-05-25). **<!--stat:tests-->4545<!--/stat:tests--> tests**, <!--stat:testFiles-->202<!--/stat:testFiles--> fichiers.
+Datasets : 14 587 samples Datadog in-scope, 548 npm curated + 200 npm random + 132 PyPI packages benins, 107 samples adversariaux/holdout, **96 attaques ground-truth** (94 in-scope + 2 hors-scope : GT-005 colors, GT-009 faker, protestware min_threats=0; 13 samples PyPI added 2026-05-25). **<!--stat:tests-->4545<!--/stat:tests--> tests**, <!--stat:testFiles-->203<!--/stat:testFiles--> fichiers.
 
 Voir [Evaluation Methodology](docs/EVALUATION_METHODOLOGY.md) pour le protocole experimental complet.
 
@@ -813,7 +811,7 @@ Ce TPR operationnel ne porte que sur les packages ayant un avis malware GitHub :
 
 ### ML Classifier — R&D, actuellement inactif
 
-> **Statut (2026-04-08 → present) :** Le classifier XGBoost (`src/ml/classifier.js`) n'est **pas cable dans `muaddib scan`** du tout, et dans `muaddib monitor` il tourne en mode **LOG-ONLY** depuis 2026-04-08 — le modele entraine a collapse (predit p≈0.002 pour tout input, y compris des patterns clairement malveillants lifecycle+exec+staged_payload) et a ete desactive en attendant un re-entrainement sur des donnees JSONL balancees. Les metriques ci-dessous viennent du replay `muaddib evaluate` sur un bench fige. Elles decrivent ce que le modele *apporterait* s'il fonctionnait, **pas** ce qu'un operateur obtient aujourd'hui.
+> **Statut :** aucune commande n'appelle le classifier XGBoost (`src/ml/classifier.js`) : ni `muaddib scan`, ni `muaddib monitor`, ni `muaddib evaluate`. Les metriques ci-dessous viennent de l'ancien replay `muaddib evaluate` et sont gardees comme historique.
 
 | Metrique (replay `evaluate` offline) | Resultat | Details |
 |--------|--------|---------|
@@ -826,8 +824,6 @@ Ce TPR operationnel ne porte que sur les packages ayant un avis malware GitHub :
 > - Dataset : 56 564 samples (14 602 malveillants, 41 962 propres). Split stratifie 80/20
 > - Grid search : depth=4, estimators=300, lr=0.05. AUC-ROC=0.999, F1=0.960
 > - Filtre features leaky : 23 features mortes/leaky retirees (proxies d'identite de source)
->
-> Le modele shadow continue de logger des predictions dans `muaddib monitor` pour la validation de retraining. Quand le prochain modele passe la validation shadow, le guard LOG-ONLY dans `src/monitor/queue.js:660` sera retire et les metriques ci-dessus reviendront dans le tableau operationnel.
 
 ---
 
@@ -861,7 +857,7 @@ npm test
 
 ### Tests
 
-- **<!--stat:tests-->4545<!--/stat:tests--> tests unitaires/integration** sur <!--stat:testFiles-->202<!--/stat:testFiles--> fichiers modulaires via [Codecov](https://codecov.io/gh/DNSZLSK/muad-dib)
+- **<!--stat:tests-->4545<!--/stat:tests--> tests unitaires/integration** sur <!--stat:testFiles-->203<!--/stat:testFiles--> fichiers modulaires via [Codecov](https://codecov.io/gh/DNSZLSK/muad-dib)
 - **56 tests de fuzzing** - YAML malforme, JSON invalide, fichiers binaires, ReDoS, unicode, inputs 10MB
 - **Benchmark Datadog 17K** - 14 587 packages malveillants in-scope, 92.8% Wild TPR (13 538/14 587 in-scope, 3 335 hors scope sans JS). compromised_lib 97.8%, malicious_intent 92.1%
 - **107 samples adversariaux/holdout** - 67 adversariaux + 40 holdouts, 103/107 taux de detection sur samples disponibles (96.3% ADR, seuil global=20)

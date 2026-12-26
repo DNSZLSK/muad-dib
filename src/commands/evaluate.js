@@ -49,8 +49,6 @@ const CACHE_DIR = path.join(ROOT, '.muaddib-cache', 'benign-tarballs');
 const RANDOM_CACHE_DIR = path.join(ROOT, '.muaddib-cache', 'benign-random-tarballs');
 const PYPI_CACHE_DIR = path.join(ROOT, '.muaddib-cache', 'benign-pypi');
 const SCAN_CACHE_FILE = path.join(ROOT, '.muaddib-cache', 'evaluate-scan-cache.json');
-const REGISTRY_CACHE_FILE = path.join(ROOT, '.muaddib-cache', 'eval-registry-cache.json');
-const REGISTRY_CACHE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const HOLDOUT_DIRS = [
   path.join(ROOT, 'datasets', 'holdout-v2'),
   path.join(ROOT, 'datasets', 'holdout-v3'),
@@ -174,86 +172,6 @@ function setCachedResult(dir, result) {
 }
 
 // =========================================================================
-// npm registry metadata cache — provides ML features (age, downloads, size, versions)
-// Fetched once, cached 30 days. Only queried for packages in the ML T1 zone.
-// =========================================================================
-
-let _registryCache = {};
-
-function loadRegistryCache() {
-  try {
-    if (fs.existsSync(REGISTRY_CACHE_FILE)) {
-      _registryCache = JSON.parse(fs.readFileSync(REGISTRY_CACHE_FILE, 'utf8'));
-    }
-  } catch { _registryCache = {}; }
-}
-
-function saveRegistryCache() {
-  try {
-    fs.mkdirSync(path.dirname(REGISTRY_CACHE_FILE), { recursive: true });
-    fs.writeFileSync(REGISTRY_CACHE_FILE, JSON.stringify(_registryCache));
-  } catch { /* best effort */ }
-}
-
-/**
- * Fetch npm registry metadata for a package (age, downloads, version count, etc.)
- * Uses the same API as the monitor's getPackageMetadata() but with simpler caching.
- * @param {string} pkgName - npm package name
- * @returns {Promise<Object|null>} { age_days, weekly_downloads, version_count, author_package_count, has_repository, readme_size, unpackedSize }
- */
-async function fetchRegistryMeta(pkgName) {
-  // Check cache
-  const cached = _registryCache[pkgName];
-  if (cached && (Date.now() - cached._fetchedAt) < REGISTRY_CACHE_MAX_AGE_MS) {
-    return cached;
-  }
-
-  try {
-    const { getPackageMetadata } = require('../scanner/npm-registry.js');
-    const meta = await getPackageMetadata(pkgName);
-    if (!meta) return null;
-
-    // getPackageMetadata() doesn't return unpackedSize — fetch it from the
-    // registry's latest version dist metadata directly.
-    let unpackedSize = 0;
-    try {
-      const https = require('https');
-      const regData = await new Promise((resolve, _reject) => {
-        const req = https.get(
-          `https://registry.npmjs.org/${encodeURIComponent(pkgName)}/latest`,
-          { timeout: 5000, headers: { 'Accept': 'application/json' } },
-          (res) => {
-            if (res.statusCode !== 200) { res.resume(); resolve(null); return; }
-            let d = '';
-            res.on('data', c => { d += c; });
-            res.on('end', () => { try { resolve(JSON.parse(d)); } catch { resolve(null); } });
-          }
-        );
-        req.on('error', () => resolve(null));
-        req.setTimeout(5000, () => { req.destroy(); resolve(null); });
-      });
-      if (regData && regData.dist) {
-        unpackedSize = regData.dist.unpackedSize || 0;
-      }
-    } catch { /* ignore */ }
-
-    const entry = {
-      age_days: meta.age_days || 0,
-      weekly_downloads: meta.weekly_downloads ?? null,
-      version_count: meta.version_count || 0,
-      author_package_count: meta.author_package_count || 0,
-      has_repository: meta.has_repository || false,
-      readme_size: meta.readme_size || 0,
-      unpackedSize,
-      _fetchedAt: Date.now()
-    };
-    _registryCache[pkgName] = entry;
-    return entry;
-  } catch {
-    return null;
-  }
-}
-
 // --- Holdout benign split ---
 // Deterministic 70/30 split based on package name hash for overfitting detection.
 // Training set: used for tuning FP reductions. Holdout: untouched validation set.
@@ -1734,25 +1652,6 @@ async function evaluate(options = {}) {
   }
   const ossfTPR = evaluateOSSFTPR();
 
-  // --- ML Classifier evaluation ---
-  const mlEval = await evaluateMLClassifier(
-    benign.details || [],
-    groundTruth.details || [],
-    adversarial.details || []
-  );
-
-  // Compute post-ML effective FPR: subtract T1 benign packages reclassified as clean by ML
-  const fprAfterML = mlEval && benign.scanned > 0
-    ? {
-        flagged: benign.flagged - mlEval.mlCleanBenign,
-        scanned: benign.scanned,
-        fpr: (benign.flagged - mlEval.mlCleanBenign) / benign.scanned,
-        fprCI: wilsonCI(benign.flagged - mlEval.mlCleanBenign, benign.scanned),
-        mlCleanBenign: mlEval.mlCleanBenign,
-        t1Benign: mlEval.t1Benign
-      }
-    : null;
-
   const fpClusters = clusterFalsePositives({
     curated: benign && benign.details,
     random: benignRandom && benignRandom.details,
@@ -1788,8 +1687,6 @@ async function evaluate(options = {}) {
     adversarial,
     datadogTPR,
     ossfTPR,
-    mlEvaluation: mlEval || null,
-    fprAfterML: fprAfterML || null,
     operational,
     fpClusters
   };
@@ -1820,11 +1717,6 @@ async function evaluate(options = {}) {
     console.log(`  TPR heuristic-only:    ${groundTruth.heuristicOnly}/${groundTruth.total}`);
     const fprCIStr = benign.fprCI ? ` [95% CI: ${(benign.fprCI.lower * 100).toFixed(1)}-${(benign.fprCI.upper * 100).toFixed(1)}%]` : '';
     console.log(`  FPR (global):          ${benign.flagged}/${benign.scanned}  ${fprPct}%${fprCIStr}`);
-    if (fprAfterML) {
-      const fprAfterMLPct = (fprAfterML.fpr * 100).toFixed(1);
-      const fprAfterMLCIStr = fprAfterML.fprCI ? ` [95% CI: ${(fprAfterML.fprCI.lower * 100).toFixed(1)}-${(fprAfterML.fprCI.upper * 100).toFixed(1)}%]` : '';
-      console.log(`  FPR (after ML):        ${fprAfterML.flagged}/${fprAfterML.scanned}  ${fprAfterMLPct}%${fprAfterMLCIStr}  [ML: ${fprAfterML.mlCleanBenign}/${fprAfterML.t1Benign} T1 reclassified clean]`);
-    }
     if (benign.holdoutSplit) {
       const hs = benign.holdoutSplit;
       console.log(`  FPR (training):        ${hs.training.flagged}/${hs.training.total}  ${(hs.training.fpr * 100).toFixed(1)}%  [70% tuning set]`);
@@ -1934,144 +1826,6 @@ async function evaluate(options = {}) {
 }
 
 /**
- * Evaluate ML classifier performance on existing bench results.
- * Replays the classifier on benign, ground-truth, and adversarial results
- * within the T1 zone (score 20-34). Verifies zero regression on GT/ADR.
- *
- * @param {Object} benignResults - array of { name, score, threats } from evaluateBenign
- * @param {Object} gtResults - array of { name, score, threats } from evaluateGroundTruth
- * @param {Object} adrResults - array of { name, score, threats } from evaluateAdversarial
- * @returns {Object} { t1Benign, t1GT, t1ADR, mlCleanBenign, mlCleanGT, mlCleanADR, fpReduction, gtSuppressed, adrSuppressed }
- */
-async function evaluateMLClassifier(benignResults, gtResults, adrResults) {
-  let classifyPackage, isModelAvailable;
-  try {
-    const classifier = require('../ml/classifier.js');
-    classifyPackage = classifier.classifyPackage;
-    isModelAvailable = classifier.isModelAvailable;
-  } catch {
-    console.log('\n[ML] Classifier module not found — skipping ML evaluation');
-    return null;
-  }
-
-  if (!isModelAvailable()) {
-    console.log('\n[ML] Model not available — skipping ML evaluation (stub mode)');
-    return null;
-  }
-
-  console.log('\n--- ML Classifier Evaluation ---\n');
-
-  // Filter to T1 zone (score 20-34)
-  const inT1 = (r) => r.score >= 20 && r.score < 35;
-
-  const t1Benign = (benignResults || []).filter(inT1);
-  const t1GT = (gtResults || []).filter(inT1);
-  const t1ADR = (adrResults || []).filter(inT1);
-
-  let mlCleanBenign = 0;
-  let mlCleanGT = 0;
-  let mlCleanADR = 0;
-
-  // Fetch npm registry metadata for T1 benign packages (needed for ML top features).
-  // Only fetches for packages we'll actually classify — ~34 packages, ~7 seconds.
-  loadRegistryCache();
-  const t1BenignNames = (benignResults || []).filter(r => r.score >= 20 && r.score < 35).map(r => r.name);
-  if (t1BenignNames.length > 0) {
-    console.log(`  Fetching registry metadata for ${t1BenignNames.length} T1 benign packages...`);
-    for (const name of t1BenignNames) {
-      if (!_registryCache[name] || (Date.now() - _registryCache[name]._fetchedAt) >= REGISTRY_CACHE_MAX_AGE_MS) {
-        await fetchRegistryMeta(name);
-      }
-    }
-    saveRegistryCache();
-    console.log(`  Registry cache: ${Object.keys(_registryCache).length} packages cached.`);
-  }
-
-  // Build a result+meta pair that matches the monitor's classifyPackage() input.
-  // Uses the full summary (fileScores, breakdown, severity counts) and npm registry
-  // metadata (age, downloads, size, versions) — same features the ML sees in prod.
-  function buildMLInput(r) {
-    const summary = r._summary || { riskScore: r.score, total: (r.threats || []).length };
-    const result = { threats: r.threats || [], summary };
-    const regMeta = _registryCache[r.name] || {};
-    const meta = {
-      fileCountTotal: r._fileCountTotal || r.jsFiles || 0,
-      hasTests: false,
-      unpackedSize: regMeta.unpackedSize || 0,
-      registryMeta: {},
-      npmRegistryMeta: {
-        age_days: regMeta.age_days || 0,
-        weekly_downloads: regMeta.weekly_downloads ?? null,
-        version_count: regMeta.version_count || 0,
-        author_package_count: regMeta.author_package_count || 0,
-        has_repository: regMeta.has_repository || false,
-        readme_size: regMeta.readme_size || 0
-      }
-    };
-    return { result, meta };
-  }
-
-  // Classify T1 benign (FP candidates — we WANT these classified as clean)
-  for (const r of t1Benign) {
-    const { result, meta } = buildMLInput(r);
-    const ml = classifyPackage(result, meta);
-    if (ml.prediction === 'clean') mlCleanBenign++;
-  }
-
-  // Classify T1 ground truth (must NOT be classified as clean — zero regression)
-  const gtSuppressed = [];
-  for (const r of t1GT) {
-    const { result, meta } = buildMLInput(r);
-    const ml = classifyPackage(result, meta);
-    if (ml.prediction === 'clean') {
-      mlCleanGT++;
-      gtSuppressed.push(r.name);
-    }
-  }
-
-  // Classify T1 adversarial (must NOT be classified as clean — zero regression)
-  const adrSuppressedList = [];
-  for (const r of t1ADR) {
-    const { result, meta } = buildMLInput(r);
-    const ml = classifyPackage(result, meta);
-    if (ml.prediction === 'clean') {
-      mlCleanADR++;
-      adrSuppressedList.push(r.name);
-    }
-  }
-
-  const fpReduction = t1Benign.length > 0
-    ? Math.round((mlCleanBenign / t1Benign.length) * 100 * 10) / 10
-    : 0;
-
-  console.log(`  T1 Benign: ${t1Benign.length} packages, ${mlCleanBenign} ML-clean (${fpReduction}% FP reduction)`);
-  console.log(`  T1 Ground Truth: ${t1GT.length} packages, ${mlCleanGT} ML-clean (MUST be 0)`);
-  console.log(`  T1 Adversarial: ${t1ADR.length} packages, ${mlCleanADR} ML-clean (MUST be 0)`);
-
-  if (mlCleanGT > 0) {
-    console.log(`\n  [FAIL] GT suppressed by ML: ${gtSuppressed.join(', ')}`);
-  }
-  if (mlCleanADR > 0) {
-    console.log(`\n  [FAIL] ADR suppressed by ML: ${adrSuppressedList.join(', ')}`);
-  }
-  if (mlCleanGT === 0 && mlCleanADR === 0) {
-    console.log(`\n  [PASS] Zero regression on GT and ADR`);
-  }
-
-  return {
-    t1Benign: t1Benign.length,
-    t1GT: t1GT.length,
-    t1ADR: t1ADR.length,
-    mlCleanBenign,
-    mlCleanGT,
-    mlCleanADR,
-    fpReduction,
-    gtSuppressed: gtSuppressed.length,
-    adrSuppressed: adrSuppressedList.length
-  };
-}
-
-/**
  * Classify whether a detection was made via IOC lookup or heuristic analysis.
  * IOC-based: known malicious packages, PyPI IOCs, Shai-Hulud markers
  * Heuristic-based: AST patterns, dataflow, obfuscation, typosquat, etc.
@@ -2098,7 +1852,6 @@ module.exports = {
   evaluateAdversarial,
   evaluateDatadogTPR,
   evaluateOSSFTPR,
-  evaluateMLClassifier,
   saveMetrics,
   clusterFalsePositives,
   silentScan,

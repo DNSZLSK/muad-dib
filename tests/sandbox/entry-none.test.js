@@ -172,7 +172,7 @@ async function runEntryNoneTests() {
       const orig = console.log;
       console.log = (...a) => { logs.push(a.join(' ')); };
       try {
-        await wh.trySendWebhook('cli', '1.0.0', 'npm', result, verdict(), null, null);
+        await wh.trySendWebhook('cli', '1.0.0', 'npm', result, verdict(), null);
       } finally {
         console.log = orig;
         if (url !== undefined) process.env.MUADDIB_WEBHOOK_URL = url;

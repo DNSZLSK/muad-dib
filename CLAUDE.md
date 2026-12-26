@@ -19,7 +19,7 @@ Priorites :
 ## Commands
 
 ```bash
-npm test          # Run all tests (custom framework, 4545 tests across 202 files)
+npm test          # Run all tests (custom framework, 4545 tests across 203 files)
 npm run lint      # ESLint with security plugin (0 errors, warning ratchet)
 npm run test:coverage  # c8 + coverage floors (.c8rc.json)
 npm run scan      # Self-scan: node bin/muaddib.js scan .
@@ -45,7 +45,7 @@ Tests use a custom framework in `tests/run-tests.js` (no Jest). Test helpers:
 
 **CLI entry:** `bin/muaddib.js` (yargs) delegates to `src/index.js`.
 
-**Pipeline:** Module graph pre-analysis → tree-sitter-python parser bootstrap (async WASM load, no analysis) → deobfuscation → 22 isolated scanners (run in sequence: they are synchronous, `Promise.allSettled` only isolates crashes; see `src/pipeline/executor.js`) → deduplication → FP reductions → intent coherence → rule enrichment → per-file max scoring → contextual FP caps → output (CLI/JSON/HTML/SARIF). **Note:** `muaddib scan` does NOT run the ML classifier — the XGBoost model in `src/ml/` is exercised only by `muaddib evaluate` (offline metric replay) and `muaddib monitor` (LOG-ONLY since 2026-04-08, model collapsed pending retrain — see `src/monitor/queue.js:1154`).
+**Pipeline:** Module graph pre-analysis → tree-sitter-python parser bootstrap (async WASM load, no analysis) → deobfuscation → 22 isolated scanners (run in sequence: they are synchronous, `Promise.allSettled` only isolates crashes; see `src/pipeline/executor.js`) → deduplication → FP reductions → intent coherence → rule enrichment → per-file max scoring → contextual FP caps → output (CLI/JSON/HTML/SARIF). **Note:** no command runs the ML classifier (`src/ml/classifier.js` and its `model-*.js` files are not called by `scan`, `monitor` or `evaluate`). The monitor still writes the training records.
 
 **Scanner modules (22 isolated + 2 pre-analysis + 7 conditional/post-processing + 1 metadata):**
 
@@ -149,14 +149,13 @@ The `coverage` CI job is blocking: `npm run test:coverage` runs c8 (locked devDe
 | Metric | Value |
 |--------|-------|
 | Version | **<!--stat:version-->2.12.5<!--/stat:version-->** |
-| Tests | <!--stat:tests-->4545<!--/stat:tests--> non-skipped, across **<!--stat:testFiles-->202<!--/stat:testFiles-->** files. CI (Linux) is the reference: 0 failed. Local Windows runs on D: worktrees show environment-only failures (Defender quarantining `tests/samples/package/package.json`, git hooks, preload), never in CI. |
+| Tests | <!--stat:tests-->4545<!--/stat:tests--> non-skipped, across **<!--stat:testFiles-->203<!--/stat:testFiles-->** files. CI (Linux) is the reference: 0 failed. Local Windows runs on D: worktrees show environment-only failures (Defender quarantining `tests/samples/package/package.json`, git hooks, preload), never in CI. |
 | Rules | **<!--stat:rulesTotal-->281<!--/stat:rulesTotal-->** (<!--stat:rulesCore-->276<!--/stat:rulesCore--> RULES + <!--stat:rulesParanoid-->5<!--/stat:rulesParanoid--> PARANOID). IDs: SECURITY.md; history: CHANGELOG.md. |
 | Scanners | **<!--stat:scanners-->22<!--/stat:scanners--> isolated** (Promise.allSettled, run in sequence) + **2 pre-analysis** (module-graph/, deobfuscate) + **1 async parser bootstrap** (python-ast WASM init, no analysis emitted) + **7 conditional/post-processing** (paranoid, 3× temporal-*, reachability, phantom-gyp, native-drop-exec) + **1 metadata** (npm-registry). <!--stat:scannerFiles-->38<!--/stat:scannerFiles--> fichiers `src/scanner/*.js` + 3 dirs : `ast-detectors/` (<!--stat:astDetectors-->16<!--/stat:astDetectors-->), `module-graph/` (<!--stat:moduleGraph-->9<!--/stat:moduleGraph-->), `python-ast-detectors/` (<!--stat:pythonAstDetectors-->7<!--/stat:pythonAstDetectors--> fichiers). Détails : ARCHITECTURE.md. |
 | Ground Truth size | **99 samples** in `tests/ground-truth/attacks.json` (npm + PyPI; 96 at the v2.11.48 measurement below). |
 | TPR@3 (GT replay, non-regression) | **95.74%** (90/94 in-scope), v2.11.48. Not a real-world detection rate: the GT is mostly reconstructions (16 synthetic, 69 reconstructed, 14 from real packages), median 3 files. Misses: browser-only patterns (lottie-player, polyfill-io, trojanized-jquery) + 1. |
 | TPR@20 (GT replay, score >= 20) | **88.30%** (83/94 in-scope), v2.11.48. |
 | FPR rules (curated, v2.11.48) | **1.10%** (6/545 scanned of 548 benign). The operational number (`muaddib scan`: rules + FP caps, no ML). The 6 FPs are real pattern hits (meteor, prisma, @prisma/client, drizzle-orm, scrypt, liquid), not whitelist artifacts. |
-| FPR after ML T1 (v2.11.48, offline only) | **1.10%**, `muaddib evaluate` replay only. Not applied in production: scan never calls the classifier; monitor runs it LOG-ONLY since 2026-04-08 (model collapsed, pending retrain). |
 | FPR random (v2.11.48) | **2.50%** (5/200 random npm packages) — unchanged. |
 | FPR PyPI (v2.11.48) | **9.68%** (12/124 scanned of 132; 8 giant packages failed to download). Most of these FPs came from the MT-1 35 ceiling, closed since (CHANGELOG, Track E). Refresh only from a full `muaddib evaluate`. |
 | ADR | **96.26%** (103/107 available adversarial + holdout) — v2.11.48, stable. |
