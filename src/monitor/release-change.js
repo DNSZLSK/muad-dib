@@ -28,6 +28,7 @@
  * A comparison that cannot be made is reported, so that the scan is not counted as complete.
  */
 
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { hasHighOrCritical } = require('./classify.js');
@@ -96,14 +97,23 @@ function isAdded(threat, dependencies, base) {
   return sourceOf(base[name]) !== sourceOf(dependencies[name]);
 }
 
+/** A short key for one change: the same change in the next release is not alerted again. */
+const keyOf = (...parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16);
+
+function dependencyKey(threat, dependencies) {
+  const name = threat.matchedDep ?? threat.dep;
+  return keyOf('dependency', name, sourceOf(dependencies[name]), threat.type === 'dependency_ioc_match' ? threat.matchedVersion : null);
+}
+
 /**
  * @param {object} release - projectRelease() of this release
  * @param {object|null} manifest - readManifest() of its archive
  * @param {object} result - its scan
- * @returns {{reason: 'new_install_command'|'suspect_new_dependency'|null, unchecked: string|null}}
+ * @returns {{reason: 'new_install_command'|'suspect_new_dependency'|null, changes: string[], unchecked: string|null}}
+ *   changes: one key per new command and per added dependency, when there is a reason
  */
 function compareRelease(release, manifest, result) {
-  if (release.reason === 'offline') return { reason: null, unchecked: null };
+  if (release.reason === 'offline') return { reason: null, changes: [], unchecked: null };
   const threats = result?.threats || [];
   const commands = [...Object.entries(release.own || {}), ...Object.entries(commandsOf(manifest))];
   const dependencies = dependenciesOf(manifest);
@@ -113,18 +123,21 @@ function compareRelease(release, manifest, result) {
   else if (release.status === 'unknown' && (commands.length || Object.keys(dependencies).length)) unchecked = release.reason;
   else if (threats.some(t => t.type === 'trusted_dependency_age_unknown')) unchecked = 'dependency_age';
 
-  let reason = null;
+  let reason = null, changes = [];
   const score = result?.summary?.preReputationScore ?? result?.summary?.riskScore ?? 0;
   if (release.commands && score >= MIN_SCORE && hasHighOrCritical(result)) {
-    if (commands.some(([hook, command]) => release.commands[hook] !== command)) reason = 'new_install_command';
-    else if (threats.some(t => DEPENDENCY_FINDINGS.has(t.type) && t.severity !== 'LOW' && isAdded(t, dependencies, release.dependencies))) reason = 'suspect_new_dependency';
+    const added = commands.filter(([hook, command]) => release.commands[hook] !== command);
+    const brought = threats.filter(t => DEPENDENCY_FINDINGS.has(t.type) && t.severity !== 'LOW' && isAdded(t, dependencies, release.dependencies));
+    if (added.length) reason = 'new_install_command';
+    else if (brought.length) reason = 'suspect_new_dependency';
+    changes = [...new Set([...added.map(c => keyOf('command', ...c)), ...brought.map(t => dependencyKey(t, dependencies))])];
   }
-  return { reason, unchecked };
+  return { reason, changes, unchecked };
 }
 
 /**
- * Compare a scanned release and keep the outcome with its result: `_alertReason`, and the check when it
- * was not made. Never throws: a failure here costs the comparison, not the scan and its other alerts.
+ * Compare a scanned release and keep the outcome with its result: `_alertReason`, `_releaseChanges`, and
+ * the check when it was not made. Never throws: a failure here costs the comparison, not the scan and its other alerts.
  */
 async function checkRelease(document, version, dir, result) {
   if (!document) return;
@@ -132,8 +145,8 @@ async function checkRelease(document, version, dir, result) {
   try {
     const release = await document.release(version);
     step = 'comparison_error';
-    const { reason, unchecked } = compareRelease(release, readManifest(dir), result);
-    if (reason) result._alertReason = reason;
+    const { reason, changes, unchecked } = compareRelease(release, readManifest(dir), result);
+    if (reason) Object.assign(result, { _alertReason: reason, _releaseChanges: changes });
     if (unchecked) document.skip(`release_change:${unchecked}`);
   } catch (err) {
     console.error(`[MONITOR] Release not compared (${step}): ${version}: ${err?.message}`);

@@ -114,6 +114,34 @@ function runReleaseChangeTests() {
       assert.equal(shouldSendWebhook({ ...low, _alertReason: 'new_install_command' }, { score: 0 }), true);
     } finally { if (url === undefined) delete process.env.MUADDIB_WEBHOOK_URL; else process.env.MUADDIB_WEBHOOK_URL = url; }
   });
+
+  const changesOf = (manifest, threats) => compareRelease(projectRelease(packument({ '1.0.0': [90], '2.0.0': [0] }), '2.0.0'), manifest, scan(threats)).changes;
+  test('RELEASE CHANGE: the same change has the same key, another command, hook, dependency or source has its own', () => {
+    const git = (name, spec) => [{ dependencies: { [name]: spec } }, [finding('git_dependency_rce', { matchedDep: name })]];
+    const list = [[HOOK], [{ scripts: { preinstall: 'node b.js' } }], [{ scripts: { install: 'node a.js' } }], git('a', 'github:x/a'), git('b', 'github:x/a'), git('a', 'github:y/a')].map(a => changesOf(...a));
+    assert.ok(list.every(c => c.length === 1), JSON.stringify(list));
+    assert.equal(new Set(list.flat()).size, list.length);
+    assert.deepEqual(changesOf(HOOK), list[0]);
+    assert.deepEqual(changesOf(...git('a', 'github:x/a#other')), list[3]);
+    // Both kinds are kept, and nothing without a reason to alert.
+    assert.equal(changesOf({ ...HOOK, ...git('a', 'github:x/a')[0] }, git('a', 'github:x/a')[1]).length, 2);
+    assert.deepEqual(compareRelease(projectRelease(packument({ '1.0.0': [90, HOOK], '2.0.0': [0] }), '2.0.0'), HOOK, scan()).changes, []);
+  });
+  test('RELEASE CHANGE: the scan memory holds back a known change only, for the alert and for the sandbox', () => {
+    const state = require('../../src/monitor/state.js'), kept = state.getScanMemoryCache();
+    const release = (...changes) => ({ ...scan(), _releaseChanges: changes }), record = r => state.recordScanMemory('pkg', 8, ['lifecycle_file_exec'], [], r._releaseChanges);
+    const held = r => state.shouldSuppressByMemory('pkg', r).suppress;
+    try {
+      state.setScanMemoryCache(Object.create(null));
+      record(release('a'));
+      assert.deepEqual([held(release('a')), held(release('b')), held(release('a', 'b')), held(scan())], [true, false, false, true]);
+      record(release('b')); record(scan());
+      assert.deepEqual([held(release('a')), held(release('b')), held(release('c'))], [true, true, false]);
+      for (let i = 0; i < 500; i++) record(release('n' + i));
+      assert.ok(state.loadScanMemory().pkg.changes.length <= 200);
+      assert.deepEqual([held(release('n499')), held(release('a'))], [true, false]);
+    } finally { state.setScanMemoryCache(kept); }
+  });
 }
 
 module.exports = { runReleaseChangeTests };

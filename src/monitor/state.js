@@ -156,6 +156,7 @@ const SCAN_MEMORY_FILE = dataPath('scan-memory.json');
 const SCAN_MEMORY_EXPIRY_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 const MAX_MEMORY_ENTRIES = 50000;
 const MEMORY_SCORE_TOLERANCE = 0.15; // ±15% score tolerance
+const MAX_MEMORY_CHANGES = 200; // release changes kept per package
 
 // --- Tarball cache constants ---
 
@@ -355,8 +356,9 @@ function saveScanMemory() {
  * @param {number} score - Risk score
  * @param {string[]} types - Unique threat types
  * @param {string[]} hcTypes - High-confidence threat types present
+ * @param {string[]} [changes] - What the release changes (release-change.js), added to the ones already alerted
  */
-function recordScanMemory(name, score, types, hcTypes) {
+function recordScanMemory(name, score, types, hcTypes, changes = []) {
   const store = loadScanMemory();
   // Read-modify-write: preserve fields set out-of-band (notably lastSandboxAt,
   // stamped by markSandboxed when a real sandbox runs) so a record at webhook time
@@ -369,6 +371,7 @@ function recordScanMemory(name, score, types, hcTypes) {
     score,
     types: types.sort(),
     hcTypes: hcTypes.sort(),
+    ...(changes.length && { changes: [...new Set([...(prev.changes || []), ...changes])].slice(-MAX_MEMORY_CHANGES) }),
     timestamp: Date.now()
   };
 }
@@ -404,6 +407,7 @@ function markSandboxed(name, at) {
  * Bypass conditions (any = don't suppress):
  * - IOC match in current result
  * - New HC types not in previous scan
+ * - A new install command or dependency not alerted yet (release-change.js)
  */
 function shouldSuppressByMemory(name, result) {
   // Late-bound require to avoid circular dependency
@@ -422,6 +426,8 @@ function shouldSuppressByMemory(name, result) {
 
   // Bypass: IOC match always sends
   if (hasIOCMatch(result)) return { suppress: false, reason: 'IOC match' };
+
+  if (result?._releaseChanges?.some(c => !prev.changes?.includes(c))) return { suppress: false, reason: 'new release change' };
 
   // Condition 1: Score within ±15%
   const prevScore = prev.score || 0;

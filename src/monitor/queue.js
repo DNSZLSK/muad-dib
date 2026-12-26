@@ -1171,6 +1171,8 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
     if (identityIssue) result._identityIssue = identityIssue;
     await checkRelease(document, version, extractedDir, result);
     result._notDone = checksNotDone(document, result);
+    // A release with a reason to alert is not one with findings in bundled tools only.
+    const toolingOnly = !result._alertReason && isBundledToolingOnly(result.threats);
 
     // npm registry metadata was fetched ONCE before the worker spawn (hoisted above
     // to feed scanContext.npmRegistryMeta) and is reused here for: isFirstPublishHigh-
@@ -1203,7 +1205,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
       return { scanFailed: identityIssue, unclassified: true, sandboxResult, staticClean: false };
     };
     if (identityIssue && !(firstPublishSandbox && result.summary.total === 0)) {
-      const verdict = result.summary.total > 0 && !isBundledToolingOnly(result.threats) && withReason(isSuspectClassification(result), result);
+      const verdict = result.summary.total > 0 && !toolingOnly && withReason(isSuspectClassification(result), result);
       if (!verdict || !verdict.suspect || verdict.tier === 3) return inconclusiveIdentity();
     }
 
@@ -1262,7 +1264,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
       if (result.summary.low > 0) counts.push(`${result.summary.low} LOW`);
 
       // Check if all findings come from bundled tooling files
-      if (isBundledToolingOnly(result.threats)) {
+      if (toolingOnly) {
         stats.scanned++;
         const elapsed = Date.now() - startTime;
         stats.totalTimeMs += elapsed;

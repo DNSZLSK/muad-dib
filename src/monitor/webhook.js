@@ -725,7 +725,7 @@ async function trySendWebhook(name, version, ecosystem, result, sandboxResult, l
 
   const memoryCheck = shouldSuppressByMemory(name, result);
   // Always record current scan (updates timestamp + fingerprint for future checks)
-  recordScanMemory(name, currentScore, currentTypes, currentHCTypes);
+  recordScanMemory(name, currentScore, currentTypes, currentHCTypes, result._releaseChanges);
 
   // Push to muad-api dashboard. Fires for every alert that passes shouldSendWebhook,
   // independent of Discord dedup. The API's ON CONFLICT DO UPDATE absorbs duplicates;
@@ -752,7 +752,8 @@ async function trySendWebhook(name, version, ecosystem, result, sandboxResult, l
   // skip the webhook. Different versions of the same package triggering identical findings
   // (e.g. @agenticmail/enterprise 0.5.479, 0.5.490, 0.5.494) generate redundant noise.
   // If a new version introduces NEW rules, the alert passes through normally.
-  const currentRules = new Set(result.threats.map(t => t.rule_id || t.type));
+  // A new install command or dependency counts as one (release-change.js).
+  const currentRules = new Set([...result.threats.map(t => t.rule_id || t.type), ...(result._releaseChanges || [])]);
   const previousRules = alertedPackageRules.get(name);
   if (previousRules) {
     const newRules = [...currentRules].filter(r => !previousRules.has(r));
