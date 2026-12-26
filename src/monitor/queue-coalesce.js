@@ -14,6 +14,8 @@
  * on every removal path, and a lookup only trusts an item whose marker is this queue.
  */
 
+const { keptDocuments } = require('./kept-documents.js');
+
 const QUEUED = Symbol('muaddib.scanQueue');
 const INDEX_MAX = 200_000;
 const COUNTER_LOG_INTERVAL_MS = 60_000;
@@ -38,8 +40,13 @@ function registerQueued(scanQueue, item) {
   _index.set(k, item);
 }
 
-function unregisterQueued(item) {
-  if (!item || !item[QUEUED]) return;
+const isQueued = item => !!item[QUEUED];
+
+/** `forScan`: its scan starts now and takes the npm document kept for it. */
+function unregisterQueued(item, { forScan = false } = {}) {
+  if (!item) return;
+  if (!forScan) keptDocuments.drop(item);
+  if (!item[QUEUED]) return;
   item[QUEUED] = null;
   const k = _key(item);
   if (k && _index.get(k) === item) _index.delete(k);
@@ -94,6 +101,7 @@ function _resetCoalesceCounters(now = Date.now()) {
 module.exports = {
   registerQueued,
   unregisterQueued,
+  isQueued,
   tryCoalesce,
   getCoalesceCounters,
   _recordCoalesce,
