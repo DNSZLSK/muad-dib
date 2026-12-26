@@ -3,6 +3,7 @@
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
+const { parseManifest } = require('../shared/package-manifest.js');
 
 function failure(reason) {
   const err = new Error('Artifact identity: ' + reason);
@@ -128,7 +129,7 @@ function verifyManifest(dir, ecosystem, name, version) {
   const normalize = value => ecosystem === 'pypi' ? value.toLowerCase().replace(/[-_.]+/g, '-') : value;
   try {
     const manifest = ecosystem === 'pypi' ? pythonMetadata(dir)
-      : JSON.parse(metadataFile(path.join(dir, 'package.json')).replace(/^\uFEFF/, ''));
+      : parseManifest(metadataFile(path.join(dir, 'package.json')));
     if (!name || !version || normalize(manifest.name) !== normalize(name) || !sameVersion(ecosystem, manifest.version, version)) {
       throw failure('manifest_mismatch');
     }

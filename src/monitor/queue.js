@@ -27,6 +27,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { readManifestFile } = require('../shared/package-manifest.js');
 const os = require('os');
 const { Worker } = require('worker_threads');
 const { verifyBytes, verifyManifest } = require('./artifact-identity');
@@ -1417,7 +1418,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
         // one package.json read + a scan-memory lookup.
         let shardManifest = null;
         try {
-          shardManifest = JSON.parse(fs.readFileSync(path.join(extractedDir, 'package.json'), 'utf8'));
+          shardManifest = readManifestFile(path.join(extractedDir, 'package.json'));
         } catch { /* unreadable manifest → classifyNativeShard treats it as non-shard */ }
         const { isShard: isNativeShard, hasLifecycleScripts: shardHasLifecycle } =
           classifyNativeShard(name, fileCountTotal, shardManifest);

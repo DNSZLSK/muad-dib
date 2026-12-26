@@ -180,6 +180,7 @@ async function releaseAlone(name, version, get) {
 function checksNotDone(document, result) {
   if (!document) return [];
   if (result?.analysis?.incomplete?.some(e => e.component === 'scanTrustedDepDiff')) document.skip('dependencies');
+  for (const e of result?.analysis?.incomplete || []) if (e.component === 'packageJson') document.skip(`package_json:${e.reason}`);
   return document.notDone();
 }
 

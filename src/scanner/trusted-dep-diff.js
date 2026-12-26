@@ -42,6 +42,7 @@
 const fs = require('fs');
 const { getRule } = require('../rules/index.js');
 const path = require('path');
+const { readManifestFile } = require('../shared/package-manifest.js');
 const https = require('https');
 const { acquireRegistrySlot, releaseRegistrySlot, signal429 } = require('../shared/http-limiter.js');
 const { dependencyChange } = require('../shared/dependency-change.js');
@@ -197,7 +198,7 @@ async function scanTrustedDepDiff(targetPath, options = {}) {
     if (!fs.existsSync(pkgJsonPath)) return [];
     let pkg;
     try {
-      pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
+      pkg = readManifestFile(pkgJsonPath);
     } catch {
       return [];
     }

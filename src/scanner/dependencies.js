@@ -19,6 +19,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { readManifestFile } = require('../shared/package-manifest.js');
 const { loadCachedIOCs } = require('../ioc/updater.js');
 const { REHABILITATED_PACKAGES } = require('../shared/constants.js');
 
@@ -228,7 +229,7 @@ function listPackages(nodeModulesPath) {
 
 function getPackageVersion(pkgPath) {
   try {
-    const pkgJson = JSON.parse(fs.readFileSync(path.join(pkgPath, 'package.json'), 'utf8'));
+    const pkgJson = readManifestFile(path.join(pkgPath, 'package.json'));
     return pkgJson.version || '*';
   } catch {
     return '*';

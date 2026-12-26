@@ -29,6 +29,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { readManifestFile } = require('../shared/package-manifest.js');
 const crypto = require('crypto');
 const { getRuleDomain } = require('../rules/index.js');
 
@@ -96,7 +97,7 @@ function resolveRootComponent(targetPath) {
     try {
       const pkgPath = path.join(targetPath, 'package.json');
       if (fs.existsSync(pkgPath)) {
-        const data = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+        const data = readManifestFile(pkgPath);
         if (typeof data.name === 'string' && data.name.length > 0) name = data.name;
         if (typeof data.version === 'string' && data.version.length > 0) version = data.version;
         hasPackageJson = true;

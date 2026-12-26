@@ -34,6 +34,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { readManifestFile } = require('../shared/package-manifest.js');
 const { findFiles } = require('../utils.js');
 
 // ── Constants ──
@@ -210,7 +211,7 @@ function collectSourceContext(extractedDir, scanResult) {
     // Read package.json to find entry point
     try {
       const pkgJsonPath = path.join(extractedDir, 'package.json');
-      const pkgJson = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
+      const pkgJson = readManifestFile(pkgJsonPath);
       if (pkgJson.main) priorityRelPaths.add(pkgJson.main);
       if (pkgJson.bin) {
         const bins = typeof pkgJson.bin === 'string' ? [pkgJson.bin] : Object.values(pkgJson.bin || {});

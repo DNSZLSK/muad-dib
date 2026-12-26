@@ -21,6 +21,7 @@ const { execSync, execFileSync, spawn } = require('child_process');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const { readManifestFile } = require('../shared/package-manifest.js');
 const {
   generateCanaryTokens,
   createCanaryEnvFile,
@@ -1270,7 +1271,7 @@ async function runSandbox(packageName, options = {}) {
     const pkgJsonPath = path.join(localAbsPath, 'package.json');
     if (fs.existsSync(pkgJsonPath)) {
       try {
-        const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
+        const pkg = readManifestFile(pkgJsonPath);
         displayName = pkg.name || path.basename(localAbsPath);
       } catch { displayName = path.basename(localAbsPath); }
     } else {

@@ -32,6 +32,7 @@ const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { hasHighOrCritical } = require('./classify.js');
+const { readManifestFile } = require('../shared/package-manifest.js');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const BASE_AGE_MS = 7 * DAY_MS;
@@ -76,8 +77,7 @@ function readManifest(dir) {
   try {
     const file = path.join(dir, 'package.json');
     if (fs.statSync(file).size > MAX_MANIFEST_BYTES) return null;
-    const manifest = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
-    return isMap(manifest) ? manifest : null;
+    return readManifestFile(file);
   } catch { return null; }
 }
 

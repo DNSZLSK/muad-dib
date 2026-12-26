@@ -40,10 +40,11 @@
 
 const fs = require('fs');
 const path = require('path');
+const { readManifestFile } = require('../shared/package-manifest.js');
 
 function readJsonSafe(filePath) {
   try {
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return path.basename(filePath) === 'package.json' ? readManifestFile(filePath) : JSON.parse(fs.readFileSync(filePath, 'utf8'));
   } catch {
     return null;
   }
