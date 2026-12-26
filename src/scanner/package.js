@@ -458,7 +458,8 @@ async function scanPackageJson(targetPath) {
         type: threatType,
         severity,
         message: `Dependency "${depName}" uses HTTP URL: ${depVersion}${note}`,
-        file: 'package.json'
+        file: 'package.json',
+        matchedDep: depName
       });
     }
     // Detect git-based dependencies — potential PackageGate RCE vector
@@ -471,7 +472,8 @@ async function scanPackageJson(targetPath) {
         type: 'git_dependency_rce',
         severity: 'HIGH',
         message: `Dependency "${depName}" uses git URL: ${depVersion} — potential PackageGate RCE vector (malicious .npmrc can override git binary).`,
-        file: 'package.json'
+        file: 'package.json',
+        matchedDep: depName
       });
     }
     // Skip known FP packages that share names with malicious IOC entries

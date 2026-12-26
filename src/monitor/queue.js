@@ -83,6 +83,7 @@ const {
 
 // From ./webhook.js
 const {
+  shouldSendWebhook,
   trySendWebhook,
   buildAlertData,
   persistAlert,
@@ -109,6 +110,7 @@ const { getNpmLatestTarball, getPyPITarballUrl, isPrereleaseVersion } = require(
 const { setAside } = require('./pypi-release-retry.js');
 const { isNotServed, triesOf, versionLimit } = require('./npm-release-retry.js');
 const { createScanDocument, checksNotDone, isComplete, countIncomplete, countClean, isTooLarge, countTooLarge } = require('./scan-document.js');
+const { checkRelease, withReason } = require('./release-change.js');
 const { keptDocuments } = require('./kept-documents.js');
 const { isTaken, scanOnce } = require('./scan-marks.js');
 const { enqueueScan, dequeueScan, shouldPullNewest } = require('./scan-queue.js');
@@ -437,6 +439,7 @@ function recordTrainingSample(result, params) {
       analysisStatus: result._identityIssue ? 'INCONCLUSIVE' : (result.summary ? result.summary.analysisStatus : undefined),
       identity: result._identityIssue,
       notDone: result._notDone,
+      ...(params.label === 'suspect' && { alertReason: result._alertReason, alertAlone: result._alertAlone }),
       types: [...new Set((result.threats || []).map(t => t.type))],
       sandbox: params.sandboxResult ? 'run' : 'none',
       source: 'scan',
@@ -1166,6 +1169,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
     // comment below promised this; the threading was missing until now.
     result._firstPublish = isFirstPublish;
     if (identityIssue) result._identityIssue = identityIssue;
+    await checkRelease(document, version, extractedDir, result);
     result._notDone = checksNotDone(document, result);
 
     // npm registry metadata was fetched ONCE before the worker spawn (hoisted above
@@ -1199,7 +1203,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
       return { scanFailed: identityIssue, unclassified: true, sandboxResult, staticClean: false };
     };
     if (identityIssue && !(firstPublishSandbox && result.summary.total === 0)) {
-      const verdict = result.summary.total > 0 && !isBundledToolingOnly(result.threats) && isSuspectClassification(result);
+      const verdict = result.summary.total > 0 && !isBundledToolingOnly(result.threats) && withReason(isSuspectClassification(result), result);
       if (!verdict || !verdict.suspect || verdict.tier === 3) return inconclusiveIdentity();
     }
 
@@ -1300,7 +1304,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
         // and the reputation bypass for HIGH_CONFIDENCE_MALICE_TYPES take the
         // package straight to tier 1a + mandatory sandbox + webhook.
 
-        const classification = isSuspectClassification(result);
+        const classification = withReason(isSuspectClassification(result), result);
         if (!classification.suspect) {
           stats.scanned++;
           const elapsed = Date.now() - startTime;
@@ -1639,6 +1643,10 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
           }
         } else if (ecosystem === 'npm' && _maliceBypass) {
           console.log(`[MONITOR] REPUTATION BYPASS: ${name} has confirmed-malice signal — using raw score`);
+        }
+        if (result._alertReason) {
+          result._alertAlone = !shouldSendWebhook({ ...adjustedResult, _alertReason: null }, sandboxResult);
+          console.log(`[MONITOR] ALERT REASON: ${name}@${version}: ${result._alertReason}${result._alertAlone ? ' (alone)' : ''}`);
         }
 
         // Record daily alert with post-reputation score for top suspects ranking.

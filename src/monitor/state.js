@@ -1149,6 +1149,8 @@ function appendScanLedger(e) {
       ...(e.analysisStatus === 'INCONCLUSIVE' ? { analysisStatus: 'INCONCLUSIVE' } : {}),
       // Checks that lacked their data (scan-document.js).
       ...(e.notDone?.length ? { notDone: e.notDone } : {}),
+      // Why the release is alerted whatever its reputation (release-change.js); alertAlone: nothing else would have sent it.
+      ...(e.alertReason ? { alertReason: e.alertReason, ...(e.alertAlone && { alertAlone: true }) } : {}),
       // Why the scanned archive could not be tied to the requested release (artifact-identity.js).
       ...(e.identity ? { identity: String(e.identity) } : {}),
       // Evaluation random sample (lot 7): every ledger outcome of a drawn package@version

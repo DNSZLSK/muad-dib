@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Monitor: alert on what a release changes at install time (`src/monitor/release-change.js`).** A new or modified install command, or an added dependency with a finding of its own, is alerted whatever the reputation of the package. The scan ledger and the scan history keep the reason, and say when the comparison could not be made.
+
 - **Install commands read as commands (`src/shared/shell-command.js`, `src/scanner/install-command.js`).** Quotes, pipes, substitutions, redirections and launched shell scripts are followed, to report a shell connected to the network (`reverse_shell`) or machine data sent over it (`curl_env_exfil`). Used by the CLI and by both analyses of the monitor.
 
 - **Whole environment followed to a network call (`src/scanner/env-flow.js`).** `process.env` taken as one value is followed through copies, encodings and local functions up to the argument of a network call, and reported as `suspicious_dataflow`.

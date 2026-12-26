@@ -90,6 +90,18 @@ module.exports = async function runHistoryTests() {
       [['pypi', 'wheel', 'pypi', 'incomplete', 1], ['npm', 'silent', 'rest', null, undefined]]);
   });
 
+  await scenario('why a release was alerted, and the comparison that could not be made', async t => {
+    const m = t.monitor();
+    m.commit(['one', 90], ['two', 90], ['three', 90]);
+    const suspect = { version: '1', ecosystem: 'npm', outcome: 'suspect', score: 20 };
+    await m.scan(i => t.ledger({ ...suspect, name: i.name, version: i.version, alertReason: 'new_install_command', alertAlone: true }));
+    await m.scan(i => t.ledger({ ...suspect, name: i.name, version: i.version, alertReason: 'suspect_new_dependency' }));
+    await m.scan(i => t.ledger({ ...suspect, name: i.name, version: i.version, outcome: 'clean', notDone: ['lifecycle', 'release_change:http_503'] }));
+    m.owner.history.tick();
+    assert.deepEqual(of(t.lines(), 's').map(s => [s.out, s.why, s.alone, s.cmp]),
+      [['suspect', 'new_install_command', 1, undefined], ['suspect', 'suspect_new_dependency', undefined, undefined], ['incomplete', undefined, undefined, 'http_503']]);
+  });
+
   await scenario('a task admitted without the backlog is recorded too', async t => {
     const m = t.monitor();
     m.queue.push({ name: 'direct', version: '1', ecosystem: 'pypi' });

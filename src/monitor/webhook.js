@@ -142,6 +142,9 @@ function shouldSendWebhook(result, sandboxResult) {
   // reputation attenuation — same rationale as the IOC bypass above.
   if (hasStealthObfuscationCompound(result)) return true;
 
+  // 1c. The release changes what an install runs or brings (release-change.js).
+  if (result?._alertReason) return true;
+
   // 2. Real sandbox detection (> 30) — always send
   if (sandboxScore > 30) return true;
 

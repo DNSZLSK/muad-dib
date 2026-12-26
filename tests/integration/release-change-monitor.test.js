@@ -1,0 +1,162 @@
+'use strict';
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const { execFile, execFileSync } = require('node:child_process');
+const { asyncTest } = require('../test-utils');
+
+const ROOT = path.join(__dirname, '..', '..');
+const WAITING = 230_000;
+
+const HOOK = { scripts: { preinstall: 'node setup.js' } };
+const SETUP = "const cp = require('child_process');\ncp.exec(process.env.SETUP_COMMAND);\neval(process.env.SETUP_CODE);\n";
+
+// Each case is one release 2.0.0 of an old and popular package, with what the other versions declare.
+const CASES = {
+  'new-command': { manifest: HOOK, files: { 'setup.js': SETUP }, old: {} },
+  'known-command': { manifest: HOOK, files: { 'setup.js': SETUP }, old: HOOK },
+  'burst-command': { manifest: HOOK, files: { 'setup.js': SETUP }, old: {}, recent: HOOK },
+  'new-command-calm': { manifest: HOOK, files: { 'setup.js': SETUP }, old: {}, waiting: 0 },
+  'also-by-score': { manifest: { ...HOOK, dependencies: { 'dep-fresh': '^1.0.0' } }, files: { 'setup.js': SETUP }, old: {}, young: true },
+  'fresh-dependency': { manifest: { dependencies: { 'dep-fresh': '^1.0.0' } }, old: {} },
+  'old-dependency': { manifest: { dependencies: { 'dep-old': '^1.0.0' } }, old: {} },
+  'quiet-no-document': { manifest: { dependencies: { 'dep-old': '^1.0.0' } }, old: {}, status: 503 },
+  'quiet-old-removed': { manifest: { dependencies: { 'dep-old': '^1.0.0' } }, old: null, recent: { dependencies: { 'dep-old': '^1.0.0' } } },
+  'quiet-known': { manifest: { dependencies: { 'dep-old': '^1.0.0' } }, old: { dependencies: { 'dep-old': '^1.0.0' } }, recent: { dependencies: { 'dep-old': '^1.0.0' } } },
+  'nothing-installed': { manifest: {}, old: {}, status: 503 }
+};
+
+// The real scan worker, which gets the creation date of a dependency from here.
+const WORKER = `
+  const { EventEmitter } = require('node:events');
+  require('node:https').get = (url, options, done) => {
+    const req = new EventEmitter(); req.destroy = () => {};
+    setImmediate(() => {
+      const res = Object.assign(new EventEmitter(), { statusCode: 200, headers: {}, resume() {} }); done(res);
+      const days = String(url).endsWith('/dep-fresh') ? 2 : 900;
+      res.emit('data', Buffer.from(JSON.stringify({ time: { created: new Date(Date.now() - days * 864e5).toISOString() }, versions: {} }))); res.emit('end');
+    });
+    return req;
+  };
+  require(${JSON.stringify(path.join(ROOT, 'src/pipeline/scan-worker.js'))});`;
+
+// The real queue and pipeline, with a fixed registry and no network.
+const DRIVER = `
+  const fs = require('node:fs'), path = require('node:path'), dir = process.argv[1], src = f => require(path.resolve('src', f));
+  const cases = JSON.parse(process.argv[2]); let current;
+  const file = () => path.join(dir, current.name + '.tgz');
+  src('shared/download').downloadToFile = async (url, dest) => fs.copyFileSync(file(), dest);
+  const sent = []; src('webhook').sendWebhook = async (url, data) => { sent.push(data.summary.riskScore); };
+  const integrity = () => 'sha512-' + require('node:crypto').createHash('sha512').update(fs.readFileSync(file())).digest('base64');
+  const tarball = () => 'https://registry.npmjs.org/' + current.name + '/-/' + current.name + '-2.0.0.tgz';
+  src('monitor/ingestion')._deps.httpsGet = async url => {
+    if (current.status) throw new Error('HTTP ' + current.status + ' for ' + url);
+    const manifest = more => ({ name: current.name, ...more, dist: { tarball: tarball(), integrity: integrity() } });
+    const versions = { '2.0.0': manifest(current.manifest) }, ago = days => new Date(Date.now() - days * 864e5).toISOString();
+    const time = { created: ago(current.young ? 8 : 3000), '2.0.0': ago(0) };
+    if (current.young) { versions['1.0.0'] = manifest(current.old); time['1.0.0'] = ago(8); }
+    else for (let i = 0; i < 100; i++) { time['1.0.' + i] = ago(2000 - i); if (current.old) versions['1.0.' + i] = manifest(current.old); }
+    if (current.recent) { versions['1.9.0'] = manifest(current.recent); time['1.9.0'] = ago(1); }
+    return JSON.stringify({ name: current.name, 'dist-tags': { latest: '2.0.0' }, time, versions });
+  };
+  require('node:https').request = () => { throw new Error('no network'); };
+  globalThis.fetch = async () => new Response(JSON.stringify({ downloads: current.young ? 5 : 5e6, total: 2 }));
+  const state = src('monitor/state'), q = src('monitor/queue');
+  const stats = { errorsByType: {}, scanned: 0, clean: 0, incomplete: 0, suspect: 0, totalTimeMs: 0, errors: 0,
+    suspectByTier: { t1: 0, t1a: 0, t1b: 0, t2: 0, t3: 0 }, lastReportTime: Date.now(), lastDailyReportDate: state.getParisDateString() };
+  const said = [], log = console.log; console.log = (...a) => { said.push(a.join(' ')); log(...a); };
+  (async () => {
+    const out = {};
+    for (const [name, c] of Object.entries(cases)) {
+      current = { name, ...c }; said.length = 0;
+      const waiting = Array(c.waiting ?? ${WAITING}).fill({ name: 'other', version: '1.0.0', ecosystem: 'npm' });
+      const item = { name, version: '2.0.0', ecosystem: 'npm', ...(c.status && { tarballUrl: tarball(), integrity: integrity() }) };
+      await q.processQueueItem(item, stats, [], new Set(), new Map(), waiting, false);
+      const line = state.loadScanLedger().filter(l => l.name === name).at(-1) || {};
+      out[name] = { sent: sent.splice(0), shed: said.some(l => l.includes('TEMPORAL LOAD-SHED')), outcome: line.outcome, status: line.analysisStatus,
+        notDone: line.notDone, reason: line.alertReason, alone: line.alertAlone, score: line.score, before: line.preRepScore, types: line.types };
+    }
+    log('OUT ' + JSON.stringify(out)); process.exit(0);
+  })().catch(e => { console.error(e); process.exit(1); });`;
+
+async function runReleaseChangeMonitorTests() {
+  console.log('\n=== RELEASE CHANGE IN THE MONITOR TESTS ===\n');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muaddib-release-change-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'worker.js'), WORKER);
+    for (const [name, c] of Object.entries(CASES)) {
+      const folder = path.join(dir, name, 'package');
+      fs.mkdirSync(folder, { recursive: true });
+      for (const [f, text] of Object.entries({ 'package.json': JSON.stringify({ name, version: '2.0.0', ...c.manifest }), ...c.files })) fs.writeFileSync(path.join(folder, f), text);
+      execFileSync('tar', ['czf', path.join('..', name + '.tgz'), 'package'], { cwd: path.join(dir, name) });
+    }
+    // Three processes: each case starts a real scan worker.
+    const names = Object.keys(CASES), runs = await Promise.all([0, 1, 2].map(part => {
+      const home = path.join(dir, 'run' + part), mine = Object.fromEntries(names.filter((_, i) => i % 3 === part).map(n => [n, CASES[n]]));
+      fs.mkdirSync(home);
+      const env = { ...process.env, MUADDIB_DATA_DIR: home, MUADDIB_TARBALL_CACHE_DIR: path.join(home, 'cache'), MUADDIB_NPM_CACHE_DIR: '', MUADDIB_SCAN_LEDGER_FILE: path.join(home, 'ledger.jsonl'),
+        MUADDIB_LOG_DIR: path.join(home, 'logs'), MUADDIB_WEBHOOK_URL: 'https://hooks.example.com/x', MUADDIB_TRIAGE_MODE: 'enforce', MUADDIB_EVAL_SAMPLE_RATE: '0',
+        MUADDIB_ARCHIVE_DIR: path.join(home, 'archive'), MUADDIB_SCAN_WORKER_PATH: path.join(dir, 'worker.js'), ANTHROPIC_API_KEY: '' };
+      for (const k of Object.keys(env)) if (k === 'MUADDIB_NO_REGISTRY_FETCH' || k.startsWith('MUADDIB_MONITOR_TEMPORAL')) delete env[k];
+      return new Promise(resolve => execFile(process.execPath, ['-e', DRIVER, dir, JSON.stringify(mine)], { cwd: ROOT, encoding: 'utf8', timeout: 90000, env, maxBuffer: 1 << 26 },
+        (err, stdout, stderr) => resolve(JSON.parse(/^OUT (.+)$/m.exec(stdout)?.[1] || JSON.stringify({ failed: stdout + stderr })))));
+    }));
+    const out = Object.assign({}, ...runs);
+    if (process.env.SHOW_CASES) console.log(out);
+    const seen = name => { assert.ok(out[name], out.failed); return out[name]; };
+
+    await asyncTest('RELEASE CHANGE MONITOR: a new install command is alerted with 230,000 releases waiting, the temporal checks being off', async () => {
+      const r = seen('new-command');
+      assert.deepEqual([r.shed, r.sent.length, r.reason, r.alone], [true, 1, 'new_install_command', true]);
+      // The score alone would not have sent it.
+      assert.ok(r.before >= 20 && r.score < 35, JSON.stringify(r));
+    });
+    await asyncTest('RELEASE CHANGE MONITOR: the decision is the same with an empty queue', async () => {
+      const { shed, ...calm } = seen('new-command-calm'), { shed: loaded, ...busy } = seen('new-command');
+      assert.deepEqual([shed, loaded], [false, true]);
+      assert.deepEqual([calm.sent.length, calm.reason], [busy.sent.length, busy.reason]);
+    });
+    await asyncTest('RELEASE CHANGE MONITOR: the same release with a known command is not alerted', async () => {
+      const r = seen('known-command');
+      assert.deepEqual([r.shed, r.sent, r.reason, r.notDone], [true, [], undefined, undefined]);
+      assert.equal(r.before, seen('new-command').before);
+    });
+    await asyncTest('RELEASE CHANGE MONITOR: a command already in a version of the day before is still new', async () => {
+      const r = seen('burst-command');
+      assert.deepEqual([r.sent.length, r.reason], [1, 'new_install_command']);
+    });
+    await asyncTest('RELEASE CHANGE MONITOR: an added dependency created two days ago is alerted, an old one is not', async () => {
+      const fresh = seen('fresh-dependency'), old = seen('old-dependency');
+      assert.deepEqual([fresh.shed, fresh.sent.length, fresh.reason, fresh.types], [true, 1, 'suspect_new_dependency', ['trusted_new_unknown_dependency']]);
+      assert.deepEqual([old.sent, old.reason, old.types], [[], undefined, ['trusted_new_dependency']]);
+    });
+    await asyncTest('RELEASE CHANGE MONITOR: a comparison that could not be made is written down, and the scan is not clean', async () => {
+      const lost = seen('quiet-no-document'), removed = seen('quiet-old-removed'), known = seen('quiet-known');
+      assert.deepEqual([lost.outcome, lost.status], ['incomplete', 'INCONCLUSIVE']);
+      assert.ok(lost.notDone.includes('release_change:http_503'), JSON.stringify(lost));
+      assert.deepEqual([removed.outcome, removed.status, removed.notDone], ['incomplete', 'INCONCLUSIVE', ['release_change:old_versions_missing']]);
+      assert.deepEqual([known.outcome, known.status, known.notDone], ['clean', undefined, undefined]);
+    });
+    await asyncTest('RELEASE CHANGE MONITOR: an alert the score sends anyway keeps the reason, without being counted as sent by it alone', async () => {
+      const r = seen('also-by-score');
+      assert.deepEqual([r.sent.length, r.reason, r.alone], [1, 'new_install_command', undefined], JSON.stringify(r));
+    });
+    await asyncTest('RELEASE CHANGE MONITOR: the ledger gives, per day, the alerts by reason and the comparisons not made', async () => {
+      assert.ok(!out.failed, out.failed);
+      const days = {};
+      for (const line of [0, 1, 2].flatMap(p => fs.readFileSync(path.join(dir, 'run' + p, 'ledger.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l)))) {
+        const day = days[line.ts.slice(0, 10)] ??= {};
+        for (const k of [line.alertReason, ...(line.notDone || []).filter(n => n.startsWith('release_change:'))]) if (k) day[k] = (day[k] || 0) + 1;
+      }
+      const total = Object.values(days).reduce((a, d) => { for (const [k, n] of Object.entries(d)) a[k] = (a[k] || 0) + n; return a; }, {});
+      assert.deepEqual(total, { new_install_command: 4, suspect_new_dependency: 1, 'release_change:http_503': 1, 'release_change:old_versions_missing': 1 });
+    });
+    await asyncTest('RELEASE CHANGE MONITOR: a release that installs nothing has nothing to compare', async () =>
+      assert.ok(!seen('nothing-installed').notDone.some(n => n.startsWith('release_change')), JSON.stringify(out['nothing-installed'])));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
+module.exports = { runReleaseChangeMonitorTests };
+if (require.main === module) runReleaseChangeMonitorTests().then(() => { process.exitCode = require('../test-utils').getCounters().failed ? 1 : 0; });

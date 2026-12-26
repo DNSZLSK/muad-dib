@@ -30,6 +30,7 @@
 
 const { dependencyChange } = require('../shared/dependency-change.js');
 const { projectPackument } = require('../scanner/temporal-analysis.js');
+const { projectRelease } = require('./release-change.js');
 const temporal = require('./temporal.js');
 
 const REGISTRY_URL = 'https://registry.npmjs.org';
@@ -46,6 +47,7 @@ const CHECKS = [
 ];
 
 const nothing = reason => ({ missing: reason, history: null, registry: null, reduced: null,
+  release: { status: 'unknown', reason },
   dependencies: { status: 'unknown', reason, previous: null, added: [] } });
 
 /** What the checks need from a full document. */
@@ -57,6 +59,7 @@ function reduce(packument, version) {
     // An old copy of the document: its history is not the one of this release.
     missing: ['no_document', 'version_missing', 'date_missing'].includes(dependencies.reason) ? dependencies.reason : null,
     history, dependencies,
+    release: projectRelease(packument, version),
     registry: describePackument(packument),
     // The reputation signals of a scan with temporal checks come from the reduced document.
     reduced: describePackument(history)
@@ -138,7 +141,10 @@ function createScanDocument(name, { signal = null, kept = null, retryMs = RETRY_
     async dependencies(version) {
       const doc = await load(version);
       return doc.missing === 'offline' ? undefined : doc.dependencies;
-    }
+    },
+
+    /** The release beside the last version published seven days before it (release-change.js). */
+    release: async version => (await load(version)).release
   };
 }
 

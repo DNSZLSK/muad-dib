@@ -26,6 +26,8 @@
 // Lines, by `k` (times in milliseconds):
 //   b  the monitor started              x  it stopped cleanly, everything before is written
 //   s  one finished scan                e  a version given up after too many interruptions
+//      why: reason to alert (release-change.js), alone: 1 when nothing else would have sent it,
+//      cmp: why the release could not be compared
 //   m  one minute: arrivals, versions given up or refused, and per lane the unfinished versions
 //      [count, age of the oldest, count older than one hour, count without an arrival date]
 //   l  lines lost, with the reason
@@ -65,6 +67,9 @@ function track(item, run) {
 // Failures of note(), which has no history at hand: reported by the next write.
 let noteFailures = 0;
 
+const UNCHECKED = 'release_change:';
+const uncheckedChange = notDone => Array.isArray(notDone) ? notDone.find(n => String(n).startsWith(UNCHECKED))?.slice(UNCHECKED.length) : undefined;
+
 /** Called for every scan ledger entry: keeps the last outcome of the version being scanned. Never throws. */
 function note(entry, outcome) {
   try {
@@ -72,7 +77,8 @@ function note(entry, outcome) {
     if (!scan || !entry || entry.name !== scan.item.name) return;
     // Sibling versions can be recorded during the scan of another one.
     if (entry.version && entry.version !== scan.item.version) return;
-    scan.verdict = { outcome, score: entry.score, inconclusive: entry.analysisStatus === 'INCONCLUSIVE' };
+    scan.verdict = { outcome, score: entry.score, inconclusive: entry.analysisStatus === 'INCONCLUSIVE',
+      why: entry.alertReason, alone: entry.alertAlone, unchecked: uncheckedChange(entry.notDone) };
   } catch { noteFailures++; }
 }
 
@@ -136,7 +142,8 @@ function createScanHistory({ dir, pending = () => {}, ordered = true, now = Date
   function scanned(item, { laneOf, seenAt, started, direct = false, failed = false }, result) {
     push({ k: 's', at: now(), ...describe(item, laneOf(), seenAt), start: time(started),
       out: result?.outcome || (failed ? 'error' : null), score: time(result?.score),
-      ...(result?.inconclusive && { inc: 1 }), ...(direct && { direct: 1 }), ...(failed && { err: 1 }) });
+      ...(result?.inconclusive && { inc: 1 }), ...(result?.why && { why: result.why }), ...(result?.alone && { alone: 1 }),
+      ...(result?.unchecked && { cmp: result.unchecked }), ...(direct && { direct: 1 }), ...(failed && { err: 1 }) });
   }
 
   function minute() {
