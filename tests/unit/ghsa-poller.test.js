@@ -5,6 +5,7 @@ const path = require('path');
 const os = require('os');
 const { test, asyncTest, assert } = require('../test-utils');
 const {
+  fetchAllGhsaMalware,
   parseAdvisory,
   pollGhsaOnce,
   loadGhsaCursor,
@@ -180,6 +181,20 @@ async function runGhsaPollerTests() {
   });
 
   // ── Phase 4: crates.io (rust) ecosystem ──
+
+  await asyncTest('fetchAllGhsaMalware: says when the list goes on after the last page read', async () => {
+    const { EventEmitter } = require('events');
+    const httpImpl = { get(o, cb) {
+      const page = Number(/page=(\d)$/.exec(o.path)?.[1] || 1);
+      const res = Object.assign(new EventEmitter(), { statusCode: 200, setEncoding() {}, resume() {},
+        headers: page < 2 ? { link: `<https://api.github.com/advisories?page=${page + 1}>; rel="next"` } : {} });
+      setImmediate(() => { cb(res); res.emit('data', Buffer.from(JSON.stringify([adv('GHSA-' + page, 'npm', 'p' + page, '2026-06-07T00:00:00Z')]))); res.emit('end'); });
+      return new EventEmitter();
+    } };
+    const read = async maxPages => { const r = await fetchAllGhsaMalware('npm', { maxPages, httpImpl }); return [r.length, r.truncated].join(); };
+    assert(await read(1) === '1,true', 'one page of two');
+    assert(await read(2) === '2,false', 'both pages');
+  });
 
   test('parseAdvisory: normalizes GHSA "rust" ecosystem to internal "crates"', () => {
     const rows = parseAdvisory({

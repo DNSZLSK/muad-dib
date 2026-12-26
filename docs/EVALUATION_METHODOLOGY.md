@@ -826,7 +826,7 @@ The static ground-truth TPR in section 14 is measured offline. Since v2.11.67 th
 
 - A per-scan **ledger** (`data/scan-ledger.jsonl`) records every scanned package's outcome; `computeLedgerRollup()` produces a 24h rollup (`alertRate`, per-ecosystem) — a throughput signal, **not** detection TPR.
 - An active **GHSA poller** (~15 min; npm, pypi, crates) builds an authoritative "what should we have caught" denominator (`data/ghsa-malware.jsonl`) plus a feed-health alarm that fires when an IOC feed silently goes dark.
-- **coverage-audit** (`scripts/coverage-audit.js`, daily 05:00 UTC) joins that denominator against ledger outcomes + the tarball archive to compute an honest GHSA-denominated **operational TPR** (`alerted / total`), surfacing `scannedClean` misses as human-gated ground-truth candidates.
+- **coverage-audit** (`scripts/coverage-audit.js`, daily 05:00 UTC) compares the packages named by GitHub malware advisories with the scan history, the ledger and the archive. Its **operational TPR** counts only the packages alerted before their advisory (`alertedBefore / total`); every other case has its own class. `scannedClean` misses are proposed for the ground truth and reviewed by hand.
 
 **Cap PyPI at 35/100:** Python samples are capped at `riskScore=35` even when `globalRiskScore=100`. All 12 PyPI FPs (v2.11.48) cluster at 25-35 (flask 32, django 35, tornado 35, bottle 30, pandas 25, matplotlib 25, plotly 25, bokeh 25, pymongo 35, coverage 32, fabric 35, websockets 35) — the cap artifact, not new rule misfires. Lifting it would drop FPR PyPI toward 0% and unblock PyPI malware detection at higher thresholds (Track E).
 

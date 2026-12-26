@@ -151,7 +151,7 @@ The `coverage` CI job is blocking: `npm run test:coverage` runs c8 (locked devDe
 | FPR random (v2.11.48) | **2.50%** (5/200 random npm packages) — unchanged. |
 | FPR PyPI (v2.11.48) | **9.68%** (12/124 scanned of 132; 8 giant packages failed to download). Most of these FPs came from the MT-1 35 ceiling, closed since (CHANGELOG, Track E). Refresh only from a full `muaddib evaluate`. |
 | ADR | **96.26%** (103/107 available adversarial + holdout) — v2.11.48, stable. |
-| Operational coverage | Not the static GT. `coverage-audit.js` (daily) joins the GHSA malware feed with the scan ledger and archive for a GHSA-denominated operational TPR; `alertRate` is throughput, not TPR. |
+| Operational coverage | Not the static GT. `coverage-audit.js` (daily) compares the GHSA malware advisories with the scan history, ledger and archive; its operational TPR counts only alerts raised before the advisory; `alertRate` is throughput, not TPR. |
 
 **Known issues:**
 - **Defensive IOC catalogs in `dist/`** (@hasna/shield 37 -> 100): a security tool shipping an IOC catalog in its executed `dist/` files is structurally indistinguishable from a real IOC hidden among decoys. Accepted known FP (CHANGELOG, hash/string IOC blind-spot fix).

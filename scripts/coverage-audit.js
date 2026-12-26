@@ -1,146 +1,190 @@
 #!/usr/bin/env node
 /**
- * scripts/coverage-audit.js — Phase 5 capstone: continuous operational-coverage audit.
+ * scripts/coverage-audit.js - what the monitor did with the npm and PyPI packages that a GitHub
+ * malware advisory names. Each package is in one class, the best one over its advisories:
  *
- * Cross-references the authoritative GHSA malware denominator against what the monitor
- * actually did (scan-ledger from Phase 0a/0b) and what it caught (tarball-archive), to
- * produce the HONEST GHSA-denominated operational TPR — the real "105/429" number the
- * whole coverage plan exists to move. Every GHSA malware package is classified:
+ *   alertedBefore     alert on the version of the advisory, before it was published (the rate)
+ *   alertedAfter      alert, but not before the advisory
+ *   alertedUncertain  alert whose date, version or ecosystem is not known (see `uncertain`)
+ *   suspectLow        suspect under the alert score
+ *   scannedClean      read entirely, nothing reported: a detection miss
+ *   notFullyRead      read in part, nothing reported
+ *   noVerdict         dropped, given up, failed, or no usable outcome
+ *   waiting           still on the waiting list
+ *   otherVersion      only other versions were seen
+ *   noTrace           nothing recorded in the period covered
  *
- *   alerted      — we flagged it (ledger outcome suspect/confirmed, or it's in the archive)
- *   scannedClean — we SCANNED it but returned clean  → a detection MISS (false negative)
- *   spilled      — only ever spill-deferred to the disk waiting list (data/scan-backlog.jsonl),
- *                  not yet drained → a throughput/backlog hole, RECOVERABLE once the drain
- *                  catches up. NOT an ingestion gap: it WAS ingested + ledgered (state.js
- *                  SCAN_LEDGER_OUTCOMES — "counted with dropped in the rollup").
- *   dropped      — queue-cap-evicted / ghsa_gone / killed / errored — seen but no verdict and
- *                  not on the waiting list → a throughput/coverage hole (not recoverable)
- *   neverSeen    — never appeared in the ledger at all → a TRUE ingestion gap
+ * Sources: the scan history (30 days), the scan ledger (hours, but the only one that names dropped
+ * and waiting versions), the versions given up, and the tarball archive. The archive also keeps
+ * versions for evaluation: being in it is not an alert.
  *
- * operationalTPR = alerted / total.
+ * Only advisories published since the start of the recorded period are counted (--since, --all).
+ * Missed packages go to data/gt-proposals.json for review: nothing is added to the ground truth.
  *
- * FAIR WINDOW: the scan-ledger only exists since Phase 0a deployed, while GHSA malware
- * goes back years. Counting 2022 malware against a days-old ledger would be dishonest, so
- * by default the denominator is scoped to advisories PUBLISHED since the earliest ledger
- * entry (override with --since <ISO> or --all). The window is printed alongside the number.
- *
- * The scannedClean misses are the highest-value GT candidates (known malware we let
- * through). They are written to data/gt-proposals.json as ADVISORY only — GT promotion is
- * human-gated (CLAUDE.md), never auto-applied to tests/ground-truth/attacks.json.
- *
- * Usage:
- *   node scripts/coverage-audit.js                 # window = ledger start
- *   node scripts/coverage-audit.js --all           # no window (all GHSA history)
- *   node scripts/coverage-audit.js --since 2026-06-01T00:00:00Z
- *   node scripts/coverage-audit.js --json
+ * Usage: node scripts/coverage-audit.js [--all | --since 2026-06-01T00:00:00Z] [--json] [--max-pages 30]
  */
 'use strict';
 
 const fs = require('fs');
 const path = require('path');
 
-const ROOT = path.join(__dirname, '..');
-const ARCHIVE_DIR = process.env.MUADDIB_ARCHIVE_DIR || path.join(ROOT, 'archive');
-const GT_PROPOSALS_FILE = path.join(ROOT, 'data', 'gt-proposals.json');
-const COVERAGE_REPORT_FILE = path.join(ROOT, 'data', 'coverage-audit.json');
+const ALERT_SCORE = 20;
+const GAP_MS = 5 * 60 * 1000; // the history writes one line per minute
+const DAY_FILE = /^\d{4}-\d{2}-\d{2}\.jsonl$/;
 
-// Ledger outcomes that count as "we raised it" vs "we scanned and cleared it".
-const ALERT_OUTCOMES = new Set(['suspect', 'confirmed']);
-const CLEAN_OUTCOMES = new Set([
-  'clean', 'clean_low_signal', 'clean_tooling', 'ml_clean', 'llm_benign',
-  'sandbox_inconclusive', 'sandbox_unconfirmed', 'size_skip', 'static_timeout', 'incomplete'
-]);
+const CLEAN = new Set(['clean', 'clean_low_signal', 'clean_tooling', 'ml_clean', 'llm_benign']);
+const PARTIAL = new Set(['incomplete', 'size_skip', 'static_timeout', 'sandbox_inconclusive', 'sandbox_unconfirmed']);
+const WAITING = new Set(['spilled', 'deferred_capacity']);
+
+// Best first: a package takes the first class that one of its events reaches.
+const CLASSES = ['alertedBefore', 'alertedAfter', 'alertedUncertain', 'suspectLow', 'scannedClean',
+  'notFullyRead', 'noVerdict', 'waiting', 'otherVersion', 'noTrace'];
+
+const LABELS = {
+  alertedBefore: 'alerted before the advisory',
+  alertedAfter: 'alerted after the advisory',
+  alertedUncertain: 'alerted, date, version or ecosystem unknown',
+  suspectLow: `suspect under ${ALERT_SCORE}`,
+  scannedClean: 'scanned clean (missed)',
+  notFullyRead: 'not read entirely',
+  noVerdict: 'no verdict (dropped, given up, failed)',
+  waiting: 'waiting',
+  otherVersion: 'only another version seen',
+  noTrace: 'no trace in the period'
+};
+
+const nameOf = (ecosystem, name) => ecosystem === 'pypi' ? name.toLowerCase().replace(/[-_.]+/g, '-') : name;
+const keyOf = (ecosystem, name) => `${ecosystem}/${nameOf(ecosystem, name)}`;
+const timeOf = v => { const t = typeof v === 'string' ? Date.parse(v) : v; return Number.isFinite(t) ? t : null; };
+
+/** Is this version in the range of the advisory? null when that cannot be told. */
+function inRange(range, version) {
+  if (range === '*' || /^>=? 0(\.0)*$/.test(range)) return true;
+  const exact = /^= ([^\s,]+)$/.exec(range);
+  return exact && version ? exact[1] === version : null;
+}
+
+/** Class of one event for one advisory: [class, reason of the doubt]. */
+function classOfEvent(advisory, event) {
+  const version = inRange(advisory.versionRange, event.version);
+  if (version === false) return ['otherVersion'];
+  if (event.outcome === 'confirmed' || (event.outcome === 'suspect' && event.score >= ALERT_SCORE)) {
+    const published = timeOf(advisory.published_at);
+    if (!event.ecosystem) return ['alertedUncertain', 'ecosystem'];
+    if (version === null) return ['alertedUncertain', 'version'];
+    if (published === null || timeOf(event.at) === null) return ['alertedUncertain', 'date'];
+    return [event.at < published ? 'alertedBefore' : 'alertedAfter'];
+  }
+  if (version === null || !event.ecosystem) return ['noVerdict'];
+  if (event.outcome === 'suspect') return ['suspectLow'];
+  if (CLEAN.has(event.outcome)) return [event.inconclusive ? 'notFullyRead' : 'scannedClean'];
+  if (PARTIAL.has(event.outcome)) return ['notFullyRead'];
+  return [WAITING.has(event.outcome) ? 'waiting' : 'noVerdict'];
+}
+
+const emptyCounts = () => ({ total: 0, ...Object.fromEntries(CLASSES.map(c => [c, 0])) });
 
 /**
- * PURE core. Classify every denominator package against the ledger + archive.
- * @param {Array<{ecosystem:string,name:string}>} denomRows - GHSA malware (deduped upstream or here)
- * @param {Array<{ecosystem:string,name:string,outcome:string}>} ledgerEntries
- * @param {Set<string>} archivedNames - package names present in the tarball-archive (detected)
+ * Pure core.
+ * @param {Array<{ecosystem,name,versionRange,published_at}>} advisories
+ * @param {Array<{ecosystem,name,version,at,outcome,score,inconclusive}>} events  `at` in milliseconds
  */
-function classifyCoverage(denomRows, ledgerEntries, archivedNames) {
-  const led = new Map(); // "eco/name" -> Set<outcome>
-  for (const e of (ledgerEntries || [])) {
-    if (!e || !e.name) continue;
-    const k = `${e.ecosystem || 'unknown'}/${e.name}`;
-    let s = led.get(k);
-    if (!s) { s = new Set(); led.set(k, s); }
-    s.add(e.outcome || 'clean');
-  }
-  const archived = archivedNames || new Set();
-
-  const byEcosystem = Object.create(null);
-  const misses = { scannedClean: [], spilled: [], neverSeen: [] };
-  let total = 0, alerted = 0, scannedClean = 0, spilled = 0, dropped = 0, neverSeen = 0;
-  const seen = new Set();
-
-  for (const r of (denomRows || [])) {
-    if (!r || !r.name) continue;
-    const eco = r.ecosystem || 'unknown';
-    const key = `${eco}/${r.name}`;
-    if (seen.has(key)) continue; // dedup (a package can appear in multiple advisories)
-    seen.add(key);
-    total++;
-    let node = byEcosystem[eco];
-    if (!node) node = byEcosystem[eco] = { total: 0, alerted: 0, scannedClean: 0, spilled: 0, dropped: 0, neverSeen: 0 };
-    node.total++;
-
-    const outcomes = led.get(key);
-    const outArr = outcomes ? [...outcomes] : [];
-    let cls;
-    // Order matters. A terminal scan verdict (alerted / clean) always wins over a
-    // not-yet-scanned state. Among not-scanned states, 'dropped'/'interrupted'/'error'
-    // (gone, no verdict) take precedence over 'spilled' (still on the disk waiting list) so
-    // a package that was spilled then later evicted/errored is never reported as recoverable.
-    // 'spilled' is its OWN bucket — emphatically NOT neverSeen: it WAS ingested + ledgered,
-    // just deferred to the backlog. Lumping it into neverSeen (the pre-fix bug) turned a
-    // throughput/drain hole into a phantom ingestion gap (~150k spilled ledger rows).
-    if (archived.has(r.name) || outArr.some(o => ALERT_OUTCOMES.has(o))) cls = 'alerted';
-    else if (outArr.some(o => CLEAN_OUTCOMES.has(o))) cls = 'scannedClean';
-    else if (outcomes && (outcomes.has('dropped') || outcomes.has('interrupted') || outcomes.has('error'))) cls = 'dropped';
-    else if (outcomes && outcomes.has('spilled')) cls = 'spilled';
-    else cls = 'neverSeen';
-
-    if (cls === 'alerted') { alerted++; node.alerted++; }
-    else if (cls === 'scannedClean') { scannedClean++; node.scannedClean++; misses.scannedClean.push(key); }
-    else if (cls === 'spilled') { spilled++; node.spilled++; misses.spilled.push(key); }
-    else if (cls === 'dropped') { dropped++; node.dropped++; }
-    else { neverSeen++; node.neverSeen++; misses.neverSeen.push(key); }
-  }
-
-  return {
-    total, alerted, scannedClean, spilled, dropped, neverSeen,
-    operationalTPR: total > 0 ? alerted / total : null,
-    byEcosystem, misses
-  };
-}
-
-/** Read the tarball-archive and return the Set of package names we archived (= detected). */
-function loadArchivedNames(archiveDir = ARCHIVE_DIR) {
-  const names = new Set();
-  let dayDirs;
-  try { dayDirs = fs.readdirSync(archiveDir, { withFileTypes: true }); } catch { return names; }
-  for (const d of dayDirs) {
-    if (!d.isDirectory()) continue;
-    let files;
-    try { files = fs.readdirSync(path.join(archiveDir, d.name)); } catch { continue; }
-    for (const f of files) {
-      if (!f.endsWith('.json')) continue;
-      try {
-        const meta = JSON.parse(fs.readFileSync(path.join(archiveDir, d.name, f), 'utf8'));
-        const n = meta && (meta.package || meta.name);
-        if (n) names.add(n);
-      } catch { /* skip unreadable */ }
+function classifyCoverage(advisories, events) {
+  const byKey = new Map();
+  for (const e of events) {
+    // Without an ecosystem, the event may be about either package of that name.
+    for (const eco of e.ecosystem ? [e.ecosystem] : ['npm', 'pypi']) {
+      const key = keyOf(eco, e.name);
+      if (!byKey.has(key)) byKey.set(key, []);
+      byKey.get(key).push(e);
     }
   }
-  return names;
+  const best = new Map();
+  for (const a of advisories) {
+    const key = keyOf(a.ecosystem, a.name);
+    const found = (byKey.get(key) || []).map(e => classOfEvent(a, e));
+    for (const [cls, reason] of [...found, ['noTrace']]) {
+      const rank = CLASSES.indexOf(cls);
+      if (!best.has(key) || rank < best.get(key).rank) best.set(key, { rank, cls, reason, ecosystem: a.ecosystem });
+    }
+  }
+  const counts = emptyCounts(), byEcosystem = {}, uncertain = {};
+  const packages = Object.fromEntries(CLASSES.map(c => [c, []]));
+  for (const [key, { cls, reason, ecosystem }] of best) {
+    for (const node of [counts, byEcosystem[ecosystem] ??= emptyCounts()]) { node.total++; node[cls]++; }
+    packages[cls].push(key);
+    if (reason) uncertain[reason] = (uncertain[reason] || 0) + 1;
+  }
+  return { ...counts, operationalTPR: counts.total ? counts.alertedBefore / counts.total : null, uncertain, byEcosystem, packages };
 }
 
-function earliestLedgerTs(ledgerEntries) {
-  let min = null;
-  for (const e of ledgerEntries) {
-    if (e && e.ts) { const t = Date.parse(e.ts); if (!Number.isNaN(t) && (min === null || t < min)) min = t; }
+const listDir = (dir, options) => {
+  try { return fs.readdirSync(dir, options); } catch (err) { if (err.code === 'ENOENT') return []; throw err; }
+};
+
+function eachLine(file, fn) {
+  require('../src/monitor/state.js')._iterateJsonlSync(file, row => { if (row && typeof row === 'object') fn(row); });
+}
+
+const asked = (wanted, ecosystem, name) => typeof name === 'string' && wanted.has(keyOf(ecosystem, name));
+
+/** Scans of the wanted packages, and the period for which the monitor wrote its minutes. */
+function readHistory(dir, wanted) {
+  const events = [];
+  let from = null, to = null, gapMs = 0, linesLost = 0;
+  for (const file of listDir(dir).filter(f => DAY_FILE.test(f)).sort()) {
+    eachLine(path.join(dir, file), r => {
+      if (r.k === 's' || r.k === 'e') {
+        if (asked(wanted, r.eco, r.name)) events.push({ ecosystem: r.eco, name: r.name, version: r.v, at: r.at, outcome: r.out, score: r.score ?? null, inconclusive: r.inc === 1 });
+      } else if (r.k === 'l') linesLost += r.n || 0;
+      else if (Number.isFinite(r.at)) {
+        from ??= r.at;
+        if (to !== null && r.at - to > GAP_MS) gapMs += r.at - to;
+        to = Math.max(to ?? r.at, r.at);
+      }
+    });
   }
-  return min;
+  return { events, covered: from === null ? null : { source: 'history', from, to, gapMs, linesLost } };
+}
+
+function readLedger(file, wanted) {
+  const events = [];
+  let from = null, to = null;
+  eachLine(file, r => {
+    const at = timeOf(r.ts);
+    if (at !== null) { from = Math.min(from ?? at, at); to = Math.max(to ?? at, at); }
+    if (asked(wanted, r.ecosystem, r.name)) events.push({ ecosystem: r.ecosystem, name: r.name, version: r.version, at, outcome: r.outcome, score: r.score, inconclusive: r.analysisStatus === 'INCONCLUSIVE' });
+  });
+  return { events, covered: from === null ? null : { source: 'ledger', from, to, gapMs: null, linesLost: null } };
+}
+
+function readAbandoned(dir, wanted) {
+  const events = [];
+  for (const file of listDir(dir).filter(f => DAY_FILE.test(f))) {
+    eachLine(path.join(dir, file), r => {
+      if (asked(wanted, r.ecosystem, r.name)) events.push({ ecosystem: r.ecosystem, name: r.name, version: r.version, at: timeOf(r.at), outcome: 'dropped', score: null });
+    });
+  }
+  return events;
+}
+
+/** Archive records. A suspect has a priority; a version kept only for evaluation has none. */
+function readArchive(dir) {
+  const events = [];
+  for (const day of listDir(dir, { withFileTypes: true })) {
+    if (!day.isDirectory()) continue;
+    for (const file of listDir(path.join(dir, day.name))) {
+      if (!file.endsWith('.json')) continue;
+      let r;
+      try { r = JSON.parse(fs.readFileSync(path.join(dir, day.name, file), 'utf8')); } catch { continue; }
+      if (typeof r?.package !== 'string') continue;
+      // Older records have no ecosystem; a scope only exists on npm.
+      const ecosystem = r.ecosystem || (r.package.startsWith('@') ? 'npm' : null);
+      events.push({ ecosystem, name: r.package, version: r.version, at: timeOf(r.timestamp),
+        outcome: r.capture_reasons && !r.priority ? null : 'suspect', score: r.score });
+    }
+  }
+  return events;
 }
 
 function parseArgs(argv) {
@@ -148,87 +192,90 @@ function parseArgs(argv) {
   for (let i = 2; i < argv.length; i++) {
     if (argv[i] === '--json') a.json = true;
     else if (argv[i] === '--all') a.all = true;
-    else if (argv[i] === '--since') a.since = argv[++i];
-    else if (argv[i] === '--max-pages') a.maxPages = parseInt(argv[++i], 10) || 30;
+    else if (argv[i] === '--since') {
+      a.since = timeOf(argv[++i]);
+      if (a.since === null) throw new Error('--since needs a date');
+    } else if (argv[i] === '--max-pages') a.maxPages = parseInt(argv[++i], 10) || 30;
   }
   return a;
 }
 
-function fmtPct(n) { return typeof n === 'number' ? (n * 100).toFixed(1) + '%' : 'n/a'; }
+const percent = n => n === null ? 'n/a' : (n * 100).toFixed(1) + '%';
+const isoOf = ms => new Date(ms).toISOString();
 
-async function main() {
-  const args = parseArgs(process.argv);
-  const { loadScanLedger } = require('../src/monitor/state.js');
-  const { fetchAllGhsaMalware } = require('../src/ioc/ghsa-poller.js');
-
-  const ledger = loadScanLedger();
-  let sinceMs = null;
-  if (!args.all) {
-    sinceMs = args.since ? Date.parse(args.since) : earliestLedgerTs(ledger);
+function print(report) {
+  const c = report.covered;
+  console.log('\n  Operational coverage (GitHub malware advisories, npm and PyPI)');
+  console.log(`  covered   : ${c.from} to ${c.to} (${c.source}${c.gapMs ? `, ${Math.round(c.gapMs / 60000)} min without data` : ''}${c.linesLost ? `, ${c.linesLost} lines lost` : ''})`);
+  console.log(`  advisories: ${report.window ? 'published since ' + report.window : 'all'}; not counted: ${report.excluded.withdrawn} withdrawn, ${report.excluded.beforeWindow} older, ${report.excluded.noDate} without a date`);
+  console.log(`\n  Alerted before the advisory: ${report.alertedBefore}/${report.total}  ${percent(report.operationalTPR)}\n`);
+  for (const cls of CLASSES) console.log(`    ${LABELS[cls].padEnd(46)} ${report[cls]}`);
+  for (const [reason, n] of Object.entries(report.uncertain)) console.log(`      ${reason} unknown: ${n}`);
+  for (const [eco, n] of Object.entries(report.byEcosystem)) {
+    console.log(`\n  ${eco}: ${n.total} packages; ${CLASSES.filter(k => n[k]).map(k => `${LABELS[k]} ${n[k]}`).join('; ')}`);
   }
-
-  // Denominator: full GHSA malware list (npm + pypi), withdrawn excluded, window-scoped.
-  const denom = [];
-  for (const eco of ['npm', 'pypi']) {
-    let rows;
-    try { rows = await fetchAllGhsaMalware(eco, { maxPages: args.maxPages }); }
-    catch (err) { console.error(`[coverage-audit] GHSA fetch ${eco} failed: ${err.message}`); continue; }
-    for (const r of rows) {
-      if (r.withdrawn) continue; // a retracted advisory is not "should have caught"
-      if (sinceMs !== null) {
-        const pub = r.published_at ? Date.parse(r.published_at) : NaN;
-        if (Number.isNaN(pub) || pub < sinceMs) continue;
-      }
-      denom.push({ ecosystem: r.ecosystem, name: r.name });
-    }
-  }
-
-  const archived = loadArchivedNames();
-  const result = classifyCoverage(denom, ledger, archived);
-  const windowStr = sinceMs !== null ? new Date(sinceMs).toISOString() : '(all history)';
-
-  // Persist the report + the human-gated GT proposals (scannedClean = known malware we missed).
-  const report = {
-    generatedAt: new Date().toISOString(),
-    window: windowStr,
-    ledgerEntries: ledger.length,
-    archivedNames: archived.size,
-    ...result
-  };
-  try {
-    if (!fs.existsSync(path.dirname(COVERAGE_REPORT_FILE))) fs.mkdirSync(path.dirname(COVERAGE_REPORT_FILE), { recursive: true });
-    fs.writeFileSync(COVERAGE_REPORT_FILE, JSON.stringify(report, null, 2));
-    fs.writeFileSync(GT_PROPOSALS_FILE, JSON.stringify({
-      generatedAt: report.generatedAt, window: windowStr,
-      note: 'ADVISORY ONLY — GT promotion is human-gated. Review each before adding to tests/ground-truth/attacks.json.',
-      candidates: result.misses.scannedClean
-    }, null, 2));
-  } catch (err) { console.error(`[coverage-audit] persist failed: ${err.message}`); }
-
-  if (args.json) { console.log(JSON.stringify(report, null, 2)); return 0; }
-
-  console.log(`\n  Operational coverage audit (GHSA-denominated)`);
-  console.log(`  window: advisories published since ${windowStr}  |  ledger: ${ledger.length} entries, archive: ${archived.size} names\n`);
-  console.log(`  Operational TPR : ${result.alerted}/${result.total}  ${fmtPct(result.operationalTPR)}   ← headline (alerted / GHSA malware in window)`);
-  console.log(`    alerted       : ${result.alerted}   (ledger suspect/confirmed or archived)`);
-  console.log(`    scanned-clean : ${result.scannedClean}   ← MISSES (we scanned a known-malware pkg and cleared it)`);
-  console.log(`    spilled       : ${result.spilled}   (spill-deferred on the disk waiting list — RECOVERABLE on drain, not yet scanned)`);
-  console.log(`    dropped       : ${result.dropped}   (queue-cap / ghsa_gone / killed / errored, no verdict)`);
-  console.log(`    never-seen    : ${result.neverSeen}   (a TRUE ingestion gap — never appeared in the ledger in-window)`);
-  for (const [eco, n] of Object.entries(result.byEcosystem)) {
-    console.log(`    ${eco.padEnd(5)} : ${n.alerted}/${n.total} alerted · ${n.scannedClean} miss · ${n.spilled} spilled · ${n.dropped} dropped · ${n.neverSeen} never-seen`);
-  }
-  if (result.misses.scannedClean.length) {
-    console.log(`\n  Top detection misses (scanned-clean — GT candidates, written to ${path.relative(ROOT, GT_PROPOSALS_FILE)}):`);
-    for (const m of result.misses.scannedClean.slice(0, 15)) console.log(`    - ${m}`);
-    console.log(`  ${result.misses.scannedClean.length} candidate(s) total — HUMAN-GATED, not auto-added to ground truth.`);
+  if (report.packages.scannedClean.length) {
+    console.log('\n  Missed (written to gt-proposals.json, to be reviewed):');
+    for (const p of report.packages.scannedClean.slice(0, 15)) console.log(`    - ${p}`);
   }
   console.log('');
+}
+
+/** Without every advisory list, or without scan data, there is no rate and the last report stays. */
+async function runAudit({ dataDir, archiveDir, historyDir, ledgerFile, fetchAll, args }) {
+  const stop = reason => { console.error(`[coverage-audit] no rate: ${reason}. The last report is kept.`); return 1; };
+
+  const rows = [], lists = [];
+  for (const eco of ['npm', 'pypi']) {
+    try {
+      const list = await fetchAll(eco, { maxPages: args.maxPages });
+      lists.push({ eco, truncated: list.truncated, oldest: Math.min(...list.map(r => timeOf(r.published_at) ?? Infinity)) });
+      rows.push(...list);
+    } catch (err) { return stop(`the ${eco} advisories could not be read (${err.message})`); }
+  }
+  const wanted = new Set(rows.map(r => keyOf(r.ecosystem, r.name)));
+  const history = readHistory(historyDir, wanted), ledger = readLedger(ledgerFile, wanted);
+  const covered = history.covered || ledger.covered;
+  if (!covered) return stop('no scan history and no scan ledger');
+
+  const since = args.all ? null : args.since ?? covered.from;
+  const short = lists.find(l => l.truncated && (since === null || !(l.oldest < since)));
+  if (short) return stop(`the ${short.eco} advisories stop before the start of the period (--max-pages)`);
+
+  const excluded = { withdrawn: 0, beforeWindow: 0, noDate: 0 };
+  const advisories = rows.filter(r => {
+    const published = timeOf(r.published_at);
+    const why = r.withdrawn ? 'withdrawn' : since === null ? null : published === null ? 'noDate' : published < since ? 'beforeWindow' : null;
+    if (why) excluded[why]++;
+    return !why;
+  });
+  const events = [...history.events, ...ledger.events, ...readAbandoned(path.join(dataDir, 'abandoned-scans'), wanted), ...readArchive(archiveDir)];
+  const generatedAt = new Date().toISOString(), window = since === null ? null : isoOf(since);
+  const report = { generatedAt, window, covered: { ...covered, from: isoOf(covered.from), to: isoOf(covered.to) }, excluded,
+    ...classifyCoverage(advisories, events) };
+
+  const { atomicWriteFileSync } = require('../src/monitor/state.js');
+  atomicWriteFileSync(path.join(dataDir, 'coverage-audit.json'), JSON.stringify(report, null, 2));
+  atomicWriteFileSync(path.join(dataDir, 'gt-proposals.json'), JSON.stringify({ generatedAt, window,
+    note: 'To be reviewed one by one before any is added to tests/ground-truth/attacks.json.',
+    candidates: report.packages.scannedClean }, null, 2));
+  if (args.json) console.log(JSON.stringify(report, null, 2)); else print(report);
   return 0;
 }
 
-if (require.main === module) {
-  main().then(code => process.exit(code || 0)).catch(err => { console.error(err); process.exit(2); });
+async function main() {
+  const args = parseArgs(process.argv);
+  const { dataDir, dataPath } = require('../src/shared/data-dir.js');
+  const { NPM_SEQ_FILE } = require('../src/monitor/state.js');
+  return runAudit({ args, dataDir: dataDir(),
+    archiveDir: process.env.MUADDIB_ARCHIVE_DIR || path.join(__dirname, '..', 'archive'),
+    historyDir: path.join(path.dirname(NPM_SEQ_FILE), 'scan-history'),
+    ledgerFile: process.env.MUADDIB_SCAN_LEDGER_FILE || dataPath('scan-ledger.jsonl'),
+    fetchAll: require('../src/ioc/ghsa-poller.js').fetchAllGhsaMalware });
 }
 
-module.exports = { classifyCoverage, loadArchivedNames, earliestLedgerTs };
+if (require.main === module) {
+  main().then(code => process.exit(code)).catch(err => { console.error(`[coverage-audit] no rate: ${err.message}`); process.exit(2); });
+}
+
+module.exports = { CLASSES, classifyCoverage, readArchive, readHistory, runAudit };
