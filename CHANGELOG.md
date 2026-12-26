@@ -31,6 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Monitor: incomplete and failed scans have their own counters (`src/monitor/scan-document.js`, `src/monitor/state.js`).** A scan that did not read the whole package, or whose analysis is inconclusive, is counted as incomplete instead of clean, in the daily report, the scan statistics and `muaddib stats`, and is not kept as a clean training sample. A failed scan is counted once, as an error or inconclusive, no longer as a suspect as well. A scan with an alert stays an alert. Past counts are not changed.
 - **Monitor: requests for a scoped package are counted under the right kind (`src/monitor/npm-requests.js`).** An encoded `@` made a package document count as a version.
 - **Scanner: the list of executed files belongs to one scan (`src/shared/analyze-helper.js`, `src/scan-context.js`).** It is cleared at the end of each scan, like the other per-scan state, so `muaddib watch` and `muaddib daemon` build it again when they scan the same directory. The detection guard worker now uses one directory per package.
 - **Deployment: `scripts/deploy.sh` no longer stops without a message.** Any stop names its step. The launcher update is tried up to six times while sandboxes are running. When the running monitor was started on another commit than the one on disk, the next run finishes the deployment (dependencies, permissions, image, restart) instead of answering "Already up to date".

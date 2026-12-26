@@ -1273,6 +1273,7 @@ function buildDailyReportEmbed(stats, dailyAlerts, ledgerRollup) {
   const headline = (ledger && ledger.headline && ledger.headline.scanned > 0) ? ledger.headline : null;
   const hScanned = headline ? headline.scanned : stats.scanned;
   const hClean = headline ? headline.clean : stats.clean;
+  const hIncomplete = (headline ? headline.incomplete : stats.incomplete) || 0;
   const hSuspect = headline ? headline.suspect : stats.suspect;
 
   // Prefer in-memory dailyAlerts for top suspects (richer data), fallback to disk
@@ -1417,6 +1418,7 @@ function buildDailyReportEmbed(stats, dailyAlerts, ledgerRollup) {
         { name: 'Flux', value: fluxText, inline: false },
         { name: 'Scanned', value: scannedText, inline: true },
         { name: 'Clean', value: `${hClean}`, inline: true },
+        { name: 'Incomplete', value: `${hIncomplete}`, inline: true },
         { name: 'Suspects', value: `${hSuspect}`, inline: true },
         { name: 'Errors', value: formatErrorBreakdown(stats.errors, stats.errorsByType), inline: true },
         { name: 'Coverage', value: coverageText, inline: true },
@@ -1527,6 +1529,7 @@ async function sendDailyReport(stats, dailyAlerts, recentlyScanned, downloadsCac
     headlineSource: headline ? 'ledger' : 'counters',
     scanned: publishedScanned,
     clean: headline ? headline.clean : stats.clean,
+    incomplete: (headline ? headline.incomplete : stats.incomplete) || 0,
     suspect: headline ? headline.suspect : stats.suspect,
     errors: stats.errors,
     errorsByType: { ...stats.errorsByType },
@@ -1555,6 +1558,7 @@ async function sendDailyReport(stats, dailyAlerts, recentlyScanned, downloadsCac
   // Reset daily counters
   stats.scanned = 0;
   stats.clean = 0;
+  stats.incomplete = 0;
   stats.suspect = 0;
   stats.suspectByTier.t1 = 0;
   stats.suspectByTier.t1a = 0;
@@ -1648,10 +1652,11 @@ function buildReportFromDisk() {
     : scanData.daily.filter(d => d.date >= today);
 
   // Aggregate counters
-  const agg = { scanned: 0, clean: 0, suspect: 0 };
+  const agg = { scanned: 0, clean: 0, incomplete: 0, suspect: 0 };
   for (const d of sinceDays) {
     agg.scanned += d.scanned || 0;
     agg.clean += d.clean || 0;
+    agg.incomplete += d.incomplete || 0;
     agg.suspect += d.suspect || 0;
   }
 
@@ -1690,6 +1695,7 @@ function buildReportEmbedFromDisk() {
       fields: [
         { name: 'Packages Scanned', value: `${agg.scanned}`, inline: true },
         { name: 'Clean', value: `${agg.clean}`, inline: true },
+        { name: 'Incomplete', value: `${agg.incomplete}`, inline: true },
         { name: 'Suspects', value: `${agg.suspect}`, inline: true },
         { name: 'Top Suspects', value: top3Text, inline: false }
       ],

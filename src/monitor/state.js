@@ -1121,7 +1121,8 @@ const CLEAN_LEDGER_OUTCOMES = new Set([
  * @param {string} [e.source]     where the record originated ('scan','queue_cap',...)
  */
 function appendScanLedger(e) {
-  if (e?.notDone?.length) e = { ...e, analysisStatus: 'INCONCLUSIVE', outcome: CLEAN_LEDGER_OUTCOMES.has(e.outcome) ? 'incomplete' : e.outcome };
+  // Not everything was read or checked: never clean.
+  if (e?.notDone?.length || e?.analysisStatus === 'INCONCLUSIVE') e = { ...e, analysisStatus: 'INCONCLUSIVE', outcome: CLEAN_LEDGER_OUTCOMES.has(e.outcome) ? 'incomplete' : e.outcome };
   try {
     if (!e || !e.name) return;
     const dir = path.dirname(SCAN_LEDGER_FILE);
@@ -1346,7 +1347,7 @@ function computeLedgerRollup(sinceTs, opts = {}) {
   // the in-memory stats counters). clean buckets all the benign terminal verdicts;
   // errors only the ledgerized failure outcomes (HTTP/tar failures live in the
   // in-memory errorsByType breakdown, not the ledger).
-  let hClean = 0, hErrors = 0;
+  let hClean = 0, hErrors = 0, hIncomplete = 0;
   const hByTier = { t1: 0, t1a: 0, t1b: 0, t2: 0, t3: 0 };
   let earliest = null, latest = null;
   // Two sets so `vanished` is correct regardless of drop/scan ordering in the file.
@@ -1404,6 +1405,9 @@ function computeLedgerRollup(sinceTs, opts = {}) {
         hClean++;
       } else if (outcome === 'error' || outcome === 'static_timeout') {
         hErrors++;
+      } else {
+        // incomplete, size_skip, sandbox without a verdict: scanned, not vouched for.
+        hIncomplete++;
       }
       if (underCap) { scannedKeys.add(key); allNames.add(e.name); scannedNames.add(e.name); } else exactVanished = false;
     }
@@ -1440,6 +1444,7 @@ function computeLedgerRollup(sinceTs, opts = {}) {
     headline: {
       scanned,
       clean: hClean,
+      incomplete: hIncomplete,
       suspect: alerted,
       errors: hErrors,
       byTier: hByTier
@@ -1478,6 +1483,7 @@ function updateScanStats(result) {
   else if (result === 'sandbox_unconfirmed') { data.stats.sandbox_unconfirmed++; }
   // A check without its npm data (scan-document.js), not a sandbox without a verdict.
   else if (result === 'incomplete') data.stats.incomplete = (data.stats.incomplete || 0) + 1;
+  else if (result === 'error') data.stats.errors = (data.stats.errors || 0) + 1;
 
   const today = getParisDateString();
   let dayEntry = data.daily.find(d => d.date === today);
@@ -1495,6 +1501,7 @@ function updateScanStats(result) {
   else if (result === 'sandbox_inconclusive') { dayEntry.sandbox_inconclusive = (dayEntry.sandbox_inconclusive || 0) + 1; }
   else if (result === 'sandbox_unconfirmed') { dayEntry.sandbox_unconfirmed = (dayEntry.sandbox_unconfirmed || 0) + 1; }
   else if (result === 'incomplete') { dayEntry.incomplete = (dayEntry.incomplete || 0) + 1; }
+  else if (result === 'error') { dayEntry.errors = (dayEntry.errors || 0) + 1; }
 
   const denom = dayEntry.false_positive + dayEntry.confirmed;
   dayEntry.fp_rate = denom > 0 ? dayEntry.false_positive / denom : 0;
@@ -1515,6 +1522,7 @@ function loadDailyStats(stats, dailyAlerts) {
     if (data && typeof data.scanned === 'number') {
       stats.scanned = data.scanned;
       stats.clean = data.clean || 0;
+      stats.incomplete = data.incomplete || 0;
       stats.suspect = data.suspect || 0;
       if (data.suspectByTier) {
         stats.suspectByTier.t1 = data.suspectByTier.t1 || 0;
@@ -1568,6 +1576,7 @@ function saveDailyStats(stats, dailyAlerts) {
     const data = {
       scanned: stats.scanned,
       clean: stats.clean,
+      incomplete: stats.incomplete || 0,
       suspect: stats.suspect,
       suspectByTier: { ...stats.suspectByTier },
       errors: stats.errors,

@@ -172,16 +172,26 @@ function checksNotDone(document, result) {
   return document.notDone();
 }
 
-/** Count a scan without a finding to report. A scan with a check not done is not clean. */
+/** Everything was read (summary.analysisStatus) and every check was made (_notDone). */
+function isComplete(result) {
+  return !result?._notDone?.length && result?.summary?.analysisStatus !== 'INCONCLUSIVE';
+}
+
+/** Count a scan that read only a part of the package, without a finding to report. */
+function countIncomplete(stats, updateScanStats) {
+  stats.incomplete = (stats.incomplete || 0) + 1;
+  updateScanStats('incomplete');
+}
+
+/** Count a scan without a finding to report. An incomplete scan is not clean. */
 function countClean(stats, result, updateScanStats) {
-  const missing = result?._notDone || [];
-  if (!missing.length) {
+  if (isComplete(result)) {
     stats.clean++;
     updateScanStats('clean');
     return 'CLEAN';
   }
-  updateScanStats('incomplete');
-  return `INCOMPLETE (not done: ${missing.join(', ')})`;
+  countIncomplete(stats, updateScanStats);
+  return `INCOMPLETE (not done: ${result._notDone?.length ? result._notDone.join(', ') : 'analysis'})`;
 }
 
-module.exports = { createScanDocument, releaseAlone, lastPublished, checksNotDone, countClean };
+module.exports = { createScanDocument, releaseAlone, lastPublished, checksNotDone, isComplete, countIncomplete, countClean };

@@ -75,12 +75,13 @@ async function runMonitorFeedTests() {
 
   test('MONITOR-FEED: _aggregateDays sums and averages fp_rate', () => {
     const out = _aggregateDays([
-      { scanned: 100, clean: 80, suspect: 15, false_positive: 2, confirmed: 3, sandbox_inconclusive: 4, incomplete: 5, fp_rate: 0.4 },
+      { scanned: 100, clean: 80, suspect: 15, false_positive: 2, confirmed: 3, sandbox_inconclusive: 4, incomplete: 5, errors: 6, fp_rate: 0.4 },
       { scanned: 200, clean: 180, suspect: 15, false_positive: 1, confirmed: 4, sandbox_inconclusive: 0, fp_rate: 0.2 }
     ]);
     assert(out.scanned === 300, 'sum scanned');
     // A day written before this counter existed counts as zero.
     assert(out.incomplete === 5 && out.sandbox_inconclusive === 4, `counted apart, got ${out.incomplete} and ${out.sandbox_inconclusive}`);
+    assert(out.errors === 6, `errors, got ${out.errors}`);
     assert(out.clean === 260, 'sum clean');
     assert(out.suspect === 30, 'sum suspect');
     assert(out.false_positive === 3, 'sum false_positive');

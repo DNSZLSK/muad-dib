@@ -655,11 +655,11 @@ if (command === 'version' || command === '--version' || command === '-v') {
       console.log('  No daily data recorded yet.\n');
       process.exit(0);
     }
-    console.log('  Date         Scanned  Clean  Suspect  FP  Confirmed  FP Rate');
-    console.log('  ' + '-'.repeat(60));
+    console.log('  Date         Scanned  Clean  Incomplete  Suspect  Errors  FP  Confirmed  FP Rate');
+    console.log('  ' + '-'.repeat(80));
     for (const d of last7) {
       const fpRate = (d.fp_rate * 100).toFixed(1) + '%';
-      console.log(`  ${d.date}   ${String(d.scanned).padStart(5)}  ${String(d.clean).padStart(5)}  ${String(d.suspect).padStart(7)}  ${String(d.false_positive).padStart(2)}  ${String(d.confirmed).padStart(9)}  ${fpRate.padStart(7)}`);
+      console.log(`  ${d.date}   ${String(d.scanned).padStart(5)}  ${String(d.clean).padStart(5)}  ${String(d.incomplete || 0).padStart(10)}  ${String(d.suspect).padStart(7)}  ${String(d.errors || 0).padStart(6)}  ${String(d.false_positive).padStart(2)}  ${String(d.confirmed).padStart(9)}  ${fpRate.padStart(7)}`);
     }
     console.log('');
     process.exit(0);
@@ -673,9 +673,11 @@ if (command === 'version' || command === '--version' || command === '-v') {
   console.log('\n  MUAD\'DIB Scan Stats\n');
   console.log(`  Total scanned:      ${s.total_scanned}`);
   console.log(`  Clean:              ${s.clean}`);
+  console.log(`  Incomplete:         ${s.incomplete || 0}`);
   console.log(`  Suspect:            ${s.suspect}`);
   console.log(`  False positives:    ${s.false_positive}`);
   console.log(`  Confirmed malicious: ${s.confirmed_malicious}`);
+  console.log(`  Errors:             ${s.errors || 0}`);
   console.log(`  FP rate:            ${globalFpRate}`);
   console.log('');
   process.exit(0);
