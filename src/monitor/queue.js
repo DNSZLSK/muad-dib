@@ -42,8 +42,7 @@ const { extractInPool } = require('../shared/extract-pool.js');
 const { MAX_TARBALL_SIZE, getMaxFileSize } = require('../shared/constants.js');
 const { acquireRegistrySlot, releaseRegistrySlot, awaitRateToken: awaitRateTokenForWorker, signal429: signal429ForWorker } = require('../shared/http-limiter.js');
 const { loadCachedIOCs } = require('../ioc/updater.js');
-const { scanPackageJson } = require('../scanner/package.js');
-const { scanShellScripts } = require('../scanner/shell.js');
+const { quickScan } = require('./quick-scan.js');
 const { buildTrainingRecord } = require('../ml/feature-extractor.js');
 const { floorSignals } = require('../scoring.js');
 const { appendWorkerMem } = require('./worker-mem.js');
@@ -947,14 +946,11 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
           extractedDir = extractReport.dir;
           checkIdentity(extractedDir);
 
-          const [pkgThreats, shellThreats] = await Promise.all([
-            scanPackageJson(extractedDir),
-            scanShellScripts(extractedDir)
-          ]);
+          const quick = await quickScan(extractedDir);
           // A hostile archive member (HIGH) forces the full scan below.
-          const quickThreats = [...pkgThreats, ...shellThreats, ...extractionFindings(extractReport)];
+          const quickThreats = [...quick.threats, ...extractionFindings(extractReport)];
 
-          bypassQuickScan = identityIssue !== null || quickThreats.some(t =>
+          bypassQuickScan = identityIssue !== null || quick.incomplete.length > 0 || quickThreats.some(t =>
             t.severity === 'CRITICAL' || t.severity === 'HIGH'
           );
 

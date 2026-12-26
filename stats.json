@@ -7,10 +7,10 @@
   "rulesParanoid": 5,
   "compound": 21,
   "astRules": 98,
-  "scannerFiles": 36,
+  "scannerFiles": 37,
   "astDetectors": 16,
   "moduleGraph": 9,
   "pythonAstDetectors": 7,
-  "testFiles": 200,
+  "testFiles": 201,
   "tests": 4545
 }
