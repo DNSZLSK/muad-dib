@@ -208,7 +208,9 @@ function print(report) {
   console.log('\n  Operational coverage (GitHub malware advisories, npm and PyPI)');
   console.log(`  covered   : ${c.from} to ${c.to} (${c.source}${c.gapMs ? `, ${Math.round(c.gapMs / 60000)} min without data` : ''}${c.linesLost ? `, ${c.linesLost} lines lost` : ''})`);
   console.log(`  advisories: ${report.window ? 'published since ' + report.window : 'all'}; not counted: ${report.excluded.withdrawn} withdrawn, ${report.excluded.beforeWindow} older, ${report.excluded.noDate} without a date`);
-  console.log(`\n  Alerted before the advisory: ${report.alertedBefore}/${report.total}  ${percent(report.operationalTPR)}\n`);
+  console.log(`\n  Alerted before the advisory: ${report.alertedBefore}/${report.total}  ${percent(report.operationalTPR)}`);
+  for (const limit of report.limits) console.log(`    ${limit}`);
+  console.log('');
   for (const cls of CLASSES) console.log(`    ${LABELS[cls].padEnd(46)} ${report[cls]}`);
   for (const [reason, n] of Object.entries(report.uncertain)) console.log(`      ${reason} unknown: ${n}`);
   for (const [eco, n] of Object.entries(report.byEcosystem)) {
@@ -252,6 +254,8 @@ async function runAudit({ dataDir, archiveDir, historyDir, ledgerFile, fetchAll,
   const events = [...history.events, ...ledger.events, ...readAbandoned(path.join(dataDir, 'abandoned-scans'), wanted), ...readArchive(archiveDir)];
   const generatedAt = new Date().toISOString(), window = since === null ? null : isoOf(since);
   const report = { generatedAt, window, covered: { ...covered, from: isoOf(covered.from), to: isoOf(covered.to) }, excluded,
+    limits: [`A version published before ${isoOf(covered.from)} was not recorded: it counts as "no trace" and lowers the rate.`,
+      'Only the packages with a GitHub malware advisory are counted, not everything that is published.'],
     ...classifyCoverage(advisories, events) };
 
   const { atomicWriteFileSync } = require('../src/monitor/state.js');

@@ -196,6 +196,13 @@ async function runGhsaPollerTests() {
     assert(await read(2) === '2,false', 'both pages');
   });
 
+  // The audit takes the oldest date read as the end of the list.
+  await asyncTest('fetchAllGhsaMalware: asks for the advisories by date of publication, newest first', async () => {
+    let asked;
+    await fetchAllGhsaMalware('npm', { httpImpl: { get(o) { asked = new URL('https://' + o.hostname + o.path).searchParams; throw new Error('stop'); } } }).catch(() => {});
+    assert(asked.get('sort') === 'published' && asked.get('direction') === 'desc', String(asked));
+  });
+
   test('parseAdvisory: normalizes GHSA "rust" ecosystem to internal "crates"', () => {
     const rows = parseAdvisory({
       ghsa_id: 'GHSA-rust', updated_at: '2026-06-07T00:00:00Z',

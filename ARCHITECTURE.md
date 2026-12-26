@@ -357,7 +357,7 @@ Pre-alert embeds are ecosystem-aware: `registryLink()` resolves npm vs PyPI, and
 
 ### Operational Coverage Audit (v2.11.73, Phase 5)
 
-`scripts/coverage-audit.js` compares the npm and PyPI packages named by a GitHub malware advisory with what the monitor recorded: the scan history (`data/scan-history/`, 30 days), the scan ledger, the versions given up (`data/abandoned-scans/`) and the tarball archive. Name, ecosystem and version must match. Each package is in one class, and the classes add up to the total: alerted before the advisory, alerted after it, alerted with an unknown date, version or ecosystem, suspect under 20, scanned clean (a miss), not read entirely, no verdict, waiting, another version only, no trace. The **operational TPR** is `alertedBefore / total`. Only advisories published since the start of the recorded period are counted, and the period really covered is printed with the minutes without data. If an advisory list is missing or too short, there is no rate and the last report is kept. Outputs: `data/coverage-audit.json`, and `data/gt-proposals.json` with the misses, to be reviewed by hand. Daily at 05:00 UTC (`deploy/muaddib-coverage-audit.timer`; `GITHUB_TOKEN` in `/opt/muaddib/.env` raises the API limit). It is distinct from the static GT TPR and from the ledger `alertRate`.
+`scripts/coverage-audit.js` compares the npm and PyPI packages named by a GitHub malware advisory with what the monitor recorded: the scan history (`data/scan-history/`, 30 days), the scan ledger, the versions given up (`data/abandoned-scans/`) and the tarball archive. Name, ecosystem and version must match. Each package is in one class, and the classes add up to the total: alerted before the advisory, alerted after it, alerted with an unknown date, version or ecosystem, suspect under 20, scanned clean (a miss), not read entirely, no verdict, waiting, another version only, no trace. The **operational TPR** is `alertedBefore / total`. It covers only the packages with a GitHub malware advisory, and a version published before the recorded period counts as no trace. Only advisories published since the start of the recorded period are counted, and the period really covered is printed with the minutes without data. If an advisory list is missing or too short, there is no rate and the last report is kept. Outputs: `data/coverage-audit.json`, and `data/gt-proposals.json` with the misses, to be reviewed by hand. Daily at 05:00 UTC (`deploy/muaddib-coverage-audit.timer`; `GITHUB_TOKEN` in `/opt/muaddib/.env` raises the API limit). It is distinct from the static GT TPR and from the ledger `alertRate`.
 
 ## Behavioral Anomaly Detection
 
@@ -530,7 +530,7 @@ GlassWorm campaign (March 2026, 433+ packages): Unicode invisible characters + B
 
 ### v2.11.73 — Phase 5: coverage-audit capstone
 
-- `scripts/coverage-audit.js` (`classifyCoverage`) joins the GHSA denominator x scan-ledger x archive -> honest operational TPR (`alerted/total`); `data/coverage-audit.json` + human-gated `data/gt-proposals.json`. systemd `muaddib-coverage-audit.{service,timer}` (daily 05:00 UTC).
+- `scripts/coverage-audit.js` (`classifyCoverage`) joins the GHSA denominator x scan-ledger x archive -> operational TPR (`alerted/total`, redefined since: see Operational Coverage Audit); `data/coverage-audit.json` + human-gated `data/gt-proposals.json`. systemd `muaddib-coverage-audit.{service,timer}` (daily 05:00 UTC).
 
 ### v2.11.72 — Phase 2c.2: active GHSA poller
 

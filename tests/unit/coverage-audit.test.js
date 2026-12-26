@@ -187,6 +187,11 @@ async function runCoverageAuditTests() {
     assert.deepEqual(proposals.candidates, ['npm/missed']);
     assert.match(text, /covered[^\n]*2026-06-08T12:00:00/);
     assert.match(text, /1\/6/);
+    // The limits of the rate are next to it, on screen and in the file.
+    assert.match(text, /1\/6[^\n]*\n[^\n]*published before 2026-06-08T12:00:00[^\n]*no trace/);
+    assert.match(text, /only the packages with a GitHub malware advisory/i);
+    assert.equal(report.limits.length, 2);
+    assert.match(report.limits.join(), /before 2026-06-08T12:00:00[^,]*no trace/);
   }));
 
   await asyncTest('COVERAGE: a missing advisory list gives no rate and keeps the last report', () => withDir(async dir => {

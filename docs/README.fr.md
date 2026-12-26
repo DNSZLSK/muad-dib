@@ -809,7 +809,7 @@ Le TPR ground-truth ci-dessus est mesure hors-ligne. Depuis v2.11.67, le moniteu
 - Un **GHSA poller** actif (~15 min ; npm, pypi, crates) construit un denominateur de reference "ce qu'on aurait du attraper" (`data/ghsa-malware.jsonl`), plus une alarme **feed-health** qui se declenche quand un feed IOC s'eteint silencieusement.
 - Le **coverage-audit** (`scripts/coverage-audit.js`, quotidien 05:00 UTC) compare les packages nommes par les avis malware de GitHub avec l'historique des scans, le ledger et l'archive. Son **TPR operationnel** ne compte que les packages alertes avant leur avis (`alertedBefore / total`) ; chaque autre cas a sa propre classe. Les miss `scannedClean` sont proposes pour le ground truth et relus a la main.
 
-Ce TPR operationnel est le vrai taux de detection en production, distinct du TPR GT statique (non re-mesure depuis v2.11.48).
+Ce TPR operationnel ne porte que sur les packages ayant un avis malware GitHub : ce n'est pas un taux de detection sur tout ce qui est publie. Il est distinct du TPR GT statique (non re-mesure depuis v2.11.48).
 
 ### ML Classifier — R&D, actuellement inactif
 
