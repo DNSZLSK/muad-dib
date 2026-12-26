@@ -91,6 +91,16 @@ async function runNpmLayoutTests() {
     }
     assert.deepEqual(await inside([decoy('package/package.json'), member('package/lib/Package.json', '{}')], extractionFindings), []);
   });
+  await asyncTest('NPM LAYOUT: a dot before every name leaves the directory in place, as npm does', () =>
+    inside([real('./package/package.json')], r => assert.deepEqual(fs.readdirSync(r.dir, { recursive: true }).map(f => f.replace(/\\/g, '/')).sort(), ['package', 'package/package.json'])));
+  test('NPM LAYOUT: the reader itself says what it could not follow', () => {
+    const { readMembers } = require('../../src/shared/npm-layout.js');
+    const problem = parts => readMembers(Buffer.concat(parts)).problem;
+    assert.equal(problem([real('package/package.json'), ZERO, ZERO]), null);
+    assert.equal(problem([real('package/package.json'), decoy('package/package.json', { badSum: true })]), 'invalid header');
+    assert.equal(problem([real('package/package.json'), member('package/b.js', 'x', { size: 9000 })]), 'truncated archive');
+    assert.equal(problem([member('package/b.js', '', { type: '2' })]), 'invalid member');
+  });
   await asyncTest('NPM LAYOUT: the extraction pool of the monitor gives the same view', () =>
     inside(CASES['two directories, the last one wins'][0], r => assert.equal(manifest(r), REAL), { ecosystem: 'npm', detailed: true }, extractInPool));
   test('NPM LAYOUT: a pax record is well formed', () => assert.match(pax({ path: 'z/package.json' }).subarray(512).toString(), /^23 path=z\/package\.json\n/));
