@@ -181,6 +181,42 @@ function runDifferentiatorAuditTests() {
     assert(passesGate({ score: 90, tier: '3', findings: ['fetch_decrypt_exec'] }, { minScore: 50, minTier: '1a', hcTypes: hc, highConfidence: true }) === false, 'tier 3 fails the AND even with score+HC');
   });
 
+  // The real command, with a fake list of advisories and nothing written.
+  const auditOf = (args, env = {}) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muaddib-diff-'));
+    const line = (name, score, ts) => JSON.stringify({ ts, name, version: '1.0.0', ecosystem: 'npm', outcome: 'suspect', score, types: ['x'] });
+    fs.writeFileSync(path.join(dir, 'ledger.jsonl'), [line('strong', 20, '2026-07-01T00:00:00Z'), line('weak', 19, '2026-07-01T00:00:00Z'),
+      line('late', 5, '2026-07-01T00:00:00Z'), line('late', 60, '2026-07-05T00:00:00Z')].join('\n') + '\n');
+    fs.writeFileSync(path.join(dir, 'detections.jsonl'), JSON.stringify({ package: 'buffered', version: '1.0.0', ecosystem: 'npm', first_seen_at: '2026-07-01T00:00:00Z', findings: ['x'] }) + '\n');
+    const code = `require('fs').writeFileSync = () => {}; require('./src/ioc/ghsa-poller.js').fetchAllGhsaMalware = async eco =>
+      eco === 'npm' ? [{ ecosystem: 'npm', name: 'late', published_at: '2026-07-03T00:00:00Z' }] : [];
+      process.argv = ['node', 'x', '--json', '--all', ...${JSON.stringify(args)}]; require('./scripts/differentiator-audit.js').main();`;
+    try {
+      return JSON.parse(require('child_process').execFileSync(process.execPath, ['-e', code], { encoding: 'utf8', cwd: path.join(__dirname, '../..'),
+        env: { ...process.env, MUADDIB_SCAN_LEDGER_FILE: path.join(dir, 'ledger.jsonl'), MUADDIB_DETECTIONS_FILE: path.join(dir, 'detections.jsonl'), ...env } }));
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  };
+  test('differentiator-audit: only the alerts from 20 count by default, the others are shown apart', () => {
+    const r = auditOf([]);
+    assert(r.gate === 'score>=20', r.gate);
+    assert(r.counts.netNew === 1 && r.counts.gatedOut === 1, JSON.stringify(r.counts));
+    // Its first alert came after the advisory: the earlier score of 5 was not one.
+    assert(r.counts.ahead === 0 && r.counts.tiedOrBehind === 1, JSON.stringify(r.counts));
+  });
+  test('detectionsFromLedger: without a minimum score, an entry without a score still counts', () => {
+    const out = detectionsFromLedger([{ name: 'p', ecosystem: 'npm', outcome: 'suspect', ts: '2026-07-01T00:00:00Z' }, { name: 'p', ecosystem: 'npm', outcome: 'suspect', ts: '2026-07-02T00:00:00Z', score: 30 }]);
+    assert(out.length === 1 && out[0].first_seen_at === '2026-07-01T00:00:00Z', JSON.stringify(out));
+  });
+  test('differentiator-audit: --min-score replaces the default, 0 removes it', () => {
+    const all = auditOf(['--min-score', '0']), high = auditOf(['--min-score', '60']);
+    assert(all.gate === 'none (raw)' && all.counts.netNew === 2 && all.counts.ahead === 1, JSON.stringify(all.counts));
+    assert(high.gate === 'score>=60' && high.counts.netNew === 0 && high.counts.gatedOut === 2, JSON.stringify(high.counts));
+  });
+  test('differentiator-audit: the detections buffer has no score, so no default applies to it', () => {
+    const r = auditOf(['--source', 'detections']);
+    assert(r.gate === 'none (raw)' && r.counts.netNew === 1, r.gate + JSON.stringify(r.counts));
+  });
+
   test('classifyDifferentiator: no gate → nothing gated (backward compatible)', () => {
     const dets = [{ package: 'p', version: '1', ecosystem: 'npm', first_seen_at: '2026-07-01T00:00:00Z', findings: ['x'], score: 1, tier: '3' }];
     const r = classifyDifferentiator(dets, new Map(), IOC);

@@ -32,10 +32,11 @@
  * patterns on legit packages — prototype_pollution / high_entropy_string /
  * credential_regex_harvest). A feed publishes only the high-confidence subset.
  * The gate (all provided flags AND-combined; ledger source carries score/tier):
- *   --min-score N        keep detections with riskScore >= N
+ *   --min-score N        keep detections with riskScore >= N (default 20, the alert
+ *                        threshold; 0 keeps everything). The detections buffer has
+ *                        no score: no default there.
  *   --min-tier  1a|1b|2|3 keep detections at/above this suspect tier
  *   --high-confidence    keep only detections with a HIGH_CONFIDENCE_MALICE_TYPES finding
- * With no gate flags the raw (noisy) number is reported, as before.
  *
  * Lead-time is a MEDIAN (robust to the tail) and conservative: first_seen is bounded
  * below by when the ledger started; GHSA published_at is advisory-publication time
@@ -45,7 +46,7 @@
  * into detections.jsonl so `muaddib detections --stats` shows a real lead-time.
  *
  * Usage:
- *   node scripts/differentiator-audit.js                              # ledger, no gate
+ *   node scripts/differentiator-audit.js                              # ledger, alerts from 20
  *   node scripts/differentiator-audit.js --high-confidence            # publishable subset
  *   node scripts/differentiator-audit.js --min-tier 1a --min-score 50
  *   node scripts/differentiator-audit.js --source detections --write  # backfill the buffer
@@ -61,6 +62,8 @@ const REPORT_FILE = path.join(ROOT, 'data', 'differentiator-audit.json');
 
 // Ledger outcomes that count as "we raised it" (mirrors coverage-audit ALERT_OUTCOMES).
 const ALERT_OUTCOMES = new Set(['suspect', 'confirmed']);
+// A suspect under this score raised no alert (same threshold as coverage-audit).
+const ALERT_SCORE = 20;
 
 // Suspect-tier ordering for --min-tier. 1a is the highest-confidence tier.
 const TIER_RANK = { '1a': 4, '1': 4, '1b': 3, '2': 2, '3': 1 };
@@ -225,14 +228,19 @@ function leadStats(hours) {
  * Reduce raw scan-ledger entries (many per package, one per scan) to one
  * detection-shaped record per package: the EARLIEST suspect/confirmed as first_seen,
  * the union of finding types, the max score, and the best (highest) tier/severity.
+ * With a minimum score, a package that reached it is dated from the entry that did.
  * PURE. This is the source that gives a real multi-week window.
  */
-function detectionsFromLedger(ledgerEntries) {
+function detectionsFromLedger(ledgerEntries, minScore = 0) {
   const byKey = new Map();
+  const keyOf = e => `${e.ecosystem || 'unknown'}/${e.name}`;
+  const reaches = e => !minScore || e.score >= minScore;
+  const reached = new Set((ledgerEntries || []).filter(e => e && e.name && ALERT_OUTCOMES.has(e.outcome) && reaches(e)).map(keyOf));
   for (const e of (ledgerEntries || [])) {
     if (!e || !e.name || !ALERT_OUTCOMES.has(e.outcome)) continue;
     const eco = e.ecosystem || 'unknown';
-    const key = `${eco}/${e.name}`;
+    const key = keyOf(e);
+    if (reached.has(key) && !reaches(e)) continue;
     const tsMs = e.ts ? Date.parse(e.ts) : NaN;
     let rec = byKey.get(key);
     if (!rec) {
@@ -304,6 +312,8 @@ function parseArgs(argv) {
     else if (v === '--max-pages') a.maxPages = parseInt(argv[++i], 10) || 30;
     else if (v === '--top') a.top = parseInt(argv[++i], 10) || 20;
   }
+  if (a.minScore === null && a.source === 'ledger') a.minScore = ALERT_SCORE;
+  if (a.minScore === 0) a.minScore = null;
   return a;
 }
 
@@ -354,10 +364,9 @@ async function main() {
   // the gate). --source detections uses the rolling ~28h buffer (needed for --write).
   const records = (args.source === 'detections')
     ? (loadDetections().detections || [])
-    : detectionsFromLedger(loadScanLedger());
+    : detectionsFromLedger(loadScanLedger(), args.minScore || 0);
 
-  // Confidence gate — built only if at least one gate flag is present; otherwise the
-  // raw (noisy) number is reported, as before. hcTypes sourced from classify.js.
+  // Confidence gate, null when nothing is asked. hcTypes sourced from classify.js.
   const gate = (args.minScore != null || args.minTier != null || args.highConfidence)
     ? { minScore: args.minScore, minTier: args.minTier, highConfidence: args.highConfidence, hcTypes: HIGH_CONFIDENCE_MALICE_TYPES }
     : null;
@@ -465,6 +474,6 @@ if (require.main === module) {
 }
 
 module.exports = {
-  classifyDifferentiator, passesGate, leadStats, buildGhsaMap,
+  main, classifyDifferentiator, passesGate, leadStats, buildGhsaMap,
   detectionsFromLedger, tierRank, maxSeverity, earliestTs, backfillDetections
 };

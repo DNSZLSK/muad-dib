@@ -38,7 +38,8 @@ const WORKER = `
 const DRIVER = `
   const fs = require('node:fs'), path = require('node:path'), dir = process.argv[1];
   const src = f => require(path.resolve('src', f));
-  src('shared/download').downloadToFile = async (url, dest) => fs.copyFileSync(path.join(dir, url.match(/one-pkg-(.+)\\.tgz/)[1] + '.tgz'), dest);
+  let download = async (url, dest) => fs.copyFileSync(path.join(dir, url.match(/one-pkg-(.+)\\.tgz/)[1] + '.tgz'), dest);
+  src('shared/download').downloadToFile = (url, dest) => download(url, dest);
   // Only one clean sample in a hundred is written: count the calls.
   const samples = []; src('ml/jsonl-writer').appendRecord = r => { samples.push(r); };
   const quick = src('monitor/quick-scan'), quickScan = quick.quickScan; let quickFails = false;
@@ -68,11 +69,12 @@ const DRIVER = `
   const less = (a, b) => Object.fromEntries(Object.keys(a).filter(k => typeof a[k] === 'number' && k !== 'fp_rate' && a[k] !== (b[k] || 0)).map(k => [k, a[k] - (b[k] || 0)]));
   const scan = async (version, more = {}) => {
     const before = { tiers: counts(stats.suspectByTier), memory: counts(stats), all: state.loadScanStats().stats, day: state.loadScanStats().daily.at(-1) || {} };
-    await q.processQueueItem({ name: 'one-pkg', version, ecosystem: 'npm', tarballUrl: url(version), integrity: sha(version), ...more }, stats, [], new Set(), new Map(), [], !!box);
+    const item = { name: 'one-pkg', version, ecosystem: 'npm', tarballUrl: url(version), integrity: sha(version), ...more };
+    await q.processQueueItem(item, stats, [], new Set(), new Map(), [], !!box);
     const after = state.loadScanStats(), e = state.loadScanLedger().at(-1) || {};
     const memory = less(stats, before.memory);
     const training = samples.splice(0).length;
-    return { tiers: less(stats.suspectByTier, before.tiers), outcome: e.outcome, status: e.analysisStatus, training, all: less(after.stats, before.all), day: less(after.daily.at(-1), before.day),
+    return { failure: item._scanFailure, failures: memory.errors || 0, source: e.source, tiers: less(stats.suspectByTier, before.tiers), outcome: e.outcome, status: e.analysisStatus, training, all: less(after.stats, before.all), day: less(after.daily.at(-1), before.day),
       memory: Object.fromEntries(['scanned', 'clean', 'incomplete', 'suspect'].map(k => [k, memory[k] || 0])) };
   };
   (async () => { const out = await (async () => { SCENARIO })(); console.log('CASES ' + JSON.stringify(out)); process.exit(0); })()
@@ -104,17 +106,26 @@ function drive(scenario, more = {}) {
 
 module.exports = async function scanOutcomeTests() {
   const each = list => `const out = {}; for (const v of ${JSON.stringify(list)}) out[v] = await scan(v); return out;`;
-  const [seen, large, temporal, shown] = await Promise.all([
+  const [seen, large, refused, temporal, shown] = await Promise.all([
     drive(each(Object.keys(ANSWERS))),
     drive(`const large = { unpackedSize: 20 * 1024 * 1024 }; const read = await scan('1.0.0', large);
       quickFails = true;
       return { read, unread: await scan('1.0.1', large), alerted: await scan('1.4.0', { unpackedSize: 5 }) };`),
+    // Archives over the limit: known from the registry, once received, refused while received, refused when opened.
+    drive(`const out = { announced: await scan('1.0.0', { unpackedSize: 60 * 1024 * 1024 }) };
+      download = async (url, dest) => { fs.writeFileSync(dest, ''); fs.truncateSync(dest, 51 * 1024 * 1024); }; out.received = await scan('1.0.1');
+      download = async () => { throw new Error('Package too large: 60000000 bytes (max 52428800)'); }; out.stopped = await scan('1.1.0');
+      const Zip = require('adm-zip'), zip = new Zip(); zip.addFile('one.txt', Buffer.alloc(51 * 1024 * 1024)); const wheel = path.join(dir, 'one.whl'); zip.writeZip(wheel);
+      download = async (url, dest) => fs.copyFileSync(wheel, dest);
+      out.opened = await scan('1.1.1', { ecosystem: 'pypi', tarballUrl: 'https://files.pythonhosted.org/one_pkg-1.1.1-py3-none-any.whl', integrity: null });
+      return out;`),
     drive(`hook = '1.0.0'; versions.splice(0, 0, '0.9.0'); fs.copyFileSync(path.join(dir, '1.0.0.tgz'), path.join(dir, '0.9.0.tgz'));
       const full = await scan('1.0.0'); hook = '1.0.1'; const partial = await scan('1.0.1'); hook = '1.3.0'; return { full, partial, passive: await scan('1.3.0') };`,
     { MUADDIB_MONITOR_TEMPORAL: 'true' }),
     // One scan of every kind, then every place that shows the counts.
     drive(`for (const v of ['1.0.0', '1.0.1', '1.3.0', '1.4.1', '1.5.0', '2.0.0', '2.0.1', '2.0.2', '2.0.3']) await scan(v);
       await scan('1.0.0', { unpackedSize: 20 * 1024 * 1024 }); await scan('1.0.0', { integrity: sha('1.1.0') });
+      await scan('1.0.0', { unpackedSize: 60 * 1024 * 1024 });
       for (box of ['none', 'nothing', 'found']) await scan('1.4.0');
       const web = src('monitor/webhook'), fields = e => Object.fromEntries(e.embeds[0].fields.map(f => [f.name, f.value]));
       const numbers = (...v) => v.map(x => parseInt(x, 10)), pick = f => numbers(f.Scanned || f['Packages Scanned'], f.Clean, f.Incomplete, f.Suspects, f.Errors);
@@ -185,12 +196,21 @@ module.exports = async function scanOutcomeTests() {
     }
     assert.equal(r.alerted.outcome, 'suspect');
   });
+  await check('an archive too large to be read is incomplete, and in the ledger', refused, r => {
+    for (const k of ['announced', 'received', 'stopped', 'opened']) {
+      assert.deepEqual([r[k].outcome, r[k].source, r[k].memory], ['size_skip', 'archive_too_large', { scanned: 1, clean: 0, incomplete: 1, suspect: 0 }], k);
+      counted(r[k], { incomplete: 1 });
+      // Not a failure of the monitor, but the package still has no verdict.
+      assert.equal(r[k].failures, 0, k);
+      assert.match(r[k].failure, /too large|exceeds/, k);
+    }
+  });
   await check('every place shows the same counts, and they add up to the total', shown, r => {
     for (const [place, counts] of Object.entries(r.places)) {
-      assert.deepEqual(counts, [14, 3, 2, 4, 5], place);
+      assert.deepEqual(counts, [15, 3, 3, 4, 5], place);
       assert.equal(counts[0], counts.slice(1).reduce((a, b) => a + b), place);
     }
-    assert.equal(r.back, 2);
+    assert.equal(r.back, 3);
     assert.match(r.whole, /confirmed by the sandbox: +1\n/);
     assert.doesNotMatch(r.whole, /Not classified/);
     assert.deepEqual(new Set(r.live), new Set([r.live[2]]));

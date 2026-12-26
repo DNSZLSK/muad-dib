@@ -188,6 +188,18 @@ function countIncomplete(stats, updateScanStats) {
   updateScanStats('incomplete');
 }
 
+/** Was the archive refused for its size, during the download or when it was opened? */
+function isTooLarge(err) {
+  return /^(Package too large|Zip extract refused: total uncompressed size)/.test(err?.message || '');
+}
+
+/** Count an archive too large to be read. Without a verdict, the caller still treats it as a scan that failed. */
+function countTooLarge(release, stats, updateScanStats, reason = 'archive too large') {
+  countIncomplete(stats, updateScanStats);
+  require('./state.js').appendScanLedger({ ...release, outcome: 'size_skip', source: 'archive_too_large' });
+  return { scanFailed: reason, unclassified: true };
+}
+
 /** Count a scan without a finding to report. An incomplete scan is not clean. */
 function countClean(stats, result, updateScanStats) {
   if (isComplete(result)) {
@@ -199,4 +211,4 @@ function countClean(stats, result, updateScanStats) {
   return `INCOMPLETE (not done: ${result._notDone?.length ? result._notDone.join(', ') : 'analysis'})`;
 }
 
-module.exports = { createScanDocument, releaseAlone, lastPublished, checksNotDone, isComplete, countIncomplete, countClean };
+module.exports = { createScanDocument, releaseAlone, lastPublished, checksNotDone, isComplete, countIncomplete, countClean, isTooLarge, countTooLarge };
