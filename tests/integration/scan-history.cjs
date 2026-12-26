@@ -87,7 +87,7 @@ module.exports = async function runHistoryTests() {
     await m.scan();
     m.owner.history.tick();
     assert.deepEqual(of(t.lines(), 's').map(s => [s.eco, s.name, s.lane, s.out, s.inc]),
-      [['pypi', 'wheel', 'pypi', 'clean', 1], ['npm', 'silent', 'rest', null, undefined]]);
+      [['pypi', 'wheel', 'pypi', 'incomplete', 1], ['npm', 'silent', 'rest', null, undefined]]);
   });
 
   await scenario('a task admitted without the backlog is recorded too', async t => {

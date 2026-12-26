@@ -108,7 +108,7 @@ const {
 const { getNpmLatestTarball, getPyPITarballUrl, isPrereleaseVersion } = require('./ingestion.js');
 const { setAside } = require('./pypi-release-retry.js');
 const { isNotServed, triesOf, versionLimit } = require('./npm-release-retry.js');
-const { createScanDocument, checksNotDone, countClean } = require('./scan-document.js');
+const { createScanDocument, checksNotDone, isComplete, countIncomplete, countClean } = require('./scan-document.js');
 const { keptDocuments } = require('./kept-documents.js');
 const { isTaken, scanOnce } = require('./scan-marks.js');
 const { enqueueScan, dequeueScan, shouldPullNewest } = require('./scan-queue.js');
@@ -422,8 +422,8 @@ function recordTrainingSample(result, params) {
       tier: params.tier || null,
       sandboxResult: params.sandboxResult || null
     });
-    // A scan with a check not done proves nothing: it is not a clean sample.
-    if (record.label !== 'clean' || !result._notDone?.length) appendTrainingRecord(record);
+    // An incomplete scan proves nothing: it is not a clean sample.
+    if (record.label !== 'clean' || isComplete(result)) appendTrainingRecord(record);
     // Phase 0a: per-scan coverage ledger — record this terminal outcome (best-effort;
     // appendScanLedger swallows its own write errors and never throws).
     appendScanLedger({
@@ -961,8 +961,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
             console.log(`[MONITOR] SIZE_SKIP: ${name}@${version} — large package (${(unpackedSize / 1024 / 1024).toFixed(1)}MB, quick scan clean)`);
             stats.scanned++;
             stats.totalTimeMs += Date.now() - startTime;
-            stats.clean++;
-            updateScanStats('clean');
+            countIncomplete(stats, updateScanStats);
             appendScanLedger({ name, version, ecosystem, outcome: 'size_skip', score: 0, source: 'size_skip_quick_clean' });
             return;
           }
@@ -984,8 +983,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
             console.log(`[MONITOR] SIZE_SKIP: ${name}@${version} — large package (${(unpackedSize / 1024 / 1024).toFixed(1)}MB, extract failed)`);
             stats.scanned++;
             stats.totalTimeMs += Date.now() - startTime;
-            stats.clean++;
-            updateScanStats('clean');
+            countIncomplete(stats, updateScanStats);
             appendScanLedger({ name, version, ecosystem, outcome: 'size_skip', score: 0, source: 'size_skip_extract_failed' });
             return;
           }
@@ -1129,15 +1127,15 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
         stats.totalTimeMs += Date.now() - startTime;
         // Garde-fou: a static-scan timeout must NOT count as clean — a package that
         // deliberately hangs the parser to evade analysis would otherwise be relabelled
-        // benign. Count as inconclusive (excluded from the FP/TP denominator).
-        updateScanStats('sandbox_inconclusive');
+        // benign. Counted as an error, like in the ledger headline.
+        updateScanStats('error');
         // Ledger the inconclusive timeout — the 'static_timeout' outcome existed but was
         // emitted nowhere, so a parser-hang evasion vanished from coverage. Best-effort.
         try {
           appendScanLedger({ name, version, ecosystem, outcome: 'static_timeout', source: 'static_timeout',
             staticMs: staticStart ? Date.now() - staticStart : null });
         } catch { /* ledger is best-effort */ }
-        return { scanFailed: 'static timeout', sandboxResult: null, staticClean: false };
+        return { scanFailed: 'static timeout', unclassified: true, sandboxResult: null, staticClean: false };
       }
       throw staticErr;
     } finally {
@@ -1193,7 +1191,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
       stats.scanned++;
       stats.totalTimeMs += Date.now() - startTime;
       stats.identityInconclusive = (stats.identityInconclusive || 0) + 1;
-      updateScanStats('sandbox_inconclusive');
+      updateScanStats('error');
       console.log(`[MONITOR] INCONCLUSIVE (identity: ${identityIssue}): ${name}@${version} (${result.summary.total} finding(s))`);
       appendScanLedger({ name, version, ecosystem, outcome: 'error', analysisStatus: 'INCONCLUSIVE', identity: identityIssue,
         score: result.summary.riskScore, maxSeverity: result.summary.riskLevel, types: [...new Set((result.threats || []).map(t => t.type))],
@@ -1242,7 +1240,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
           stats.totalTimeMs += elapsed;
           console.log(`[MONITOR] ${countClean(stats, result, updateScanStats)} (first-publish sandbox OK): ${name}@${version} (${(elapsed / 1000).toFixed(1)}s)`);
           recordTrainingSample(result, { name, version, ecosystem, label: 'clean', registryMeta: meta, unpackedSize: meta.unpackedSize, npmRegistryMeta, fileCountTotal, hasTests });
-          return { sandboxResult, staticClean: true, firstPublishSandbox: true };
+          return { sandboxResult, staticClean: true, incomplete: !isComplete(result), firstPublishSandbox: true };
         }
       } else {
         stats.scanned++;
@@ -1250,7 +1248,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
         stats.totalTimeMs += elapsed;
         console.log(`[MONITOR] ${countClean(stats, result, updateScanStats)}: ${name}@${version} (0 findings, ${(elapsed / 1000).toFixed(1)}s)`);
         recordTrainingSample(result, { name, version, ecosystem, label: 'clean', registryMeta: meta, unpackedSize: meta.unpackedSize, npmRegistryMeta, fileCountTotal, hasTests });
-        return { sandboxResult: null, staticClean: true };
+        return { sandboxResult: null, staticClean: true, incomplete: !isComplete(result) };
       }
     } else {
       const counts = [];
@@ -1285,7 +1283,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
         };
         appendAlert(alert);
         recordTrainingSample(result, { name, version, ecosystem, label: 'clean', registryMeta: meta, unpackedSize: meta.unpackedSize, npmRegistryMeta, fileCountTotal, hasTests });
-        return { sandboxResult: null, staticClean: true };
+        return { sandboxResult: null, staticClean: true, incomplete: !isComplete(result) };
       } else {
         // No popularity-based skip here. The TRUSTED (popular) shortcut that used
         // to live at this point was a whitelist-by-downloads — CLAUDE.md forbids
@@ -1309,7 +1307,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
           stats.totalTimeMs += elapsed;
           console.log(`[MONITOR] ${countClean(stats, result, updateScanStats)} (low-signal): ${name}@${version} (${counts.join(', ')})`);
           recordTrainingSample(result, { name, version, ecosystem, label: 'clean', registryMeta: meta, unpackedSize: meta.unpackedSize, npmRegistryMeta, fileCountTotal, hasTests });
-          return { sandboxResult: null, staticClean: true };
+          return { sandboxResult: null, staticClean: true, incomplete: !isComplete(result) };
         }
 
         const tier = classification.tier;
@@ -1322,9 +1320,9 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
           stats.suspectByTier.t3++;
           console.log(`[MONITOR] SUSPECT T3 (low-intent): ${name}@${version} (${counts.join(', ')})`);
           console.log(`[MONITOR] FINDINGS: ${name}@${version} → ${formatFindings(result)}`);
-          updateScanStats(result._notDone.length ? 'incomplete' : 'clean'); // T3 does not inflate suspect stats
+          countClean(stats, result, updateScanStats); // T3 does not inflate suspect stats
           recordTrainingSample(result, { name, version, ecosystem, label: 'clean', tier: 3, registryMeta: meta, unpackedSize: meta.unpackedSize, npmRegistryMeta, fileCountTotal, hasTests });
-          return { sandboxResult: null, staticClean: true, tier: 3 };
+          return { sandboxResult: null, staticClean: true, incomplete: !isComplete(result), tier: 3 };
         }
 
         // Tier 1a, 1b and Tier 2: count as suspect
@@ -1380,10 +1378,10 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
                 stats.scanned++;
                 const elapsed = Date.now() - startTime;
                 stats.totalTimeMs += elapsed;
-                // Count as clean (ML-filtered), skip sandbox/webhook
-                updateScanStats('ml_clean');
+                // Not a suspect any more (skip sandbox/webhook)
+                countClean(stats, result, updateScanStats);
                 recordTrainingSample(result, { name, version, ecosystem, label: 'ml_clean', tier, registryMeta: meta, unpackedSize: meta.unpackedSize, npmRegistryMeta, fileCountTotal, hasTests });
-                return { sandboxResult: null, mlFiltered: true, tier };
+                return { sandboxResult: null, unclassified: true, mlFiltered: true, tier };
               }
             }
           } catch (err) {
@@ -1668,7 +1666,6 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
           : result.summary.high > 0 ? 'HIGH'
           : result.summary.medium > 0 ? 'MEDIUM' : 'LOW';
         appendDetection(name, version, ecosystem, findingTypes, maxSeverity);
-        recordTrainingSample(result, { name, version, ecosystem, label: 'suspect', tier, sandboxResult, registryMeta: meta, unpackedSize: meta.unpackedSize, npmRegistryMeta, fileCountTotal, hasTests });
 
         // Persist alert locally for ALL suspects (independent of webhook filtering)
         const alertData = buildAlertData(name, version, ecosystem, result, sandboxResult);
@@ -1744,11 +1741,12 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
                     && !hasHC && !hasSandboxEvidence && tier !== '1a') {
                   console.log(`[LLM] SUPPRESS: ${name}@${version} cleared (benign, confidence=${llmResult.confidence})`);
                   stats.llmSuppressed = (stats.llmSuppressed || 0) + 1;
-                  stats.scanned++;
-                  stats.totalTimeMs += Date.now() - startTime;
-                  updateScanStats('llm_benign');
+                  // Already counted as scanned and suspect above.
+                  stats.suspect--;
+                  for (const t of tier === 2 ? [tierKey] : [tierKey, 't1']) stats.suspectByTier[t]--;
+                  countClean(stats, result, updateScanStats);
                   recordTrainingSample(result, { name, version, ecosystem, label: 'llm_benign', tier, registryMeta: meta, unpackedSize: meta.unpackedSize, npmRegistryMeta, fileCountTotal, hasTests });
-                  return { sandboxResult, llmResult, tier, staticScore: result.summary.riskScore || 0 };
+                  return { sandboxResult, llmResult, unclassified: true, tier, staticScore: result.summary.riskScore || 0 };
                 }
               }
             }
@@ -1757,6 +1755,8 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
           }
         }
 
+        // After the review: one ledger line per scan, with its final outcome.
+        recordTrainingSample(result, { name, version, ecosystem, label: 'suspect', tier, sandboxResult, registryMeta: meta, unpackedSize: meta.unpackedSize, npmRegistryMeta, fileCountTotal, hasTests });
         await trySendWebhook(name, version, ecosystem, adjustedResult, sandboxResult, mlResult, llmResult);
         const staticScore = result.summary.riskScore || 0;
         const hasHCThreats = hasHighConfidenceThreat(result);
@@ -1795,11 +1795,11 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
     if (isHeapWatermark) {
       console.error(`[MONITOR] WORKER_HEAP_WATERMARK: ${name}@${version} — scan worker self-terminated over the heap watermark (kept INCONCLUSIVE, not clean)`);
       stats.workerHeapWatermark = (stats.workerHeapWatermark || 0) + 1;
-      updateScanStats('sandbox_inconclusive');
+      updateScanStats('error');
       try {
         appendScanLedger({ name, version, ecosystem, outcome: 'error', source: 'worker_heap_watermark' });
       } catch { /* ledger is best-effort */ }
-      return { scanFailed: 'worker heap watermark', sandboxResult: null, staticClean: false };
+      return { scanFailed: 'worker heap watermark', unclassified: true, sandboxResult: null, staticClean: false };
     }
     // Per-worker resourceLimits breach: the worker died on ITS V8 cap
     // (ERR_WORKER_OUT_OF_MEMORY) instead of blowing the process RSS. Same
@@ -1812,11 +1812,11 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
     if (isWorkerOom) {
       console.error(`[MONITOR] WORKER_OOM: ${name}@${version} — scan worker hit its resourceLimits cap (kept INCONCLUSIVE, not clean)`);
       stats.workerOom = (stats.workerOom || 0) + 1;
-      updateScanStats('sandbox_inconclusive');
+      updateScanStats('error');
       try {
         appendScanLedger({ name, version, ecosystem, outcome: 'error', source: 'worker_oom' });
       } catch { /* ledger is best-effort */ }
-      return { scanFailed: 'worker out of memory', sandboxResult: null, staticClean: false };
+      return { scanFailed: 'worker out of memory', unclassified: true, sandboxResult: null, staticClean: false };
     }
     console.error(`[MONITOR] ERROR scanning ${name}@${version}: ${err.message}`);
     // Ledger the terminal failure so the scan-ledger never over-states coverage (an errored
@@ -1825,7 +1825,8 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
     try {
       appendScanLedger({ name, version, ecosystem, outcome: 'error', source: 'scan_error' });
     } catch { /* ledger is best-effort */ }
-    return { scanFailed: err.message || 'scan error', sandboxResult: null, staticClean: false };
+    updateScanStats('error');
+    return { scanFailed: err.message || 'scan error', unclassified: true, sandboxResult: null, staticClean: false };
   } finally {
     // Evaluation capture (lot 7): random sample or near miss, from the tarball
     // already on disk, before the temp dir goes. Never throws.
@@ -2558,7 +2559,7 @@ async function scanResolved(item, stats, dailyAlerts, recentlyScanned, downloads
         console.log(`[MONITOR] Temporal ${temporalMaxSev} preserved despite static clean scan: ${item.name}@${item.version}`);
         console.log(`[MONITOR] SUSPECT (temporal anomaly, logged only): ${item.name}@${item.version}`);
         stats.suspect++;
-        if (!document?.notDone().length) stats.clean--; // else it was not counted as clean
+        stats[scanResult.incomplete ? 'incomplete' : 'clean']--;
         updateScanStats('suspect');
         // Send webhook for CRITICAL/HIGH temporal findings that aren't sandbox-clean
         if (temporalResult && temporalResult.suspicious) await tryTemporalAlert(temporalResult);

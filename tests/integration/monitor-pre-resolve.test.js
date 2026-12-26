@@ -8,6 +8,7 @@ async function runMonitorPreResolveTests() {
   await require('./exact-version.cjs')();
   await require('./npm-release-retry.cjs')();
   await require('./scan-document.cjs')();
+  await require('./scan-outcomes.cjs')();
   await require('./scan-priority.cjs')();
   await require('./npm-requests.cjs')();
   console.log('\n=== MONITOR PRE-RESOLVE TESTS ===\n');

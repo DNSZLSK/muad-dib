@@ -6429,7 +6429,7 @@ async function runMonitorTests() {
     stats.errorsByType.other = 3;
     try {
       const embed = buildDailyReportEmbed();
-      const errorsField = embed.embeds[0].fields.find(f => f.name === 'Errors');
+      const errorsField = embed.embeds[0].fields.find(f => f.name === 'Failures by cause');
       assert(errorsField, 'Should have Errors field');
       assertIncludes(errorsField.value, '20', 'Errors field should contain total');
       assertIncludes(errorsField.value, 'HTTP: 12', 'Errors field should contain HTTP breakdown');

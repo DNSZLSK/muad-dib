@@ -289,7 +289,7 @@ async function runScanLedgerTests() {
         // errors bucket — only the ledgerized failure outcomes
         { ts: '2026-06-07T10:07:00.000Z', name: 'e1', version: '1', ecosystem: 'npm', outcome: 'error' },
         { ts: '2026-06-07T10:08:00.000Z', name: 'e2', version: '1', ecosystem: 'npm', outcome: 'static_timeout' },
-        // in NO bucket: scanned but neither vouched-for nor failed
+        // incomplete bucket: scanned but neither vouched-for nor failed
         { ts: '2026-06-07T10:09:00.000Z', name: 'n1', version: '1', ecosystem: 'npm', outcome: 'sandbox_inconclusive' },
         { ts: '2026-06-07T10:10:00.000Z', name: 'n2', version: '1', ecosystem: 'npm', outcome: 'size_skip' },
         // dropped: not scanned at all
@@ -301,9 +301,10 @@ async function runScanLedgerTests() {
       assert(r.headline.clean === 5, `all five clean outcomes bucketed (got ${r.headline.clean})`);
       assert(r.headline.suspect === 2, `suspect+confirmed = 2 (got ${r.headline.suspect})`);
       assert(r.headline.errors === 2, `error+static_timeout = 2 (got ${r.headline.errors})`);
-      // clean + suspect + errors + neither-bucket = scanned (nothing double-counted or lost)
-      assert(r.headline.clean + r.headline.suspect + r.headline.errors + 2 === r.headline.scanned,
-        'buckets partition scanned (with 2 in no bucket)');
+      assert(r.headline.incomplete === 2, `sandbox_inconclusive+size_skip = 2 (got ${r.headline.incomplete})`);
+      // nothing double-counted or lost
+      assert(r.headline.clean + r.headline.suspect + r.headline.errors + r.headline.incomplete === r.headline.scanned,
+        'buckets partition scanned');
     } finally { try { fs.unlinkSync(f); } catch {} }
   });
 
