@@ -37,6 +37,7 @@ const fs = require('fs');
 const readline = require('readline');
 
 const { computeLedgerRollup, SCAN_LEDGER_FILE } = require('../monitor/state.js');
+const { storedCounts } = require('../monitor/scan-buckets.js');
 const { dataPath } = require('../shared/data-dir.js');
 
 const SCAN_STATS_FILE = dataPath('scan-stats.json');
@@ -117,22 +118,22 @@ async function buildFprLiveReport(opts = {}) {
   let lifetime = null;
   let trend = [];
   if (stats && stats.stats) {
-    const s = stats.stats;
+    const s = stats.stats, all = storedCounts(s);
     lifetime = {
       total_scanned: s.total_scanned || 0,
-      suspect: s.suspect || 0,
+      suspect: all.suspect,
       confirmed_malicious: s.confirmed_malicious || 0,
       // alertRate ≈ FPR upper bound: of everything scanned, the fraction flagged.
-      alertRate: _pct(s.suspect || 0, s.total_scanned || 0)
+      alertRate: _pct(all.suspect, s.total_scanned || 0)
     };
     const days = Array.isArray(stats.daily) ? stats.daily : [];
     const window = typeof opts.trendDays === 'number' ? opts.trendDays : 14;
     trend = days.slice(-window).map(d => ({
       date: d.date,
       scanned: d.scanned || 0,
-      suspect: d.suspect || 0,
+      suspect: storedCounts(d).suspect,
       confirmed: d.confirmed || 0,
-      alertRate: _pct(d.suspect || 0, d.scanned || 0)
+      alertRate: _pct(storedCounts(d).suspect, d.scanned || 0)
     }));
   }
 
