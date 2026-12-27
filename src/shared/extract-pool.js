@@ -45,8 +45,8 @@
  *  - POOL_SIZE workers max, spawned lazily on demand; idle workers are `unref`'d
  *    so the pool never keeps the process alive on its own.
  *  - One job per worker; excess jobs wait in a FIFO bounded to MAX_PENDING —
- *    past the cap a job rejects immediately (the caller treats it as an extract
- *    failure → size_skip, ledgered) so a slow extractor cannot grow memory
+ *    past the cap a job rejects immediately (the caller treats it as a failed
+ *    scan, ledgered as an error) so a slow extractor cannot grow memory
  *    without bound.
  *  - Per-job timeout terminates and drops a wedged worker and rejects that job —
  *    a pathological archive cannot pin a slot forever.

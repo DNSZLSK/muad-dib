@@ -22,7 +22,7 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const AdmZip = require('adm-zip');
-const { MAX_TARBALL_SIZE, DOWNLOAD_TIMEOUT, MAX_EXTRACTED_SIZE } = require('./constants.js');
+const { MAX_TARBALL_SIZE, DOWNLOAD_TIMEOUT } = require('./constants.js');
 const { tooLarge } = require('./too-large.js');
 const { registryAuthHeaders } = require('./registry-auth.js');
 const { auditTarGz } = require('./tar-audit.js');
@@ -268,27 +268,6 @@ function detectArchiveFormat(archivePath) {
   return 'unknown';
 }
 
-// SECURITY (M4 — audit 2026-07): size that a gzip declares in its last 4 bytes (mod 2^32), read without
-// decompressing. It only refuses an honest oversize archive early; bounded-archive.js holds the real limit.
-function readGzipUncompressedHint(tgzPath) {
-  let fd;
-  try {
-    fd = fs.openSync(tgzPath, 'r');
-    const { size } = fs.fstatSync(fd);
-    if (size < 18) return null; // too small to be a valid gzip member
-    const magic = Buffer.alloc(2);
-    fs.readSync(fd, magic, 0, 2, 0);
-    if (magic[0] !== 0x1f || magic[1] !== 0x8b) return null; // not gzip — let tar error naturally
-    const isize = Buffer.alloc(4);
-    fs.readSync(fd, isize, 0, 4, size - 4);
-    return isize.readUInt32LE(0);
-  } catch {
-    return null; // unreadable hint — never block extraction on a hint failure
-  } finally {
-    if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* ignore */ } }
-  }
-}
-
 /**
  * Extract a tar.gz tarball with the system `tar` binary. Used for npm
  * tarballs and PyPI sdists. Internal implementation — call extractArchive
@@ -436,11 +415,6 @@ function extractArchiveDetailed(archivePath, destDir, options = {}) {
     const { extractAsNpm, extractBounded } = require('./npm-layout.js');
     const runTar = uncompressed => _extractTarGzImpl(archivePath, destDir, uncompressed);
     if (options.ecosystem === 'npm') return extractAsNpm(archivePath, destDir, runTar);
-    // A size declared above the limit is refused at once. A false one is caught by the limit itself.
-    const declared = readGzipUncompressedHint(archivePath);
-    if (declared > MAX_EXTRACTED_SIZE) {
-      throw tooLarge(`Tar extract refused: declared uncompressed size ${declared} exceeds ${MAX_EXTRACTED_SIZE} (possible decompression bomb)`);
-    }
     return extractBounded(archivePath, destDir, runTar);
   }
   if (format === 'zip') return { dir: _extractZipImpl(archivePath, destDir), partial: false };
@@ -554,7 +528,6 @@ module.exports = {
   extractionFindings,
   extractArchiveOffThread,
   detectArchiveFormat,
-  _readGzipUncompressedHint: readGzipUncompressedHint,
   sanitizePackageName,
   isAllowedDownloadRedirect,
   normalizeHostname,
