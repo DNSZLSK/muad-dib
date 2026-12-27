@@ -7,10 +7,10 @@ const zlib = require('node:zlib');
 const assert = require('node:assert/strict');
 const { asyncTest, test } = require('../test-utils');
 
-/** One tar member. `more`: { type, link, size, badSum, prefix }. */
+/** One tar member. `more`: { type, link, size, badSum, prefix, mode }. */
 function member(name, data = '', more = {}) {
   const body = Buffer.from(data), h = Buffer.alloc(512);
-  h.write(name, 0, 100); h.write('0000644\0', 100); h.write('0000000\0', 108); h.write('0000000\0', 116);
+  h.write(name, 0, 100); h.write((more.mode ?? '0000644') + '\0', 100); h.write('0000000\0', 108); h.write('0000000\0', 116);
   h.write((more.size ?? body.length).toString(8).padStart(11, '0') + '\0', 124); h.write('00000000000\0', 136);
   h.fill(' ', 148, 156); h.write(more.type ?? '0', 156); if (more.link) h.write(more.link, 157, 100);
   h.write('ustar\u000000', 257); if (more.prefix) h.write(more.prefix, 345, 155);
@@ -90,6 +90,17 @@ async function runNpmLayoutTests() {
       assert.ok(types.includes('archive_partial_extraction'), JSON.stringify([name, types]));
     }
     assert.deepEqual(await inside([decoy('package/package.json'), member('package/lib/Package.json', '{}')], extractionFindings), []);
+  });
+  await asyncTest('NPM LAYOUT: a file or directory without read permission is readable, as npm makes it', async () => {
+    for (const parts of [[real('package/package.json'), member('package/a.js', 'evil', { mode: '0000000' })],
+      [real('package/package.json'), member('package/lib/', '', { type: '5', mode: '0000000' }), member('package/lib/a.js', 'evil')]]) {
+      await inside(parts, (r, out) => {
+        try {
+          const file = fs.readdirSync(r.dir, { recursive: true }).find(f => f.endsWith('a.js'));
+          assert.ok(file && fs.readFileSync(path.join(r.dir, file), 'utf8') === 'evil');
+        } finally { for (const p of ['package/lib', 'package/a.js']) try { fs.chmodSync(path.join(out, p), 0o755); } catch { /* not in this archive */ } }
+      });
+    }
   });
   await asyncTest('NPM LAYOUT: a dot before every name leaves the directory in place, as npm does', () =>
     inside([real('./package/package.json')], r => assert.deepEqual(fs.readdirSync(r.dir, { recursive: true }).map(f => f.replace(/\\/g, '/')).sort(), ['package', 'package/package.json'])));

@@ -23,7 +23,7 @@
 /**
  * The files npm installs from an archive. npm (pacote with node-tar) drops the first segment of every
  * name, whatever it is, and skips links and unknown types; the last member with a name wins. The system
- * `tar` agrees on a plain archive: one directory, files only. Any other archive is laid out here from its
+ * `tar` agrees on a plain archive: one directory, readable files only. Any other archive is laid out here from its
  * members, so that the scan reads the package.json and the code that npm would run.
  *
  * What npm would skip with a warning, or what cannot be followed, is reported: never a complete extraction.
@@ -124,6 +124,9 @@ function readMembers(buf) {
     }
     extended = {};
     roots.add(name.split('/')[0]);
+    // npm gives the owner every right on a directory and read on a file; `tar` keeps the ones of the archive.
+    const mode = number(buf, at + 100, 8), needed = type === '5' ? 0o700 : 0o400;
+    if ((mode & needed) !== needed) plain = false;
     if (!isPlainName(name) || !(type === '5' || FILE.has(type) && name.includes('/'))) plain = false;
     const target = FILE.has(type) ? installedPath(name) : null;
     // Windows separators and case: npm reads another file there than here.
