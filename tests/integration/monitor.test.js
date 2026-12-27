@@ -1652,8 +1652,6 @@ async function runMonitorTests() {
     assert(trendsField, 'Should have vs Yesterday field');
     const systemField = embed.embeds[1].fields.find(f => f.name === 'System');
     assert(systemField, 'Should have System field');
-    const mlField = embed.embeds[0].fields.find(f => f.name === 'ML');
-    assert(mlField, 'Should have ML field');
 
     // Restore
     stats.errors = origErrors;
@@ -8981,193 +8979,17 @@ async function runMonitorTests() {
     const priorityField = payload.embeds[0].fields.find(f => f.name === 'Priority');
     assert(!priorityField, 'Should NOT have Priority field without priority data');
   });
-  // --- Bug fix: shouldSendWebhook ML override (v2.10.6) ---
-
-  test('MONITOR: shouldSendWebhook returns true when ML malicious p>=0.90 overrides sandbox clean', () => {
+  test('MONITOR: shouldSendWebhook ignores a model verdict', () => {
     const orig = process.env.MUADDIB_WEBHOOK_URL;
     process.env.MUADDIB_WEBHOOK_URL = 'https://hooks.example.com/test';
     try {
-      // sandbox clean, static score 15 (below threshold 20) — normally SUPPRESSED
-      const result = {
-        summary: { riskScore: 15, total: 2, critical: 0, high: 1, medium: 1, low: 0 },
-        threats: [
-          { type: 'env_access', severity: 'HIGH' },
-          { type: 'obfuscation_detected', severity: 'MEDIUM' }
-        ]
-      };
-      const sandbox = { score: 0, severity: 'CLEAN', findings: [] };
-      const mlResult = { prediction: 'malicious', probability: 0.999, reason: 'model' };
-      assert(shouldSendWebhook(result, sandbox, mlResult) === true,
-        'ML malicious p=0.999 should override sandbox clean suppression');
-    } finally {
-      if (orig !== undefined) process.env.MUADDIB_WEBHOOK_URL = orig;
-      else delete process.env.MUADDIB_WEBHOOK_URL;
-    }
-  });
-
-  test('MONITOR: shouldSendWebhook returns false when ML clean p=0.2 does not override', () => {
-    const orig = process.env.MUADDIB_WEBHOOK_URL;
-    process.env.MUADDIB_WEBHOOK_URL = 'https://hooks.example.com/test';
-    try {
-      const result = {
-        summary: { riskScore: 15, total: 2, critical: 0, high: 1, medium: 1, low: 0 },
-        threats: [
-          { type: 'env_access', severity: 'HIGH' },
-          { type: 'obfuscation_detected', severity: 'MEDIUM' }
-        ]
-      };
-      const sandbox = { score: 0, severity: 'CLEAN', findings: [] };
-      const mlResult = { prediction: 'clean', probability: 0.2, reason: 'model' };
-      assert(shouldSendWebhook(result, sandbox, mlResult) === false,
-        'ML clean prediction should not override — still suppressed');
-    } finally {
-      if (orig !== undefined) process.env.MUADDIB_WEBHOOK_URL = orig;
-      else delete process.env.MUADDIB_WEBHOOK_URL;
-    }
-  });
-
-  test('MONITOR: shouldSendWebhook returns false when ML malicious but p<0.90', () => {
-    const orig = process.env.MUADDIB_WEBHOOK_URL;
-    process.env.MUADDIB_WEBHOOK_URL = 'https://hooks.example.com/test';
-    try {
-      const result = {
-        summary: { riskScore: 15, total: 2, critical: 0, high: 1, medium: 1, low: 0 },
-        threats: [
-          { type: 'env_access', severity: 'HIGH' },
-          { type: 'obfuscation_detected', severity: 'MEDIUM' }
-        ]
-      };
-      const sandbox = { score: 0, severity: 'CLEAN', findings: [] };
-      const mlResult = { prediction: 'malicious', probability: 0.85, reason: 'model' };
-      assert(shouldSendWebhook(result, sandbox, mlResult) === false,
-        'ML malicious with p=0.85 (below 0.90 threshold) should not override');
-    } finally {
-      if (orig !== undefined) process.env.MUADDIB_WEBHOOK_URL = orig;
-      else delete process.env.MUADDIB_WEBHOOK_URL;
-    }
-  });
-
-  test('MONITOR: shouldSendWebhook returns false when mlResult is null (unchanged behavior)', () => {
-    const orig = process.env.MUADDIB_WEBHOOK_URL;
-    process.env.MUADDIB_WEBHOOK_URL = 'https://hooks.example.com/test';
-    try {
-      const result = {
-        summary: { riskScore: 15, total: 2, critical: 0, high: 1, medium: 1, low: 0 },
-        threats: [
-          { type: 'env_access', severity: 'HIGH' },
-          { type: 'obfuscation_detected', severity: 'MEDIUM' }
-        ]
-      };
-      const sandbox = { score: 0, severity: 'CLEAN', findings: [] };
-      assert(shouldSendWebhook(result, sandbox, null) === false,
-        'Null mlResult should not change behavior — still suppressed');
-    } finally {
-      if (orig !== undefined) process.env.MUADDIB_WEBHOOK_URL = orig;
-      else delete process.env.MUADDIB_WEBHOOK_URL;
-    }
-  });
-
-  test('MONITOR: shouldSendWebhook ML override at exact boundary p=0.90', () => {
-    const orig = process.env.MUADDIB_WEBHOOK_URL;
-    process.env.MUADDIB_WEBHOOK_URL = 'https://hooks.example.com/test';
-    try {
-      const result = {
-        summary: { riskScore: 15, total: 2, critical: 0, high: 1, medium: 1, low: 0 },
-        threats: [
-          { type: 'env_access', severity: 'HIGH' },
-          { type: 'obfuscation_detected', severity: 'MEDIUM' }
-        ]
-      };
-      const sandbox = { score: 0, severity: 'CLEAN', findings: [] };
-      const mlResult = { prediction: 'malicious', probability: 0.90, reason: 'model' };
-      assert(shouldSendWebhook(result, sandbox, mlResult) === true,
-        'ML malicious with p=0.90 (exact boundary) should override');
-    } finally {
-      if (orig !== undefined) process.env.MUADDIB_WEBHOOK_URL = orig;
-      else delete process.env.MUADDIB_WEBHOOK_URL;
-    }
-  });
-
-  // --- Bug fix: ML override hasHighOrCritical guard (v2.10.6) ---
-
-  test('MONITOR: shouldSendWebhook ML p>=0.90 ALL LOW → suppressed (agentcash repro)', () => {
-    const orig = process.env.MUADDIB_WEBHOOK_URL;
-    process.env.MUADDIB_WEBHOOK_URL = 'https://hooks.example.com/test';
-    try {
-      // Reproduces agentcash@0.13.0: 28 findings ALL LOW, score 22, ML p=0.999
-      const result = {
-        summary: { riskScore: 22, total: 28, critical: 0, high: 0, medium: 0, low: 28 },
-        threats: Array.from({ length: 28 }, (_, i) => ({
-          type: `low_finding_${i}`, severity: 'LOW'
-        }))
-      };
-      const sandbox = { score: 0, severity: 'CLEAN', findings: [] };
-      const mlResult = { prediction: 'malicious', probability: 0.999, reason: 'model' };
-      assert(shouldSendWebhook(result, sandbox, mlResult) === false,
-        'ML p=0.999 with ALL LOW findings should be suppressed (expert FP system overrides ML)');
-    } finally {
-      if (orig !== undefined) process.env.MUADDIB_WEBHOOK_URL = orig;
-      else delete process.env.MUADDIB_WEBHOOK_URL;
-    }
-  });
-
-  test('MONITOR: shouldSendWebhook ML p>=0.90 MEDIUM-only → suppressed', () => {
-    const orig = process.env.MUADDIB_WEBHOOK_URL;
-    process.env.MUADDIB_WEBHOOK_URL = 'https://hooks.example.com/test';
-    try {
-      const result = {
-        summary: { riskScore: 18, total: 5, critical: 0, high: 0, medium: 5, low: 0 },
-        threats: Array.from({ length: 5 }, (_, i) => ({
-          type: `medium_finding_${i}`, severity: 'MEDIUM'
-        }))
-      };
-      const sandbox = { score: 0, severity: 'CLEAN', findings: [] };
-      const mlResult = { prediction: 'malicious', probability: 0.95, reason: 'model' };
-      assert(shouldSendWebhook(result, sandbox, mlResult) === false,
-        'ML p=0.95 with MEDIUM-only findings should be suppressed (no HIGH/CRITICAL)');
-    } finally {
-      if (orig !== undefined) process.env.MUADDIB_WEBHOOK_URL = orig;
-      else delete process.env.MUADDIB_WEBHOOK_URL;
-    }
-  });
-
-  test('MONITOR: shouldSendWebhook ML p>=0.90 + HIGH → sent (regression guard)', () => {
-    const orig = process.env.MUADDIB_WEBHOOK_URL;
-    process.env.MUADDIB_WEBHOOK_URL = 'https://hooks.example.com/test';
-    try {
-      const result = {
-        summary: { riskScore: 25, total: 3, critical: 0, high: 1, medium: 2, low: 0 },
-        threats: [
-          { type: 'env_access', severity: 'HIGH' },
-          { type: 'obfuscation_detected', severity: 'MEDIUM' },
-          { type: 'suspicious_string', severity: 'MEDIUM' }
-        ]
-      };
-      const sandbox = { score: 0, severity: 'CLEAN', findings: [] };
-      const mlResult = { prediction: 'malicious', probability: 0.92, reason: 'model' };
-      assert(shouldSendWebhook(result, sandbox, mlResult) === true,
-        'ML p=0.92 with HIGH finding should send webhook (hasHighOrCritical passes)');
-    } finally {
-      if (orig !== undefined) process.env.MUADDIB_WEBHOOK_URL = orig;
-      else delete process.env.MUADDIB_WEBHOOK_URL;
-    }
-  });
-
-  test('MONITOR: shouldSendWebhook ML p>=0.90 + CRITICAL → sent (regression guard)', () => {
-    const orig = process.env.MUADDIB_WEBHOOK_URL;
-    process.env.MUADDIB_WEBHOOK_URL = 'https://hooks.example.com/test';
-    try {
-      const result = {
-        summary: { riskScore: 30, total: 2, critical: 1, high: 0, medium: 1, low: 0 },
-        threats: [
-          { type: 'reverse_shell', severity: 'CRITICAL' },
-          { type: 'obfuscation_detected', severity: 'MEDIUM' }
-        ]
-      };
-      const sandbox = { score: 0, severity: 'CLEAN', findings: [] };
-      const mlResult = { prediction: 'malicious', probability: 0.99, reason: 'model' };
-      assert(shouldSendWebhook(result, sandbox, mlResult) === true,
-        'ML p=0.99 with CRITICAL finding should send webhook (hasHighOrCritical passes)');
+      const at = riskScore => ({ summary: { riskScore, total: 1, critical: 0, high: 1, medium: 0, low: 0 }, threats: [{ type: 'env_access', severity: 'HIGH' }] });
+      for (const sandbox of [null, { score: 0, severity: 'CLEAN', findings: [] }]) {
+        for (const verdict of [{ prediction: 'malicious', probability: 1 }, { prediction: 'bypass', probability: 1 }, { prediction: 'clean', probability: 0 }]) {
+          assert(shouldSendWebhook(at(15), sandbox, verdict) === false, `${verdict.prediction} should not force an alert`);
+          assert(shouldSendWebhook(at(20), sandbox, verdict) === true, `${verdict.prediction} should not silence an alert`);
+        }
+      }
     } finally {
       if (orig !== undefined) process.env.MUADDIB_WEBHOOK_URL = orig;
       else delete process.env.MUADDIB_WEBHOOK_URL;

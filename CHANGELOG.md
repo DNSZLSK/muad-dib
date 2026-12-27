@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Monitor: alert on what a release changes at install time (`src/monitor/release-change.js`).** A new or modified install command, or an added dependency with a finding of its own, is alerted whatever the reputation of the package. The scan ledger and the scan history keep the reason, and say when the comparison could not be made.
+
 - **Install commands read as commands (`src/shared/shell-command.js`, `src/scanner/install-command.js`).** Quotes, pipes, substitutions, redirections and launched shell scripts are followed, to report a shell connected to the network (`reverse_shell`) or machine data sent over it (`curl_env_exfil`). Used by the CLI and by both analyses of the monitor.
 
 - **Whole environment followed to a network call (`src/scanner/env-flow.js`).** `process.env` taken as one value is followed through copies, encodings and local functions up to the argument of a network call, and reported as `suspicious_dataflow`.
@@ -19,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The ML classifier is no longer called.** The monitor alerts on the rules, the score and the sandbox only, and its daily report no longer has an ML field. `muaddib evaluate` no longer replays the classifier. The training records are still written.
 - **Monitor: the npm document of a package is read once per scan (`src/monitor/scan-document.js`).** The resolution, the triage, the temporal checks, the reputation and the added-dependency check share it, reduced to what they need; the archive addresses come from it too. It is dropped with the scan. A release missing from the document, or whose document is too large, is resolved from its own version document. When the feed gave no version, the last one published is taken from the short document. A check without its data is listed in the scan ledger (`notDone`), and the scan is recorded as `incomplete`, not clean. Such a scan has its own counter in the scan statistics and is not kept as a clean training sample.
 - **Monitor: the scan of a queued release uses the npm document already read for it (`src/monitor/kept-documents.js`).** What the scan needs is kept for that release only, for five minutes at most and within a fixed total size, and goes away with it. Otherwise the document is read again.
 - **Tests: state files, reports and alerts always go to a temporary directory (`tests/isolate.js`).** This now also holds for a test file run alone. The new `MUADDIB_LOG_DIR` moves the reports and alerts written to `logs/`. A test run that changes `data/` or `logs/` of the checkout fails.

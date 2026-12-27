@@ -37,10 +37,8 @@ bin/muaddib.js (yargs CLI)
         ├─► Scoring (src/scoring.js — per-file max + compound boosts)
         └─► Output (CLI / JSON / HTML / SARIF)
 
-    Note: `muaddib scan` does NOT invoke the ML classifier. `src/ml/classifier.js` is
-    exercised only by `muaddib evaluate` (offline metric replay) and `muaddib monitor`
-    (LOG-ONLY since 2026-04-08 — model collapsed pending retrain, see
-    src/monitor/queue.js:628).
+    Note: no command invokes the ML classifier (`src/ml/classifier.js`). The monitor
+    still writes the training records (`src/ml/jsonl-writer.js`).
 ```
 
 **Core orchestration:** `src/index.js` delegates to `src/pipeline/{initializer,executor,processor,outputter}.js`. `executor.js` runs cross-file module graph analysis first (pre-analysis, work budget in source characters), then launches **<!--stat:scanners-->22<!--/stat:scanners--> individual scanners** via `Promise.allSettled` (they are synchronous, so they run one after the other: allSettled isolates a crash, it does not parallelize; the heavy ones stop on a work budget counted in source characters, and the CLI has a hard wall-clock watchdog - architecture lot 2) (intel-triage P1: `scanIocStrings` + `scanAntiForensic` + `scanStubPackage`; Sprint 1: `scanMonorepo` audit MR-C2 fix; v2.11.41+: `scanPythonSource` PYSRC + `scanPythonAst` PYAST), then `processor.js` deduplicates, applies FP reductions + reachability post-processing, scores using per-file max (v2.2.11: `riskScore = min(100, max(file_scores) + package_level_score)`, severity weights: CRITICAL=25, HIGH=10, MEDIUM=3, LOW=1), applies intent coherence analysis (intra-file source-sink pairing), enriches with rules/playbooks (<!--stat:rulesTotal-->281<!--/stat:rulesTotal--> rules), and `outputter.js` formats CLI/JSON/HTML/SARIF. Result includes `warnings: []` array (v2.6.5) for incomplete scan notifications (module graph timeout/skip, deobfuscation failures). Exports `isPackageLevelThreat` and `computeGroupScore` for testing.

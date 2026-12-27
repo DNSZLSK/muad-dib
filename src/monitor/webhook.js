@@ -114,7 +114,7 @@ function getWebhookThreshold(reputationFactor) {
   return 20;                                 // new/unknown — default bar
 }
 
-function shouldSendWebhook(result, sandboxResult, mlResult) {
+function shouldSendWebhook(result, sandboxResult) {
   if (!getWebhookUrl()) return false;
 
   const staticScore = (result && result.summary) ? (result.summary.riskScore || 0) : 0;
@@ -131,14 +131,7 @@ function shouldSendWebhook(result, sandboxResult, mlResult) {
   // Sandbox can miss time-bombs, env-specific, browser-only payloads.
   if (hasIOCMatch(result)) return true;
 
-  // 1b. ML malicious with high probability — prevent suppression.
-  // ML1 saw enough signals to classify as malicious (p >= 0.90).
-  // Sandbox clean doesn't disprove ML (time bombs, env checks, targeted).
-  // Guard: require ≥1 HIGH/CRITICAL finding. ALL-LOW = expert FP system overrides ML.
-  if (mlResult && mlResult.prediction !== 'clean' && mlResult.probability >= 0.90
-      && hasHighOrCritical(result)) return true;
-
-  // 1c. Stealth-exec + obfuscation compound — reputation-independent bypass.
+  // 1b. Stealth-exec + obfuscation compound — reputation-independent bypass.
   // A detached/silent background process shipped with obfuscator.io-mangled code
   // is the account-takeover / CI-supply-chain fingerprint. On an established
   // package the reputationFactor (0.1x) crushes the raw score below `threshold`
@@ -148,6 +141,9 @@ function shouldSendWebhook(result, sandboxResult, mlResult) {
   // ΔFPR=0 on the 128K-scan production ledger), so it fires regardless of
   // reputation attenuation — same rationale as the IOC bypass above.
   if (hasStealthObfuscationCompound(result)) return true;
+
+  // 1c. The release changes what an install runs or brings (release-change.js).
+  if (result?._alertReason) return true;
 
   // 2. Real sandbox detection (> 30) — always send
   if (sandboxScore > 30) return true;
@@ -703,12 +699,9 @@ function buildAlertData(name, version, ecosystem, result, sandboxResult, llmResu
   return webhookData;
 }
 
-async function trySendWebhook(name, version, ecosystem, result, sandboxResult, mlResult, llmResult) {
-  if (!shouldSendWebhook(result, sandboxResult, mlResult)) {
-    if (mlResult && mlResult.prediction !== 'clean' && mlResult.probability >= 0.90
-        && !hasHighOrCritical(result)) {
-      console.log(`[MONITOR] ML DEFERRED (all LOW): ${name}@${version} (ML p=${mlResult.probability.toFixed(3)})`);
-    } else if (sandboxResult && sandboxResult.score === 0) {
+async function trySendWebhook(name, version, ecosystem, result, sandboxResult, llmResult) {
+  if (!shouldSendWebhook(result, sandboxResult)) {
+    if (sandboxResult && sandboxResult.score === 0) {
       console.log(`[MONITOR] SUPPRESSED (sandbox clean, low static): ${name}@${version}`);
     }
     return;
@@ -732,7 +725,7 @@ async function trySendWebhook(name, version, ecosystem, result, sandboxResult, m
 
   const memoryCheck = shouldSuppressByMemory(name, result);
   // Always record current scan (updates timestamp + fingerprint for future checks)
-  recordScanMemory(name, currentScore, currentTypes, currentHCTypes);
+  recordScanMemory(name, currentScore, currentTypes, currentHCTypes, result._releaseChanges);
 
   // Push to muad-api dashboard. Fires for every alert that passes shouldSendWebhook,
   // independent of Discord dedup. The API's ON CONFLICT DO UPDATE absorbs duplicates;
@@ -759,7 +752,8 @@ async function trySendWebhook(name, version, ecosystem, result, sandboxResult, m
   // skip the webhook. Different versions of the same package triggering identical findings
   // (e.g. @agenticmail/enterprise 0.5.479, 0.5.490, 0.5.494) generate redundant noise.
   // If a new version introduces NEW rules, the alert passes through normally.
-  const currentRules = new Set(result.threats.map(t => t.rule_id || t.type));
+  // A new install command or dependency counts as one (release-change.js).
+  const currentRules = new Set([...result.threats.map(t => t.rule_id || t.type), ...(result._releaseChanges || [])]);
   const previousRules = alertedPackageRules.get(name);
   if (previousRules) {
     const newRules = [...currentRules].filter(r => !previousRules.has(r));
@@ -1358,19 +1352,6 @@ function buildDailyReportEmbed(stats, dailyAlerts, ledgerRollup) {
     trendsText = `${dScanned} scanned, ${dSuspect} suspects, ${dErrors} errors`;
   }
 
-  // --- ML stats ---
-  let mlText;
-  try {
-    const { isModelAvailable } = require('../ml/classifier.js');
-    if (isModelAvailable()) {
-      mlText = stats.mlFiltered > 0 ? `${stats.mlFiltered} filtered` : '0 filtered';
-    } else {
-      mlText = 'No model loaded';
-    }
-  } catch {
-    mlText = 'No model loaded';
-  }
-
   // --- LLM Detective stats ---
   let llmText;
   try {
@@ -1424,7 +1405,6 @@ function buildDailyReportEmbed(stats, dailyAlerts, ledgerRollup) {
         { name: 'Coverage', value: coverageText, inline: true },
         { name: 'Timeouts', value: timeoutText, inline: true },
         { name: 'vs Yesterday', value: trendsText, inline: false },
-        { name: 'ML', value: mlText, inline: true },
         { name: 'LLM Detective', value: llmText, inline: true },
         { name: 'Top Suspects', value: top3Text, inline: false }
       ],
