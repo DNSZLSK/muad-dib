@@ -401,16 +401,17 @@ function ledgerFloorFields(result) {
 }
 
 /**
- * Record a JSONL training sample for every scanned package.
+ * Record the outcome of a scanned package: a JSONL training sample and the ledger line.
  * Called at each decision point in scanPackage() with the appropriate label.
- * Non-fatal: failures are logged but never crash the monitor.
+ * Non-fatal: failures are logged but never crash the monitor, and a sample that
+ * cannot be built does not cost the ledger line.
  *
  * @param {Object} result - scan result from run() (can be null for skipped packages)
  * @param {Object} params - { name, version, ecosystem, label, tier, registryMeta, unpackedSize, sandboxResult }
  */
 function recordTrainingSample(result, params) {
+  if (!result) return; // No scan result (size skip, tarball error) — nothing to record
   try {
-    if (!result) return; // No scan result (size skip, tarball error) — nothing to record
     const record = buildTrainingRecord(result, {
       name: params.name,
       version: params.version,
@@ -426,6 +427,11 @@ function recordTrainingSample(result, params) {
     });
     // An incomplete scan proves nothing: it is not a clean sample.
     if (record.label !== 'clean' || isComplete(result)) appendTrainingRecord(record);
+  } catch (err) {
+    // Non-fatal: ML export must never crash the monitor
+    console.error(`[ML] Failed to record training sample for ${params.name}: ${err.message}`);
+  }
+  try {
     // Phase 0a: per-scan coverage ledger — record this terminal outcome (best-effort;
     // appendScanLedger swallows its own write errors and never throws).
     appendScanLedger({
@@ -449,8 +455,7 @@ function recordTrainingSample(result, params) {
       ...ledgerFloorFields(result)
     });
   } catch (err) {
-    // Non-fatal: ML export must never crash the monitor
-    console.error(`[ML] Failed to record training sample for ${params.name}: ${err.message}`);
+    console.error(`[MONITOR] Failed to record the scan of ${params.name}: ${err.message}`);
   }
 }
 

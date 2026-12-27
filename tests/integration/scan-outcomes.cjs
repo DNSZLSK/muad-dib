@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const assert = require('node:assert/strict');
+const { isDeepStrictEqual } = require('node:util');
 const { execFile, execFileSync } = require('node:child_process');
 const { asyncTest } = require('../test-utils');
 
@@ -38,6 +39,7 @@ const WORKER = `
 const DRIVER = `
   const fs = require('node:fs'), path = require('node:path'), dir = process.argv[1];
   const src = f => require(path.resolve('src', f));
+  src('monitor/state').getParisHour = () => 12; // no daily report before 8 o'clock
   let download = async (url, dest) => fs.copyFileSync(path.join(dir, url.match(/one-pkg-(.+)\\.tgz/)[1] + '.tgz'), dest);
   src('shared/download').downloadToFile = (url, dest) => download(url, dest);
   // Only one clean sample in a hundred is written: count the calls.
@@ -60,21 +62,44 @@ const DRIVER = `
   review.investigatePackage = async (d, r, p) => p.version.startsWith('1.5.') ? { verdict: 'benign', confidence: 0.99 } : null;
   // A sandbox that ends as asked: 'none' (no result in time), 'nothing' or 'found'.
   let box = null; const sandbox = src('sandbox/index'); sandbox.tryAcquireSandboxSlot = () => true;
-  sandbox.runSandbox = async () => ({ none: { score: -1, severity: 'INCONCLUSIVE', inconclusive: true, findings: [], all_runs: [{}] }, nothing: { score: 0, severity: 'CLEAN', findings: [], all_runs: [{}] },
-    found: { score: 50, severity: 'HIGH', findings: [{ type: 'x', detail: 'x' }], all_runs: [{}] } })[box];
+  let during = null;        // called while the sandbox runs
+  sandbox.runSandbox = async () => { if (during) await during(); return ({ none: { score: -1, severity: 'INCONCLUSIVE', inconclusive: true, findings: [], all_runs: [{}] }, nothing: { score: 0, severity: 'CLEAN', findings: [], all_runs: [{}] },
+    low: { score: 10, severity: 'LOW', findings: [], all_runs: [{}] },
+    found: { score: 50, severity: 'HIGH', findings: [{ type: 'x', detail: 'x' }], all_runs: [{}] } })[box]; };
+  // The limit of a whole scan is reached when asked, not after five minutes.
+  let expire; const timer = globalThis.setTimeout, sleep = ms => new Promise(r => timer(r, ms));
+  globalThis.setTimeout = (f, ms, ...a) => { if (ms === 300_000) expire = f; return timer(f, ms, ...a); };
+  // A training sample that cannot be built.
+  let unbuilt = false; const features = src('ml/feature-extractor'), build = features.buildTrainingRecord;
+  features.buildTrainingRecord = (...a) => { if (unbuilt) throw new Error('no sample'); return build(...a); };
   const q = src('monitor/queue');
   const stats = { errorsByType: { http_error: 0, other: 0, static_timeout: 0 }, scanned: 0, clean: 0, incomplete: 0, suspect: 0, totalTimeMs: 0, errors: 0,
     suspectByTier: { t1: 0, t1a: 0, t1b: 0, t2: 0, t3: 0 }, lastReportTime: Date.now(), lastDailyReportDate: state.getParisDateString() };
   const counts = o => ({ ...o });
   const less = (a, b) => Object.fromEntries(Object.keys(a).filter(k => typeof a[k] === 'number' && k !== 'fp_rate' && a[k] !== (b[k] || 0)).map(k => [k, a[k] - (b[k] || 0)]));
-  const scan = async (version, more = {}) => {
+  // The scans run as in the monitor, with its own history.
+  const waiting = [], runtime = src('monitor/npm-reader-runtime');
+  fs.writeFileSync(path.join(dir, 'seq.json'), '{"lastSeq":1}');
+  const owner = runtime.attach({ npmLastSeq: 1 }, waiting, stats, { env: { MUADDIB_SCAN_HISTORY: '1' }, file: path.join(dir, 'seq.json'), policy: null, history: { freeBytes: () => 1e15 } });
+  const written = () => { owner.history.tick(); const d = path.join(dir, 'scan-history');
+    return fs.readdirSync(d).sort().flatMap(f => fs.readFileSync(path.join(d, f), 'utf8').trim().split('\\n').map(l => JSON.parse(l))).filter(r => r.k === 's'); };
+  const run = (item, seen = new Set()) => runtime.runTask(waiting, item, () => q.processQueueItem(item, stats, [], seen, new Map(), waiting, !!box));
+  const scan = async (version, more = {}, play = run) => {
+    const lines = state.loadScanLedger().length, rows = written().length, rolled = state.computeLedgerRollup(null).headline;
     const before = { tiers: counts(stats.suspectByTier), memory: counts(stats), all: state.loadScanStats().stats, day: state.loadScanStats().daily.at(-1) || {} };
     const item = { name: 'one-pkg', version, ecosystem: 'npm', tarballUrl: url(version), integrity: sha(version), ...more };
-    await q.processQueueItem(item, stats, [], new Set(), new Map(), [], !!box);
+    await play(item);
     const after = state.loadScanStats(), e = state.loadScanLedger().at(-1) || {};
     const memory = less(stats, before.memory);
     const training = samples.splice(0).length;
-    return { failure: item._scanFailure, failures: memory.errors || 0, source: e.source, tiers: less(stats.suspectByTier, before.tiers), outcome: e.outcome, status: e.analysisStatus, training, all: less(after.stats, before.all), day: less(after.daily.at(-1), before.day),
+    const places = { memory: less(src('monitor/scan-buckets').runningCounts(stats), src('monitor/scan-buckets').runningCounts(before.memory)),
+      ledger: less(state.computeLedgerRollup(null).headline, rolled),
+      tiers: less(stats.suspectByTier, before.tiers), 'ledger tiers': less(state.computeLedgerRollup(null).headline.byTier, rolled.byTier) };
+    for (const [k, a, b] of [['all time', after.stats, before.all], ['day', after.daily.at(-1) || {}, before.day]]) {
+      const { sandbox, ...now } = src('monitor/scan-buckets').storedCounts(a), { sandbox: _, ...was } = src('monitor/scan-buckets').storedCounts(b); places[k] = less(now, was);
+    }
+    places.lines = state.loadScanLedger().slice(lines).map(l => [l.outcome, l.score ?? null]); places.history = written().slice(rows).map(l => [l.out, l.score]);
+    return { places, failure: item._scanFailure, failures: memory.errors || 0, source: e.source, tiers: less(stats.suspectByTier, before.tiers), outcome: e.outcome, status: e.analysisStatus, training, all: less(after.stats, before.all), day: less(after.daily.at(-1) || {}, before.day),
       memory: Object.fromEntries(['scanned', 'clean', 'incomplete', 'suspect'].map(k => [k, memory[k] || 0])) };
   };
   (async () => { const out = await (async () => { SCENARIO })(); console.log('CASES ' + JSON.stringify(out)); process.exit(0); })()
@@ -104,9 +129,34 @@ function drive(scenario, more = {}) {
   });
 }
 
+// Scans that the four places do not count alike yet, and what each one says. Remove a case once it is corrected.
+const once = bucket => ({ scanned: 1, [bucket]: 1 });
+const NOT_ALIKE = {
+  // The signal comes after the verdict: the statistics count the scan twice, the ledger and the history keep the first result.
+  'temporal, full': { memory: once('suspect'), 'all time': { scanned: 2, incomplete: 1, suspect: 1 }, ledger: once('incomplete') },
+  'temporal, partial': { memory: once('suspect'), 'all time': { scanned: 2, incomplete: 1, suspect: 1 }, ledger: once('incomplete') },
+  'temporal, passive': { memory: once('suspect'), 'all time': { scanned: 2, clean: 1, suspect: 1 }, ledger: once('clean') },
+  // A first publication with something found by the sandbox alone: the statistics count a suspect, then a confirmed one.
+  'sandbox, first, found': { memory: once('suspect'), 'all time': { scanned: 2, suspect: 2 }, ledger: once('suspect') },
+  'other paths, first, low': { memory: once('suspect'), 'all time': { scanned: 2, suspect: 2 }, ledger: once('suspect') },
+  // The limit of the scan is reached during the download: the error is written after the end of the task, and twice in the memory.
+  'other paths, limit': { failures: 2, 'all time': once('errors'), ledger: once('errors'), history: [[null, null]] },
+  // The same version again: not scanned, but the history has one more line.
+  'other paths, again': { memory: once('clean'), ledger: once('clean'), history: [['clean', 0], [null, null]] },
+  // The daily report resets the memory while a suspect is in the sandbox: its second half is counted as an error.
+  'other paths, report': { memory: once('errors'), 'all time': once('suspect'), ledger: once('suspect') },
+  // Tier 3 is counted in the memory; its ledger line is not a suspect and has no tier count.
+  'seen, 1.3.0': { tiers: { t3: 1 }, 'ledger tiers': {} },
+  'seen, 1.3.1': { tiers: { t3: 1 }, 'ledger tiers': {} },
+  // An archive that is not the one of the release: an error everywhere, but not in the counter of failures.
+  'sandbox, other content': { failures: 0, memory: once('errors'), ledger: once('errors') },
+  // Given up after three interruptions: an error in the ledger only.
+  'interrupted, given up': { memory: {}, 'all time': {}, ledger: once('errors'), history: [] }
+};
+
 module.exports = async function scanOutcomeTests() {
   const each = list => `const out = {}; for (const v of ${JSON.stringify(list)}) out[v] = await scan(v); return out;`;
-  const [seen, large, refused, temporal, shown] = await Promise.all([
+  const [seen, large, refused, unbuilt, boxed, temporal, others, interrupted, shown] = await Promise.all([
     drive(each(Object.keys(ANSWERS))),
     drive(`const large = { unpackedSize: 20 * 1024 * 1024 }; const read = await scan('1.0.0', large);
       quickFails = true;
@@ -119,9 +169,31 @@ module.exports = async function scanOutcomeTests() {
       download = async (url, dest) => fs.copyFileSync(wheel, dest);
       out.opened = await scan('1.1.1', { ecosystem: 'pypi', tarballUrl: 'https://files.pythonhosted.org/one_pkg-1.1.1-py3-none-any.whl', integrity: null });
       return out;`),
+    drive(`unbuilt = true; ${each(['1.0.0', '1.0.1', '1.1.0', '1.4.0', '1.4.1', '1.5.0'])}`),
+    drive(`const out = { 'other content': await scan('1.0.0', { integrity: sha('1.1.0') }) }; for (box of ['none', 'nothing', 'found']) { out[box] = await scan('1.4.0'); out['first, ' + box] = await scan('1.0.0', { firstPublish: true, _cacheTrigger: { shouldCache: true, reason: 'first_publish', retentionDays: 1 } }); } return out;`),
     drive(`hook = '1.0.0'; versions.splice(0, 0, '0.9.0'); fs.copyFileSync(path.join(dir, '1.0.0.tgz'), path.join(dir, '0.9.0.tgz'));
       const full = await scan('1.0.0'); hook = '1.0.1'; const partial = await scan('1.0.1'); hook = '1.3.0'; return { full, partial, passive: await scan('1.3.0') };`,
     { MUADDIB_MONITOR_TEMPORAL: 'true' }),
+    drive(`const out = {}, d = download;
+      out.again = await scan('1.0.0', {}, async item => { const seen = new Set(); await run({ ...item }, seen); await run({ ...item }, seen); });
+      download = async (...a) => { expire(); await sleep(300); return d(...a); };
+      out.limit = await scan('1.1.0', {}, async item => { await run(item); for (let i = 0; i < 50 && !state.loadScanLedger().some(l => l.version === '1.1.0'); i++) await sleep(100); });
+      download = d; box = 'low';
+      out['first, low'] = await scan('1.0.0', { firstPublish: true, _cacheTrigger: { shouldCache: true, reason: 'first_publish', retentionDays: 1 } });
+      // As after a restart: the memory starts again from zero.
+      for (const k of ['scanned', 'clean', 'incomplete', 'suspect', 'errors']) stats[k] = 0;
+      box = 'nothing'; during = () => src('monitor/webhook').sendDailyReport(stats, [], [], new Map());
+      out.report = await scan('1.4.0'); return out;`),
+    // The scan worker never answers and is stopped each time.
+    drive(`fs.writeFileSync(path.join(dir, 'worker.js'), "require('fs').writeFileSync(" + JSON.stringify(path.join(dir, 'started')) + ", 'x'); setInterval(() => {}, 1000)");
+      return { 'given up': await scan('1.0.0', {}, async item => {
+        owner.reader.defer(item);
+        for (let i = 0; i < 4; i++) {
+          owner.reader.drain(); const next = waiting.shift(); if (!next) break;
+          const end = run(next); while (!fs.existsSync(path.join(dir, 'started'))) await sleep(20);
+          fs.rmSync(path.join(dir, 'started')); q.terminateAllWorkers(); await end;
+        }
+      }) };`),
     // One scan of every kind, then every place that shows the counts.
     drive(`for (const v of ['1.0.0', '1.0.1', '1.3.0', '1.4.1', '1.5.0', '2.0.0', '2.0.1', '2.0.2', '2.0.3']) await scan(v);
       await scan('1.0.0', { unpackedSize: 20 * 1024 * 1024 }); await scan('1.0.0', { integrity: sha('1.1.0') });
@@ -214,6 +286,23 @@ module.exports = async function scanOutcomeTests() {
     assert.match(r.whole, /confirmed by the sandbox: +1\n/);
     assert.doesNotMatch(r.whole, /Not classified/);
     assert.deepEqual(new Set(r.live), new Set([r.live[2]]));
+  });
+  const cases = Object.entries({ seen, large, refused, temporal, 'without a sample': unbuilt, sandbox: boxed, 'other paths': others, interrupted })
+    .flatMap(([group, from]) => from.error ? [[group, from]] : Object.entries(from.value).map(([k, r]) => [group + ', ' + k, r]));
+  await check('each scan is counted once, with the same result in memory, the statistics, the ledger and the history', { value: cases }, list => {
+    const wrong = {};
+    for (const [name, r] of list) {
+      if (r.error) throw r.error;
+      const p = { ...r.places, failures: r.failures }, one = Object.keys(p.memory).length === 2 && Object.values(p.memory).every(n => n === 1) && p.memory.scanned === 1;
+      const alike = ['all time', 'day', 'ledger'].every(k => isDeepStrictEqual(p[k], p.memory));
+      if (!one || !alike || p.failures !== (p.memory.errors || 0) || !isDeepStrictEqual(p.tiers, p['ledger tiers']) || p.lines.length !== 1 || !isDeepStrictEqual(p.lines, p.history)) wrong[name] = p;
+    }
+    for (const [name, says] of Object.entries(NOT_ALIKE)) {
+      assert.ok(wrong[name], name + ' is now counted alike: remove it from NOT_ALIKE');
+      for (const [place, counts] of Object.entries(says)) assert.deepEqual(wrong[name][place], counts, name + ', ' + place);
+      delete wrong[name];
+    }
+    assert.deepEqual(wrong, {});
   });
   await check('a temporal signal moves the scan to the suspects, whichever counter it was in', temporal, r => {
     for (const k of ['full', 'partial', 'passive']) assert.deepEqual(r[k].memory, { scanned: 1, clean: 0, incomplete: 0, suspect: 1 }, k);
