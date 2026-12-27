@@ -313,8 +313,8 @@ function _extractTarGzImpl(tgzPath, destDir, uncompressed) {
     // Still thrown: timeout/signal (status null), tar missing, or nothing extracted at all.
     if (typeof err.status !== 'number' || !_hasAnyEntry(destDir)) throw err;
     const stderr = err.stderr ? err.stderr.toString('utf8') : '';
-    // tar stops at the end of the archive and closes its input: what follows is not sent, nothing is missing.
-    if (err.code !== 'EPIPE' || err.status !== 0) tarError = (stderr.trim() || err.message || 'tar exited non-zero').slice(0, 500);
+    // tar stops at the end of the archive and closes its input (EOF on Windows): nothing is missing.
+    if (!['EPIPE', 'EOF'].includes(err.code) || err.status !== 0) tarError = (stderr.trim() || err.message || 'tar exited non-zero').slice(0, 500);
   }
   const dir = _tarPackageRoot(destDir);
   if (tarError === null) return { dir, partial: false };
