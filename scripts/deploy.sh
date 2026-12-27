@@ -63,7 +63,17 @@ git fetch --quiet
 TARGET=$(git rev-parse '@{u}')
 
 RUNNING=$(running_commit)
-if [ "$PRE_PULL_HEAD" = "$TARGET" ]; then
+# Written before the pull and removed at the end: the commits that a deployment not finished yet
+# started from, and the one it was installing. The commit the monitor runs is not enough: it may
+# have been restarted meanwhile.
+PENDING=$(git rev-parse --git-path muaddib-deploy-pending)
+RESUMED=0
+if [ -e "$PENDING" ]; then
+  RESUMED=1
+  # Lost in a power cut, for example: a name that is not a commit makes every file count as changed.
+  grep -aqE '^[0-9a-f]{40}$' "$PENDING" || printf '\nunknown\n' >> "$PENDING"
+  echo "[deploy] An earlier deployment stopped before its end ($SERVICE runs ${RUNNING:0:8}): running every step again"
+elif [ "$PRE_PULL_HEAD" = "$TARGET" ]; then
   ACTIVE=1
   sudo systemctl is-active --quiet "$SERVICE" || ACTIVE=0
   if [ "$ACTIVE" = 0 ] || [ -z "$RUNNING" ] || [ "$RUNNING" = "$TARGET" ]; then
@@ -85,10 +95,14 @@ if [ "$PRE_PULL_HEAD" = "$TARGET" ]; then
   # An earlier deployment stopped after the pull: run every step again, up to the restart.
   echo "[deploy] ${TARGET:0:8} is on disk but $SERVICE still runs ${RUNNING:0:8}: finishing the deployment"
 fi
-# Files changed since the code in service, or by this pull.
+# Files changed by this pull, since the code in service, or since a deployment not finished.
+# A commit that cannot be compared counts as a change.
 changed() {
-  ! git diff --quiet "$PRE_PULL_HEAD" "$TARGET" -- "$1" \
-    || { [ -n "$RUNNING" ] && ! git diff --quiet "$RUNNING" "$TARGET" -- "$1"; }
+  local from
+  for from in "$PRE_PULL_HEAD" $RUNNING $(tr -d '\0' < "$PENDING"); do
+    git diff --quiet "$from" "$TARGET" -- "$1" 2>/dev/null || return 0
+  done
+  return 1
 }
 STEP="fast-forward check"
 if ! git merge-base --is-ancestor "$PRE_PULL_HEAD" "$TARGET"; then
@@ -117,6 +131,8 @@ if ! sandbox_image build "$TARGET"; then
 fi
 
 STEP="git merge"
+printf '%s\n' "$PRE_PULL_HEAD" "$TARGET" $RUNNING >> "$PENDING"
+sync "$PENDING"
 git merge --ff-only --quiet "$TARGET"
 POST_PULL_HEAD=$(git rev-parse HEAD)
 
@@ -138,6 +154,8 @@ if ! sandbox_image promote; then
   echo "[deploy] ERROR: sandbox image promotion failed - code put back to ${PRE_PULL_HEAD:0:8}, current image kept, monitor not restarted"
   git reset --quiet --keep "$PRE_PULL_HEAD"
   if [ "$LOCK_CHANGED" = 1 ]; then npm ci --omit=dev --ignore-scripts; fi
+  # Everything is back as it was, unless this run was itself finishing another one.
+  if [ "$RESUMED" = 0 ] && [ "$RUNNING" = "$PRE_PULL_HEAD" ]; then rm -f "$PENDING"; fi
   exit 1
 fi
 
@@ -165,6 +183,7 @@ echo "[deploy] Deployed v${VERSION}"
 # Verify the service started
 sleep 2
 if sudo systemctl is-active --quiet "$SERVICE"; then
+  rm -f "$PENDING"
   echo "[deploy] Monitor running OK"
 else
   echo "[deploy] WARNING: Monitor not active — check: journalctl -u $SERVICE --since '30 sec ago'"

@@ -158,7 +158,7 @@ function runRefreshSandboxImageTests() {
     'esac',
     '',
   ].join('\n');
-  const FAKE_NPM = '#!/usr/bin/env bash\necho "npm $*" >> "$FAKE_DOCKER_STATE/calls"\n';
+  const FAKE_NPM = '#!/usr/bin/env bash\necho "npm $*" >> "$FAKE_DOCKER_STATE/calls"\ntest ! -f "$FAKE_DOCKER_STATE/npm-fail" || exit 1\n[ ! -f "$FAKE_DOCKER_STATE/npm-fail-again" ] || [ "$(grep -c "^npm ci" "$FAKE_DOCKER_STATE/calls")" = 1 ]\n';
   // Launcher update: exit 1 with launcher-fail; exit 75 (lock busy) as many times as launcher-busy says.
   const FAKE_LAUNCHER = [
     'echo "launcher $1" >> "$FAKE_DOCKER_STATE/calls"',
@@ -323,7 +323,7 @@ function runRefreshSandboxImageTests() {
     fs.unlinkSync(calls);
     const second = deploy(env);
     assert(second.status === 0 && count(second, RESTART) === 1, `exit ${second.status}, calls=${second.calls} ${second.out.slice(-800)}`);
-    assert(second.out.includes(`still runs ${before.slice(0, 8)}`) && !/Already up to date/.test(second.out), second.out.slice(-800));
+    assert(second.out.includes(`runs ${before.slice(0, 8)}`) && !/Already up to date/.test(second.out), second.out.slice(-800));
     assert(/npm ci/.test(second.calls), 'dependencies changed since the running code: ' + second.calls);
     fs.unlinkSync(calls);
     const third = deploy(env);
@@ -337,6 +337,70 @@ function runRefreshSandboxImageTests() {
     env.commit('README.md', 'next\n');
     const r = deploy(env);
     assert(r.status === 0 && /npm ci/.test(r.calls) && count(r, RESTART) === 1, `exit ${r.status}, calls=${r.calls}`);
+  }));
+  // The monitor was restarted by something else (a crash, a reboot): it now runs the code on disk.
+  const restarted = env => {
+    for (const f of ['launcher-fail', 'npm-fail', 'calls']) fs.rmSync(path.join(env.state, f), { force: true });
+    fs.writeFileSync(path.join(env.state, 'started'), `@${Math.floor(Date.now() / 1000) + 1}\n`);
+  };
+  for (const [stop, step] of [['npm-fail', 'npm ci'], ['launcher-fail', 'launcher update']]) {
+    test(`DEPLOY: stopped during ${step}, then a monitor restarted by itself: the next run finishes the job`, withDeploy(env => {
+      env.commit('package-lock.json', '{}\n');
+      fs.writeFileSync(path.join(env.state, stop), '');
+      const first = deploy(env);
+      assert(first.out.includes('STOPPED during: ' + step) && first.head === originHead(env), first.out.slice(-800));
+      restarted(env);
+      const second = deploy(env);
+      assert(!/Already up to date/.test(second.out), 'the steps left were skipped: ' + second.out.slice(-800));
+      assert(second.status === 0 && /npm ci/.test(second.calls) && count(second, RESTART) === 1, `exit ${second.status}, calls=${second.calls}`);
+      fs.unlinkSync(path.join(env.state, 'calls'));
+      const third = deploy(env);
+      assert(third.status === 0 && /Already up to date/.test(third.out) && !/npm ci/.test(third.calls) && count(third, RESTART) === 0, `exit ${third.status}, calls=${third.calls}`);
+    }));
+  }
+  test('DEPLOY: the steps left by a stopped run, after a restart of the monitor, are done with the next commit', withDeploy(env => {
+    env.commit('package-lock.json', '{}\n');
+    fs.writeFileSync(path.join(env.state, 'npm-fail'), '');
+    deploy(env);
+    restarted(env);
+    env.commit('README.md', 'next\n');
+    const r = deploy(env);
+    assert(r.status === 0 && /npm ci/.test(r.calls) && count(r, RESTART) === 1, `exit ${r.status}, calls=${r.calls}`);
+  }));
+  test('DEPLOY: dependencies of a commit put back, then reverted upstream, are installed again', withDeploy(env => {
+    env.commit('package-lock.json', '{"v":2}\n');
+    env.commit('docker/Dockerfile', 'FROM scratch\nLABEL v=2\n');
+    for (const f of ['tagfail', 'npm-fail-again']) fs.writeFileSync(path.join(env.state, f), '');
+    const first = deploy(env);
+    assert(first.status !== 0 && (first.calls.match(/npm ci/g) || []).length === 2, 'the dependencies could not be put back: ' + first.calls);
+    for (const f of ['tagfail', 'npm-fail-again']) fs.unlinkSync(path.join(env.state, f));
+    restarted(env);
+    spawnSync('git', ['-C', env.origin, 'rm', '-q', 'package-lock.json']);
+    env.commit('README.md', 'reverted\n');
+    const r = deploy(env);
+    assert(r.status === 0 && /npm ci/.test(r.calls), `exit ${r.status}, calls=${r.calls}`);
+  }));
+  test('DEPLOY: a trace of the stopped deployment that cannot be read runs every step, the unit file too', withDeploy(env => {
+    env.commit('package-lock.json', '{}\n');
+    fs.writeFileSync(path.join(env.state, 'npm-fail'), '');
+    deploy(env);
+    fs.writeFileSync(path.join(env.install, '.git', 'muaddib-deploy-pending'), '\0\0');
+    // Stopped once more: what was lost must not be forgotten by the next run either.
+    fs.writeFileSync(path.join(env.state, 'started'), `@${Math.floor(Date.now() / 1000) + 1}\n`);
+    assert(/npm ci/.test(deploy(env).calls), 'npm ci was skipped');
+    restarted(env);
+    // The bench has no unit file and cannot write in /etc: reaching that step is the proof.
+    const r = deploy(env);
+    assert(/npm ci/.test(r.calls) && r.out.includes('systemd unit file changed'), `exit ${r.status}, calls=${r.calls}`);
+  }));
+  test('DEPLOY: a deployment put back after a failed promotion leaves nothing to finish', withDeploy(env => {
+    env.commit('package-lock.json', '{}\n');
+    env.commit('docker/Dockerfile', 'FROM scratch\nLABEL v=2\n');
+    fs.writeFileSync(path.join(env.state, 'tagfail'), '');
+    const before = spawnSync('git', ['-C', env.install, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).stdout.trim();
+    const first = deploy(env);
+    assert(first.status !== 0 && first.head === before && /promotion failed/.test(first.out), first.out.slice(-800));
+    assert(!fs.existsSync(path.join(env.install, '.git', 'muaddib-deploy-pending')), 'the code and the dependencies are back');
   }));
   test('DEPLOY: unchanged HEAD with a stopped monitor or an unknown start time fails without a restart', withDeploy(env => {
     fs.writeFileSync(path.join(env.state, 'inactive'), '');
