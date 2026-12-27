@@ -110,7 +110,8 @@ const {
 const { getNpmLatestTarball, getPyPITarballUrl, isPrereleaseVersion } = require('./ingestion.js');
 const { setAside } = require('./pypi-release-retry.js');
 const { isNotServed, triesOf, versionLimit } = require('./npm-release-retry.js');
-const { createScanDocument, checksNotDone, isComplete, countIncomplete, countClean, isTooLarge, countTooLarge } = require('./scan-document.js');
+const { createScanDocument, checksNotDone, isComplete, countIncomplete, countClean, countTooLarge } = require('./scan-document.js');
+const { isTooLarge } = require('../shared/too-large.js');
 const { checkRelease, withReason } = require('./release-change.js');
 const { keptDocuments } = require('./kept-documents.js');
 const { isTaken, scanOnce } = require('./scan-marks.js');

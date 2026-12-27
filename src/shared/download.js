@@ -23,6 +23,7 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 const AdmZip = require('adm-zip');
 const { MAX_TARBALL_SIZE, DOWNLOAD_TIMEOUT, MAX_EXTRACTED_SIZE } = require('./constants.js');
+const { tooLarge } = require('./too-large.js');
 const { registryAuthHeaders } = require('./registry-auth.js');
 const { auditTarGz } = require('./tar-audit.js');
 
@@ -213,7 +214,7 @@ function downloadToFile(url, destPath, timeoutMs = DOWNLOAD_TIMEOUT) {
           const contentLength = parseInt(res.headers['content-length'], 10);
           if (contentLength && contentLength > MAX_TARBALL_SIZE) {
             res.resume();
-            return reject(new Error(`Package too large: ${contentLength} bytes (max ${MAX_TARBALL_SIZE})`));
+            return reject(tooLarge(`Package too large: ${contentLength} bytes (max ${MAX_TARBALL_SIZE})`));
           }
           const fileStream = fs.createWriteStream(destPath);
           let downloadedBytes = 0;
@@ -223,7 +224,7 @@ function downloadToFile(url, destPath, timeoutMs = DOWNLOAD_TIMEOUT) {
               res.destroy();
               fileStream.destroy();
               try { fs.unlinkSync(destPath); } catch {}
-              reject(new Error(`Package too large: ${downloadedBytes}+ bytes (max ${MAX_TARBALL_SIZE})`));
+              reject(tooLarge(`Package too large: ${downloadedBytes}+ bytes (max ${MAX_TARBALL_SIZE})`));
             }
           });
           res.pipe(fileStream);
@@ -378,7 +379,7 @@ function _extractZipImpl(zipPath, destDir) {
   for (const entry of entries) {
     totalUncompressed += (entry.header && entry.header.size) || 0;
     if (totalUncompressed > MAX_TARBALL_SIZE) {
-      throw new Error(
+      throw tooLarge(
         `Zip extract refused: total uncompressed size ${totalUncompressed} exceeds ${MAX_TARBALL_SIZE}`
       );
     }
@@ -438,7 +439,7 @@ function extractArchiveDetailed(archivePath, destDir, options = {}) {
     // A size declared above the limit is refused at once. A false one is caught by the limit itself.
     const declared = readGzipUncompressedHint(archivePath);
     if (declared > MAX_EXTRACTED_SIZE) {
-      throw new Error(`Tar extract refused: declared uncompressed size ${declared} exceeds ${MAX_EXTRACTED_SIZE} (possible decompression bomb)`);
+      throw tooLarge(`Tar extract refused: declared uncompressed size ${declared} exceeds ${MAX_EXTRACTED_SIZE} (possible decompression bomb)`);
     }
     return extractBounded(archivePath, destDir, runTar);
   }
@@ -511,7 +512,7 @@ function extractArchiveOffThread(archivePath, destDir, options = {}) {
     worker.once('message', (msg) => finish(() => {
       worker.terminate();
       if (msg && msg.ok) resolve(msg.dir);
-      else reject(new Error((msg && msg.error) || 'extractArchiveOffThread: worker reported failure'));
+      else reject(Object.assign(new Error((msg && msg.error) || 'extractArchiveOffThread: worker reported failure'), msg?.code && { code: msg.code }));
     }));
     worker.once('error', (err) => finish(() => { worker.terminate(); reject(err); }));
     worker.once('exit', (code) => finish(() =>

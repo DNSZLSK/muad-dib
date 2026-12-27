@@ -195,11 +195,6 @@ function countIncomplete(stats, updateScanStats) {
   updateScanStats('incomplete');
 }
 
-/** Was the archive refused for its size, during the download or when it was opened? */
-function isTooLarge(err) {
-  return /^(Package too large|Zip extract refused: total uncompressed size)/.test(err?.message || '');
-}
-
 /** Count an archive too large to be read. Without a verdict, the caller still treats it as a scan that failed. */
 function countTooLarge(release, stats, updateScanStats, reason = 'archive too large') {
   countIncomplete(stats, updateScanStats);
@@ -218,4 +213,4 @@ function countClean(stats, result, updateScanStats) {
   return `INCOMPLETE (not done: ${result._notDone?.length ? result._notDone.join(', ') : 'analysis'})`;
 }
 
-module.exports = { createScanDocument, releaseAlone, lastPublished, checksNotDone, isComplete, countIncomplete, countClean, isTooLarge, countTooLarge };
+module.exports = { createScanDocument, releaseAlone, lastPublished, checksNotDone, isComplete, countIncomplete, countClean, countTooLarge };

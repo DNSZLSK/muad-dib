@@ -118,7 +118,7 @@ function _onMessage(entry, msg) {
   entry.job = null;
   if (job && msg && msg.id === job.id) {
     if (msg.ok) _settle(job, null, msg.dir, msg.report);
-    else _settle(job, new Error(msg.error || 'extract-pool: worker reported failure'));
+    else _settle(job, Object.assign(new Error(msg.error || 'extract-pool: worker reported failure'), msg.code && { code: msg.code }));
   }
   _dispatch();
 }

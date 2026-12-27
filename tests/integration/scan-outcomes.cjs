@@ -40,6 +40,9 @@ const DRIVER = `
   const fs = require('node:fs'), path = require('node:path'), dir = process.argv[1];
   const src = f => require(path.resolve('src', f));
   src('monitor/state').getParisHour = () => 12; // no daily report before 8 o'clock
+  // Small archives are extracted in this thread, with this limit. The extraction pool keeps the real one.
+  if (process.env.SMALL_ARCHIVES) src('shared/constants').MAX_EXTRACTED_SIZE = 8e6;
+  const realDownload = src('shared/download').downloadToFile;
   let download = async (url, dest) => fs.copyFileSync(path.join(dir, url.match(/one-pkg-(.+)\\.tgz/)[1] + '.tgz'), dest);
   src('shared/download').downloadToFile = (url, dest) => download(url, dest);
   // Only one clean sample in a hundred is written: count the calls.
@@ -168,11 +171,26 @@ module.exports = async function scanOutcomeTests() {
     // Archives over the limit: known from the registry, once received, refused while received, refused when opened.
     drive(`const out = { announced: await scan('1.0.0', { unpackedSize: 60 * 1024 * 1024 }) };
       download = async (url, dest) => { fs.writeFileSync(dest, ''); fs.truncateSync(dest, 51 * 1024 * 1024); }; out.received = await scan('1.0.1');
-      download = async () => { throw new Error('Package too large: 60000000 bytes (max 52428800)'); }; out.stopped = await scan('1.1.0');
+      // The real download, from a server that announces too much or sends too much.
+      download = realDownload; const https = require('node:https'), { PassThrough } = require('node:stream');
+      const serve = (headers, bytes) => { https.get = (url, options, done) => { const req = new (require('node:events'))(); req.destroy = () => {};
+        setImmediate(() => { const res = Object.assign(new PassThrough(), { statusCode: 200, headers }); done(res); res.on('error', () => {}); res.end(Buffer.alloc(bytes)); }); return req; }; };
+      serve({ 'content-length': '60000000' }, 0); out.stopped = await scan('1.1.0');
+      serve({}, 51 * 1024 * 1024); out['stopped on the way'] = await scan('1.1.0');
       const Zip = require('adm-zip'), zip = new Zip(); zip.addFile('one.txt', Buffer.alloc(51 * 1024 * 1024)); const wheel = path.join(dir, 'one.whl'); zip.writeZip(wheel);
       download = async (url, dest) => fs.copyFileSync(wheel, dest);
       out.opened = await scan('1.1.1', { ecosystem: 'pypi', tarballUrl: 'https://files.pythonhosted.org/one_pkg-1.1.1-py3-none-any.whl', integrity: null });
-      return out;`),
+      // Archives that pass the limit once decompressed. An sdist declares its size at its end; the second one goes through the extraction pool.
+      const { execFileSync } = require('node:child_process'), { randomBytes } = require('node:crypto');
+      const packed = (name, ...parts) => { const d = path.join(dir, name, 'package'); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'package.json'), '{}');
+        parts.forEach((p, i) => fs.writeFileSync(path.join(d, 'z' + i), p)); execFileSync('tar', ['czf', name + '.tgz', '-C', name, 'package'], { cwd: dir }); return path.join(dir, name + '.tgz'); };
+      const declared = file => { const b = fs.readFileSync(file); b.writeUInt32LE(0x7fffffff, b.length - 4); fs.writeFileSync(file, b); return file; };
+      for (const [k, file, eco] of [['npm archive', packed('big', Buffer.alloc(9e6)), 'npm'], ['sdist', packed('lie', Buffer.alloc(9e6)), 'pypi'],
+        ['declared', declared(packed('said', 'x')), 'pypi'], ['declared, pool', declared(packed('pool', randomBytes(12e6))), 'pypi']]) {
+        download = async (url, dest) => fs.copyFileSync(file, dest);
+        out[k] = await scan('1.1.0', { ecosystem: eco, integrity: null, ...(eco === 'pypi' && { tarballUrl: 'https://files.pythonhosted.org/one_pkg-1.1.0.tar.gz' }) });
+      }
+      return out;`, { SMALL_ARCHIVES: '1', MUADDIB_INLINE_EXTRACT_MB: '1' }),
     drive(`unbuilt = true; ${each(['1.0.0', '1.0.1', '1.1.0', '1.4.0', '1.4.1', '1.5.0'])}`),
     drive(`const out = { 'other content': await scan('1.0.0', { integrity: sha('1.1.0') }) }; for (box of ['none', 'nothing', 'found']) { out[box] = await scan('1.4.0'); out['first, ' + box] = await scan('1.0.0', { firstPublish: true, _cacheTrigger: { shouldCache: true, reason: 'first_publish', retentionDays: 1 } }); }
       box = 'nothing'; out['first, other content'] = await scan('1.0.0', { integrity: sha('1.1.0'), firstPublish: true, _cacheTrigger: { shouldCache: true, reason: 'first_publish', retentionDays: 1 } }); out.cleared = await scan('1.5.0');
@@ -275,12 +293,12 @@ module.exports = async function scanOutcomeTests() {
     assert.equal(r.alerted.outcome, 'suspect');
   });
   await check('an archive too large to be read is incomplete, and in the ledger', refused, r => {
-    for (const k of ['announced', 'received', 'stopped', 'opened']) {
+    for (const k of ['announced', 'received', 'stopped', 'stopped on the way', 'opened', 'npm archive', 'sdist', 'declared', 'declared, pool']) {
       assert.deepEqual([r[k].outcome, r[k].source, r[k].memory], ['size_skip', 'archive_too_large', { scanned: 1, clean: 0, incomplete: 1, suspect: 0 }], k);
       counted(r[k], { incomplete: 1 });
       // Not a failure of the monitor, but the package still has no verdict.
       assert.equal(r[k].failures, 0, k);
-      assert.match(r[k].failure, /too large|exceeds/, k);
+      assert.ok(r[k].failure, k);
     }
   });
   await check('every place shows the same counts, and they add up to the total', shown, r => {

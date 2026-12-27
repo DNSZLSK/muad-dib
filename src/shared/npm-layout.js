@@ -34,6 +34,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { CHUNK, withArchive } = require('./bounded-archive.js');
+const { tooLarge } = require('./too-large.js');
 
 const MAX_MEMBERS = 200000;
 const MAX_META = CHUNK;                          // node-tar ignores a longer extended header
@@ -190,6 +191,6 @@ function extractBounded(archivePath, destDir, runTar, limits = {}) {
   });
 }
 
-const refused = archive => new Error(`Tar extract refused: ${archive.cut} (possible decompression bomb)`);
+const refused = archive => tooLarge(`Tar extract refused: ${archive.cut} (possible decompression bomb)`);
 
 module.exports = { extractAsNpm, extractBounded, readMembers };
