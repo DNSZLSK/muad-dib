@@ -120,7 +120,7 @@ const { admitBurstExtra, isEstablishedPackage } = require('./burst-extras.js');
 const { archiveSuspectTarball, captureForEvaluation, getArchiveTgzMinScore } = require('./tarball-archive.js');
 
 // From ./deferred-sandbox.js
-const { enqueueDeferred, requeueIfLauncherBusy } = require('./deferred-sandbox.js');
+const { enqueueDeferred, requeueIfLauncherBusy, recordedAlert } = require('./deferred-sandbox.js');
 const { escalateIfNeeded } = require('./escalation.js');
 const { isSandboxEcosystem } = require('./sandbox-eligibility.js');
 const { noSandboxRoute } = require('./sandbox-route.js');
@@ -439,7 +439,7 @@ function recordTrainingSample(result, params) {
       analysisStatus: result._identityIssue ? 'INCONCLUSIVE' : (result.summary ? result.summary.analysisStatus : undefined),
       identity: result._identityIssue,
       notDone: result._notDone,
-      ...(params.label === 'suspect' && { alertReason: result._alertReason, alertAlone: result._alertAlone }),
+      ...(params.label === 'suspect' && { alertReason: result._alertReason, alertAlone: result._alertAlone, alert: params.alert }),
       types: [...new Set((result.threats || []).map(t => t.type))],
       sandbox: params.sandboxResult ? 'run' : 'none',
       source: 'scan',
@@ -1235,7 +1235,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
           const elapsed = Date.now() - startTime;
           stats.totalTimeMs += elapsed;
           updateScanStats('suspect');
-          recordTrainingSample(result, { name, version, ecosystem, label: 'suspect', registryMeta: meta, unpackedSize: meta.unpackedSize, npmRegistryMeta, fileCountTotal, hasTests });
+          recordTrainingSample(result, { name, version, ecosystem, label: 'suspect', alert: recordedAlert(false, name, version), registryMeta: meta, unpackedSize: meta.unpackedSize, npmRegistryMeta, fileCountTotal, hasTests });
           return { sandboxResult, staticClean: false, firstPublishSandbox: true };
         } else if (identityIssue) {
           return inconclusiveIdentity(sandboxResult);
@@ -1705,7 +1705,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
         }
 
         // After the review: one ledger line per scan, with its final outcome.
-        recordTrainingSample(result, { name, version, ecosystem, label: 'suspect', tier, sandboxResult, registryMeta: meta, unpackedSize: meta.unpackedSize, npmRegistryMeta, fileCountTotal, hasTests });
+        recordTrainingSample(result, { name, version, ecosystem, label: 'suspect', tier, alert: recordedAlert(shouldSendWebhook(adjustedResult, sandboxResult), name, version), sandboxResult, registryMeta: meta, unpackedSize: meta.unpackedSize, npmRegistryMeta, fileCountTotal, hasTests });
         await trySendWebhook(name, version, ecosystem, adjustedResult, sandboxResult, llmResult);
         const staticScore = result.summary.riskScore || 0;
         const hasHCThreats = hasHighConfidenceThreat(result);

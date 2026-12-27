@@ -799,6 +799,33 @@ async function runDeferredSandboxTests() {
     _resetDeferredQueue();
   });
 
+  await asyncTest('the recorded decision stays unknown while a sandbox run is waiting or running, or without a webhook', async () => {
+    const d = require('../../src/monitor/deferred-sandbox.js'), e = require('../../src/monitor/escalation.js');
+    const before = process.env.MUADDIB_WEBHOOK_URL, of = decided => String(d.recordedAlert(decided, 'waits', '1.0.0'));
+    const seen = {}, result = { score: 0, severity: 'CLEAN', findings: [], all_runs: [{}] };
+    d._resetDeferredQueue(); e._resetEscalationQueue();
+    try {
+      process.env.MUADDIB_WEBHOOK_URL = 'https://hooks.example.com/x';
+      seen.none = of(false);
+      d.enqueueDeferred(makeItem({ name: 'waits' }));
+      seen.waiting = of(false); seen.decided = of(true); seen.other = String(d.recordedAlert(false, 'waits', '1.0.1'));
+      d._setRunSandboxForTest(async () => { seen.running = of(false); return result; });
+      await d.processDeferredItem({});
+      seen.after = of(false);
+      e.escalateIfNeeded({ escalate: { cause: 'OOM', plannedRuns: 1 } }, makeItem({ name: 'waits' }));
+      seen.escalated = of(false);
+      e._setRunSandboxForTest(async () => { seen.escalationRuns = of(false); return result; });
+      await e.processEscalationItem({});
+      delete process.env.MUADDIB_WEBHOOK_URL;
+      seen.noWebhook = of(false);
+    } finally {
+      if (before === undefined) delete process.env.MUADDIB_WEBHOOK_URL; else process.env.MUADDIB_WEBHOOK_URL = before;
+      d._setRunSandboxForTest(null); e._setRunSandboxForTest(null); d._resetDeferredQueue(); e._resetEscalationQueue();
+    }
+    const u = 'undefined', expected = { none: 'false', waiting: u, decided: 'true', other: 'false', running: u, after: 'false', escalated: u, escalationRuns: u, noWebhook: u };
+    assert(JSON.stringify(seen) === JSON.stringify(expected), JSON.stringify(seen));
+  });
+
   test('persistDeferredQueue removes file when queue is empty', () => {
     const { persistDeferredQueue, _resetDeferredQueue, DEFERRED_STATE_FILE } = require('../../src/monitor/deferred-sandbox.js');
     _resetDeferredQueue();

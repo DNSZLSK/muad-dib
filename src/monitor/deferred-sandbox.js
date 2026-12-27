@@ -231,6 +231,19 @@ function requeueIfLauncherBusy(err, item, stats) {
   return queued;
 }
 
+/**
+ * The decision to alert that the scan records. No stays unknown while a sandbox run of that version
+ * is waiting, because it can still send an alert, and when no webhook is set, because nothing decides.
+ * @param {boolean} decided  what the scan decided (webhook.js, shouldSendWebhook)
+ * @returns {boolean|undefined}
+ */
+function recordedAlert(decided, name, version) {
+  if (decided) return true;
+  const key = `${name}@${version}`;
+  const waiting = _deferredSeen.has(key) || _deferredInFlight.has(key) || require('./escalation.js').isQueued(key);
+  return waiting || !getWebhookUrl() ? undefined : false;
+}
+
 function getDeferredQueue() {
   return _deferredQueue;
 }
@@ -666,6 +679,7 @@ function clearDeferredQueue() {
 module.exports = {
   enqueueDeferred,
   requeueIfLauncherBusy,
+  recordedAlert,
   getDeferredQueue,
   getDeferredQueueStats,
   startDeferredWorker,

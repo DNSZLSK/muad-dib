@@ -26,6 +26,7 @@
 // Lines, by `k` (times in milliseconds):
 //   b  the monitor started              x  it stopped cleanly, everything before is written
 //   s  one finished scan                e  a version given up after too many interruptions
+//      alert: 1 or 0, the decision to alert on a suspect
 //      why: reason to alert (release-change.js), alone: 1 when nothing else would have sent it,
 //      cmp: why the release could not be compared
 //   m  one minute: arrivals, versions given up or refused, and per lane the unfinished versions
@@ -78,7 +79,7 @@ function note(entry, outcome) {
     // Sibling versions can be recorded during the scan of another one.
     if (entry.version && entry.version !== scan.item.version) return;
     scan.verdict = { outcome, score: entry.score, inconclusive: entry.analysisStatus === 'INCONCLUSIVE',
-      why: entry.alertReason, alone: entry.alertAlone, unchecked: uncheckedChange(entry.notDone) };
+      alert: entry.alert, why: entry.alertReason, alone: entry.alertAlone, unchecked: uncheckedChange(entry.notDone) };
   } catch { noteFailures++; }
 }
 
@@ -142,6 +143,7 @@ function createScanHistory({ dir, pending = () => {}, ordered = true, now = Date
   function scanned(item, { laneOf, seenAt, started, direct = false, failed = false }, result) {
     push({ k: 's', at: now(), ...describe(item, laneOf(), seenAt), start: time(started),
       out: result?.outcome || (failed ? 'error' : null), score: time(result?.score),
+      ...(typeof result?.alert === 'boolean' && { alert: Number(result.alert) }),
       ...(result?.inconclusive && { inc: 1 }), ...(result?.why && { why: result.why }), ...(result?.alone && { alone: 1 }),
       ...(result?.unchecked && { cmp: result.unchecked }), ...(direct && { direct: 1 }), ...(failed && { err: 1 }) });
   }

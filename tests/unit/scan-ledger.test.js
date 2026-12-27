@@ -155,7 +155,8 @@ async function runScanLedgerTests() {
       assert(r.byOutcome.clean === 2 && r.byOutcome.suspect === 1 && r.byOutcome.dropped === 1, 'byOutcome counts');
       assert(r.byEcosystem.npm.total === 3 && r.byEcosystem.pypi.total === 1, 'byEcosystem totals');
       assert(r.byEcosystem.npm.scanned === 2 && r.byEcosystem.npm.dropped === 1, 'byEcosystem npm scanned/dropped split');
-      assert(r.alerted === 1, `suspect counted as alerted (got ${r.alerted})`);
+      // Written before the decision was recorded: a suspect, not an alert.
+      assert(r.alerted === 0 && r.decisionUnknown === 1 && r.headline.suspect === 1, `suspect without a decision (got ${r.alerted}, ${r.decisionUnknown})`);
     } finally { try { fs.unlinkSync(f); } catch {} }
   });
 
@@ -185,7 +186,7 @@ async function runScanLedgerTests() {
       const s = require('../../src/monitor/state.js');
       writeLedger(f, [
         { ts: '2026-06-01T00:00:00.000Z', name: 'old', version: '1', ecosystem: 'npm', outcome: 'clean' },
-        { ts: '2026-06-07T00:00:00.000Z', name: 'new', version: '1', ecosystem: 'npm', outcome: 'suspect' }
+        { ts: '2026-06-07T00:00:00.000Z', name: 'new', version: '1', ecosystem: 'npm', outcome: 'suspect', alert: true }
       ]);
       const since = Date.parse('2026-06-05T00:00:00.000Z');
       const r = s.computeLedgerRollup(since, { file: f });
@@ -206,21 +207,21 @@ async function runScanLedgerTests() {
     assert(r.exactVanished === true && typeof r.generatedAt === 'string', 'shape intact on empty');
   });
 
-  test('computeLedgerRollup: alertRate = (suspect+confirmed)/scanned, dropped excluded from denom', () => {
+  test('computeLedgerRollup: alertRate = alerts decided / scanned, dropped excluded from denom', () => {
     const f = path.join(os.tmpdir(), `rollup-${Date.now()}-e.jsonl`);
     try {
       const s = require('../../src/monitor/state.js');
       writeLedger(f, [
         { ts: '2026-06-07T10:00:00.000Z', name: 'a', version: '1', ecosystem: 'npm', outcome: 'clean' },
         { ts: '2026-06-07T10:01:00.000Z', name: 'b', version: '1', ecosystem: 'npm', outcome: 'clean' },
-        { ts: '2026-06-07T10:02:00.000Z', name: 'c', version: '1', ecosystem: 'npm', outcome: 'suspect' },
-        { ts: '2026-06-07T10:03:00.000Z', name: 'd', version: '1', ecosystem: 'npm', outcome: 'confirmed' },
+        { ts: '2026-06-07T10:02:00.000Z', name: 'c', version: '1', ecosystem: 'npm', outcome: 'suspect', alert: true },
+        { ts: '2026-06-07T10:03:00.000Z', name: 'd', version: '1', ecosystem: 'npm', outcome: 'suspect', alert: false },
         { ts: '2026-06-07T10:04:00.000Z', name: 'e', version: '1', ecosystem: 'npm', outcome: 'dropped' }
       ]);
       const r = s.computeLedgerRollup(null, { file: f });
       assert(r.scanned === 4, `dropped excluded from scanned (got ${r.scanned})`);
-      assert(r.alerted === 2, `suspect + confirmed = 2 (got ${r.alerted})`);
-      assert(Math.abs(r.alertRate - 0.5) < 1e-9, `alertRate = 2/4 = 0.5, dropped not in denom (got ${r.alertRate})`);
+      assert(r.alerted === 1 && r.headline.suspect === 2 && r.decisionUnknown === 0, `one alert of two suspects (got ${r.alerted})`);
+      assert(Math.abs(r.alertRate - 0.25) < 1e-9, `alertRate = 1/4 = 0.25, dropped not in denom (got ${r.alertRate})`);
     } finally { try { fs.unlinkSync(f); } catch {} }
   });
 

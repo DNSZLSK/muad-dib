@@ -1176,9 +1176,9 @@ function formatLedgerField(rollup) {
   if (!rollup || rollup.total <= 0) return null;
   const pct = rollup.alertRate != null ? (rollup.alertRate * 100).toFixed(2) : '0.00';
   // All counts here are name@version scan EVENTS (NOT distinct package names — that
-  // ratio is the headline's "Noms uniques"). alertRate = suspect+confirmed / scanned
+  // ratio is the headline's "Noms uniques"). alertRate = alerts decided / scanned
   // (NOT a TPR — see computeLedgerRollup's HONEST METRIC NOTE).
-  const lines = [`Scans: ${rollup.scanned} events · alertés ${rollup.alerted} (${pct}%)`];
+  const lines = [`Scans: ${rollup.scanned} events · alertés ${rollup.alerted} (${pct}%)${rollup.decisionUnknown ? ` · ${rollup.decisionUnknown} suspects, décision inconnue` : ''}`];
   if (rollup.dropped > 0) {
     const bo = rollup.byOutcome || {};
     const spill = bo.spilled || 0;

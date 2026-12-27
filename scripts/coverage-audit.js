@@ -6,7 +6,8 @@
  *   alertedBefore     alert on the version of the advisory, before it was published (the rate)
  *   alertedAfter      alert, but not before the advisory
  *   alertedUncertain  alert whose date, version or ecosystem is not known (see `uncertain`)
- *   suspectLow        suspect under the alert score
+ *   decisionUnknown   suspect whose decision to alert is not recorded
+ *   suspectNoAlert    suspect, not alerted
  *   scannedClean      read entirely, nothing reported: a detection miss
  *   notFullyRead      read in part, nothing reported
  *   noVerdict         dropped, given up, failed, or no usable outcome
@@ -28,7 +29,6 @@
 const fs = require('fs');
 const path = require('path');
 
-const ALERT_SCORE = 20;
 const GAP_MS = 5 * 60 * 1000; // the history writes one line per minute
 const DAY_FILE = /^\d{4}-\d{2}-\d{2}\.jsonl$/;
 
@@ -37,14 +37,15 @@ const PARTIAL = new Set(['incomplete', 'size_skip', 'static_timeout', 'sandbox_i
 const WAITING = new Set(['spilled', 'deferred_capacity']);
 
 // Best first: a package takes the first class that one of its events reaches.
-const CLASSES = ['alertedBefore', 'alertedAfter', 'alertedUncertain', 'suspectLow', 'scannedClean',
+const CLASSES = ['alertedBefore', 'alertedAfter', 'alertedUncertain', 'decisionUnknown', 'suspectNoAlert', 'scannedClean',
   'notFullyRead', 'noVerdict', 'waiting', 'otherVersion', 'noTrace'];
 
 const LABELS = {
   alertedBefore: 'alerted before the advisory',
   alertedAfter: 'alerted after the advisory',
   alertedUncertain: 'alerted, date, version or ecosystem unknown',
-  suspectLow: `suspect under ${ALERT_SCORE}`,
+  decisionUnknown: 'suspect, decision to alert unknown',
+  suspectNoAlert: 'suspect, not alerted',
   scannedClean: 'scanned clean (missed)',
   notFullyRead: 'not read entirely',
   noVerdict: 'no verdict (dropped, given up, failed)',
@@ -68,7 +69,8 @@ function inRange(range, version) {
 function classOfEvent(advisory, event) {
   const version = inRange(advisory.versionRange, event.version);
   if (version === false) return ['otherVersion'];
-  if (event.outcome === 'confirmed' || (event.outcome === 'suspect' && event.score >= ALERT_SCORE)) {
+  const suspect = event.outcome === 'suspect' || event.outcome === 'confirmed';
+  if (suspect && event.alert === true) {
     const published = timeOf(advisory.published_at);
     if (!event.ecosystem) return ['alertedUncertain', 'ecosystem'];
     if (version === null) return ['alertedUncertain', 'version'];
@@ -76,7 +78,7 @@ function classOfEvent(advisory, event) {
     return [event.at < published ? 'alertedBefore' : 'alertedAfter'];
   }
   if (version === null || !event.ecosystem) return ['noVerdict'];
-  if (event.outcome === 'suspect') return ['suspectLow'];
+  if (suspect) return [event.alert === false ? 'suspectNoAlert' : 'decisionUnknown'];
   if (CLEAN.has(event.outcome)) return [event.inconclusive ? 'notFullyRead' : 'scannedClean'];
   if (PARTIAL.has(event.outcome)) return ['notFullyRead'];
   return [WAITING.has(event.outcome) ? 'waiting' : 'noVerdict'];
@@ -87,7 +89,8 @@ const emptyCounts = () => ({ total: 0, ...Object.fromEntries(CLASSES.map(c => [c
 /**
  * Pure core.
  * @param {Array<{ecosystem,name,versionRange,published_at}>} advisories
- * @param {Array<{ecosystem,name,version,at,outcome,score,inconclusive}>} events  `at` in milliseconds
+ * @param {Array<{ecosystem,name,version,at,outcome,score,alert,inconclusive}>} events  `at` in milliseconds;
+ *   `alert` is the decision taken by the scan, undefined when it was not recorded
  */
 function classifyCoverage(advisories, events) {
   const byKey = new Map();
@@ -102,7 +105,9 @@ function classifyCoverage(advisories, events) {
   const best = new Map();
   for (const a of advisories) {
     const key = keyOf(a.ecosystem, a.name);
-    const found = (byKey.get(key) || []).map(e => classOfEvent(a, e));
+    const seen = byKey.get(key) || [], decided = new Set(seen.filter(e => e.outcome === 'suspect' && typeof e.alert === 'boolean').map(e => e.version));
+    // An archive record never has the decision: the one of its scan replaces it.
+    const found = seen.filter(e => !e.archived || !decided.has(e.version)).map(e => classOfEvent(a, e));
     for (const [cls, reason] of [...found, ['noTrace']]) {
       const rank = CLASSES.indexOf(cls);
       if (!best.has(key) || rank < best.get(key).rank) best.set(key, { rank, cls, reason, ecosystem: a.ecosystem });
@@ -135,7 +140,7 @@ function readHistory(dir, wanted) {
   for (const file of listDir(dir).filter(f => DAY_FILE.test(f)).sort()) {
     eachLine(path.join(dir, file), r => {
       if (r.k === 's' || r.k === 'e') {
-        if (asked(wanted, r.eco, r.name)) events.push({ ecosystem: r.eco, name: r.name, version: r.v, at: r.at, outcome: r.out, score: r.score ?? null, inconclusive: r.inc === 1 });
+        if (asked(wanted, r.eco, r.name)) events.push({ ecosystem: r.eco, name: r.name, version: r.v, at: r.at, outcome: r.out, score: r.score ?? null, alert: { 0: false, 1: true }[r.alert], inconclusive: r.inc === 1 });
       } else if (r.k === 'l') linesLost += r.n || 0;
       else if (Number.isFinite(r.at)) {
         from ??= r.at;
@@ -153,7 +158,7 @@ function readLedger(file, wanted) {
   eachLine(file, r => {
     const at = timeOf(r.ts);
     if (at !== null) { from = Math.min(from ?? at, at); to = Math.max(to ?? at, at); }
-    if (asked(wanted, r.ecosystem, r.name)) events.push({ ecosystem: r.ecosystem, name: r.name, version: r.version, at, outcome: r.outcome, score: r.score, inconclusive: r.analysisStatus === 'INCONCLUSIVE' });
+    if (asked(wanted, r.ecosystem, r.name)) events.push({ ecosystem: r.ecosystem, name: r.name, version: r.version, at, outcome: r.outcome, score: r.score, alert: r.alert, inconclusive: r.analysisStatus === 'INCONCLUSIVE' });
   });
   return { events, covered: from === null ? null : { source: 'ledger', from, to, gapMs: null, linesLost: null } };
 }
@@ -168,7 +173,7 @@ function readAbandoned(dir, wanted) {
   return events;
 }
 
-/** Archive records. A suspect has a priority; a version kept only for evaluation has none. */
+/** Archive records. A suspect has a priority; a version kept only for evaluation has none. None says if it was alerted. */
 function readArchive(dir) {
   const events = [];
   for (const day of listDir(dir, { withFileTypes: true })) {
@@ -181,7 +186,7 @@ function readArchive(dir) {
       // Older records have no ecosystem; a scope only exists on npm.
       const ecosystem = r.ecosystem || (r.package.startsWith('@') ? 'npm' : null);
       events.push({ ecosystem, name: r.package, version: r.version, at: timeOf(r.timestamp),
-        outcome: r.capture_reasons && !r.priority ? null : 'suspect', score: r.score });
+        outcome: r.capture_reasons && !r.priority ? null : 'suspect', score: r.score, archived: true });
     }
   }
   return events;

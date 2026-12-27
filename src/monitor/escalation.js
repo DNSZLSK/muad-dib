@@ -87,6 +87,9 @@ function escalateIfNeeded(sandboxResult, item) {
   return true;
 }
 
+/** @returns {boolean} true while the package waits for its escalation run or is in it */
+const isQueued = (key) => _seen.has(key) || (_inflight !== null && keyOf(_inflight) === key);
+
 function pruneExpired() {
   const now = Date.now();
   for (let i = _queue.length - 1; i >= 0; i--) {
@@ -234,6 +237,7 @@ function _setRunSandboxForTest(fn) { _runSandboxFn = fn || runSandbox; }
 function _setEnvelopeOomReaderForTest(fn) { _envelopeOomFn = fn || envelopeOomCount; }
 
 module.exports = {
+  isQueued,
   escalateIfNeeded,
   processEscalationItem,
   startEscalationWorker,

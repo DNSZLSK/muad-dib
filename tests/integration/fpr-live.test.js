@@ -17,10 +17,13 @@ function ledgerFixture() {
   return writeLedger([
     { ts: TS, name: 'a', version: '1', ecosystem: 'npm', outcome: 'dropped', score: null, types: [] },
     { ts: TS, name: 'b', version: '1', ecosystem: 'npm', outcome: 'clean', score: 5, types: [] },
-    { ts: TS, name: 'c', version: '1', ecosystem: 'npm', outcome: 'suspect', score: 25, types: ['dependency_typosquat'] },
-    { ts: TS, name: 'd', version: '1', ecosystem: 'npm', outcome: 'suspect', score: 80, types: ['reverse_shell', 'lifecycle_script'] },
-    { ts: TS, name: 'e', version: '1', ecosystem: 'npm', outcome: 'confirmed', score: 90, types: ['known_malicious_package'] },
-    { ts: TS, name: 'f', version: '1', ecosystem: 'pypi', outcome: 'suspect', score: 35, types: ['import_time_exec'] }
+    { ts: TS, name: 'c', version: '1', ecosystem: 'npm', outcome: 'suspect', score: 25, alert: true, types: ['dependency_typosquat'] },
+    { ts: TS, name: 'd', version: '1', ecosystem: 'npm', outcome: 'suspect', score: 80, alert: true, types: ['reverse_shell', 'lifecycle_script'] },
+    { ts: TS, name: 'e', version: '1', ecosystem: 'npm', outcome: 'confirmed', score: 90, alert: true, types: ['known_malicious_package'] },
+    { ts: TS, name: 'f', version: '1', ecosystem: 'pypi', outcome: 'suspect', score: 35, alert: true, types: ['import_time_exec'] },
+    // Suspects that were not alerted, and one written before the decision was recorded.
+    { ts: TS, name: 'g', version: '1', ecosystem: 'npm', outcome: 'suspect', score: 60, alert: false, types: ['env_access'] },
+    { ts: TS, name: 'h', version: '1', ecosystem: 'npm', outcome: 'suspect', score: 60, types: ['env_access'] }
   ]);
 }
 
@@ -29,16 +32,16 @@ async function runFprLiveTests() {
 
   await asyncTest('fpr-live: dropped entries are excluded from the scanned denominator', async () => {
     const r = await buildFprLiveReport({ ledgerFile: ledgerFixture() });
-    // 6 entries, 1 dropped → 5 scanned
-    assert(r.recentWindow.scanned === 5, `expected 5 scanned, got ${r.recentWindow.scanned}`);
+    // 8 entries, 1 dropped → 7 scanned
+    assert(r.recentWindow.scanned === 7, `expected 7 scanned, got ${r.recentWindow.scanned}`);
     assert(r.recentWindow.dropped === 1, `expected 1 dropped, got ${r.recentWindow.dropped}`);
   });
 
-  await asyncTest('fpr-live: alertRate = (suspect+confirmed) / scanned', async () => {
+  await asyncTest('fpr-live: alertRate = alerts decided / scanned', async () => {
     const r = await buildFprLiveReport({ ledgerFile: ledgerFixture() });
-    // alerted = c,d (suspect) + e (confirmed) + f (suspect) = 4 ; scanned = 5
-    assert(r.recentWindow.alerted === 4, `expected 4 alerted, got ${r.recentWindow.alerted}`);
-    assert(Math.abs(r.recentWindow.alertRate - 0.8) < 1e-9, `expected 0.8, got ${r.recentWindow.alertRate}`);
+    // alerted = c, d, e, f ; not alerted: g ; unknown: h ; scanned = 7
+    assert(r.recentWindow.alerted === 4 && r.recentWindow.decisionUnknown === 1, `expected 4 alerted and 1 unknown, got ${r.recentWindow.alerted}`);
+    assert(Math.abs(r.recentWindow.alertRate - 4 / 7) < 1e-9, `expected 4/7, got ${r.recentWindow.alertRate}`);
   });
 
   await asyncTest('fpr-live: score buckets classify alerts by score', async () => {
@@ -63,7 +66,7 @@ async function runFprLiveTests() {
   await asyncTest('fpr-live: per-ecosystem alert rates are split', async () => {
     const r = await buildFprLiveReport({ ledgerFile: ledgerFixture() });
     const eco = r.recentWindow.byEcosystem;
-    assert(eco.npm && eco.npm.scanned === 4 && eco.npm.alerted === 3, `npm: ${JSON.stringify(eco.npm)}`);
+    assert(eco.npm && eco.npm.scanned === 6 && eco.npm.alerted === 3, `npm: ${JSON.stringify(eco.npm)}`);
     assert(eco.pypi && eco.pypi.scanned === 1 && eco.pypi.alerted === 1, `pypi: ${JSON.stringify(eco.pypi)}`);
   });
 
