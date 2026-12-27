@@ -101,6 +101,7 @@ Complete les regles ci-dessus (test positif ET negatif : Security mindset ; ecri
 4. **Golden master** : un jeu fixe de paquets aux scores approuves, rapide (moins d'une minute), lance en CI ; toute difference doit etre approuvee explicitement. A CREER : il n'existe pas encore (seuls existent le replay du ground truth et des mesures A/B lourdes, hors CI).
 5. **Pas de nouvelle logique dans les fichiers deja trop gros** (`src/monitor/queue.js`, `src/scoring.js`, `src/monitor/ingestion.js`, plus de 1 700 lignes chacun) : l'extraire dans un module dedie.
 6. **Mesurer avant de corriger**, sur des donnees reelles (vraies traces, vrai flux, vrais paquets), jamais sur un format reconstruit depuis le code.
+7. **Relecture par un agent neuf** : avant toute PR qui touche au monitor, a la detection ou aux chiffres, un agent sans le contexte du code relit le changement et cherche un cas concret ou le resultat est faux. Ses trouvailles sont verifiees et donnees avec le rendu.
 
 ## Post-Release Documentation Checklist
 
