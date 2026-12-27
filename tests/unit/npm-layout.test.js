@@ -106,12 +106,24 @@ async function runNpmLayoutTests() {
     inside([real('./package/package.json')], r => assert.deepEqual(fs.readdirSync(r.dir, { recursive: true }).map(f => f.replace(/\\/g, '/')).sort(), ['package', 'package/package.json'])));
   test('NPM LAYOUT: the reader itself says what it could not follow', () => {
     const { readMembers } = require('../../src/shared/npm-layout.js');
-    const problem = parts => readMembers(Buffer.concat(parts)).problem;
+    const problem = parts => {
+      const all = Buffer.concat(parts);
+      return readMembers({ length: all.length, read: (off, size) => all.subarray(off, off + size) }).problem;
+    };
     assert.equal(problem([real('package/package.json'), ZERO, ZERO]), null);
     assert.equal(problem([real('package/package.json'), decoy('package/package.json', { badSum: true })]), 'invalid header');
     assert.equal(problem([real('package/package.json'), member('package/b.js', 'x', { size: 9000 })]), 'truncated archive');
     assert.equal(problem([member('package/b.js', '', { type: '2' })]), 'invalid member');
   });
+  await asyncTest('NPM LAYOUT: an archive too large for memory is read from a file, with the same result', () =>
+    inside(CASES['two directories, the last one wins'][0], (r, out) => {
+      const { npmLayout } = require('../../src/shared/npm-layout.js');
+      const small = npmLayout(path.join(out, '..', 'a.tgz'), out, 100), before = fs.readdirSync(out).length;
+      assert.equal(small.problem, null);
+      assert.equal(manifest(small), REAL);
+      npmLayout(path.join(out, '..', 'a.tgz'), out, 100);
+      assert.equal(fs.readdirSync(out).length, before + 1, 'the decompressed file is removed');
+    }));
   await asyncTest('NPM LAYOUT: the extraction pool of the monitor gives the same view', () =>
     inside(CASES['two directories, the last one wins'][0], r => assert.equal(manifest(r), REAL), { ecosystem: 'npm', detailed: true }, extractInPool));
   test('NPM LAYOUT: a pax record is well formed', () => assert.match(pax({ path: 'z/package.json' }).subarray(512).toString(), /^23 path=z\/package\.json\n/));
