@@ -300,11 +300,12 @@ function readGzipUncompressedHint(tgzPath) {
  * tarballs and PyPI sdists. Internal implementation — call extractArchive
  * for new code; extractTarGz remains as a thin wrapper for the existing
  * scanner/temporal-ast-diff.js callsite.
+ * `uncompressed` ({ input: Buffer } or { stdin: fd }): the archive already decompressed under the size limit.
  */
-function _extractTarGzImpl(tgzPath, destDir) {
+function _extractTarGzImpl(tgzPath, destDir, uncompressed) {
   // SECURITY (M4): reject a declared-oversize gzip before `tar` ever runs. PARTIAL mitigation
   // (bypassable by a 4GB-multiple + <1GB forged bomb) — see readGzipUncompressedHint.
-  const uncompressedHint = readGzipUncompressedHint(tgzPath);
+  const uncompressedHint = uncompressed ? null : readGzipUncompressedHint(tgzPath);
   if (uncompressedHint !== null && uncompressedHint > MAX_EXTRACTED_SIZE) {
     throw new Error(
       `Tar extract refused: declared uncompressed size ${uncompressedHint} exceeds ${MAX_EXTRACTED_SIZE} (possible decompression bomb)`
@@ -317,7 +318,8 @@ function _extractTarGzImpl(tgzPath, destDir) {
   const relDest = path.relative(tgzDir, path.resolve(destDir)) || '.';
   let tarError = null;
   try {
-    execFileSync('tar', ['xzf', tgzName, '-C', relDest, '--no-same-owner'], { cwd: tgzDir, timeout: 60_000, stdio: 'pipe' });
+    execFileSync('tar', [...(uncompressed ? ['xf', '-'] : ['xzf', tgzName]), '-C', relDest, '--no-same-owner'],
+      { cwd: tgzDir, timeout: 60_000, input: uncompressed?.input, stdio: [uncompressed?.stdin ?? 'pipe', 'pipe', 'pipe'] });
   } catch (err) {
     // SECURITY (partial-extraction evasion, 2026-11-14): GNU tar and bsdtar extract every
     // member they accept and exit non-zero on the ones they refuse ('..' names, writes through
@@ -340,13 +342,6 @@ function _extractTarGzImpl(tgzPath, destDir) {
     auditTruncated: audit.truncated,
     auditError: audit.error || null
   };
-}
-
-/** The same report on the files npm would install (npm-layout.js). */
-function _asInstalledByNpm(report, archivePath, destDir) {
-  const { dir, problem } = require('./npm-layout.js').npmLayout(archivePath, destDir);
-  const seen = dir ? { ...report, dir } : report;
-  return problem && !seen.partial ? { ...seen, partial: true, tarError: problem, hostileMembers: [] } : seen;
 }
 
 function _hasAnyEntry(dir) {
@@ -452,8 +447,8 @@ function extractArchive(archivePath, destDir, options = {}) {
 function extractArchiveDetailed(archivePath, destDir, options = {}) {
   const format = options.format || detectArchiveFormat(archivePath);
   if (format === 'targz') {
-    const report = _extractTarGzImpl(archivePath, destDir);
-    return options.ecosystem === 'npm' ? _asInstalledByNpm(report, archivePath, destDir) : report;
+    const runTar = uncompressed => _extractTarGzImpl(archivePath, destDir, uncompressed);
+    return options.ecosystem === 'npm' ? require('./npm-layout.js').extractAsNpm(archivePath, destDir, runTar) : runTar();
   }
   if (format === 'zip') return { dir: _extractZipImpl(archivePath, destDir), partial: false };
   throw new Error(`Unsupported archive format for ${path.basename(archivePath)}`);

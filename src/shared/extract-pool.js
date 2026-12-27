@@ -99,7 +99,8 @@ function _removeWorker(entry) {
 function _spawnWorker() {
   const { Worker } = require('worker_threads');
   const entry = { worker: null, busy: false, job: null };
-  const w = new Worker(WORKER_FILE);
+  // Short-lived objects only: a larger young generation is memory kept by each worker, for no gain.
+  const w = new Worker(WORKER_FILE, { resourceLimits: { maxYoungGenerationSizeMb: 4 } });
   entry.worker = w;
   // Idle workers must not keep the process alive; an in-flight job is kept alive
   // by the caller's awaited Promise, not by the worker handle.
