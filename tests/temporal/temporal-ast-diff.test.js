@@ -259,7 +259,7 @@ async function runTemporalAstDiffTests() {
   //   - https.request (used by the module-internal fetchVersionMetadata) → fake 200
   //     JSON with a dist.tarball URL (Module._load interception, scoped to the
   //     re-required scanner module)
-  //   - downloadToFile / extractTarGz (src/shared/download.js exports) → no-op /
+  //   - downloadToFile / extractArchiveDetailed (src/shared/download.js exports) → no-op /
   //     returns the prepared local dir for the version encoded in the temp-dir name
   // All patched state (module exports, require.cache, Module._load) restored in finally.
 
@@ -270,24 +270,25 @@ async function runTemporalAstDiffTests() {
   const astScannerPath = require.resolve('../../src/scanner/temporal-ast-diff.js');
   const astShimPath = require.resolve('../../src/temporal-ast-diff.js');
 
-  async function withMockedAstDiff({ metadata, versionDirs = {} }, testFn) {
+  async function withMockedAstDiff({ metadata, versionDirs = {}, partial = null }, testFn) {
     const taExports = require.cache[taScannerPath].exports;
     const dlExports = require.cache[dlPath].exports;
     const origFetchMeta = taExports.fetchPackageMetadata;
     const origDownload = dlExports.downloadToFile;
-    const origExtract = dlExports.extractTarGz;
+    const origExtract = dlExports.extractArchiveDetailed;
     const savedAstScanner = require.cache[astScannerPath];
     const savedAstShim = require.cache[astShimPath];
 
     taExports.fetchPackageMetadata = async () => metadata;
     dlExports.downloadToFile = async () => 0;
-    dlExports.extractTarGz = (tgzPath) => {
+    dlExports.extractArchiveDetailed = (tgzPath) => {
       // fetchPackageTarball extracts inside a mkdtemp dir named `${safeName}-${version}-XXXXXX`
       const base = path.basename(path.dirname(tgzPath));
       const m = base.match(/-(\d+\.\d+\.\d+)-[^-]*$/);
       const dir = m && versionDirs[m[1]];
       if (!dir) throw new Error('withMockedAstDiff: no prepared dir for temp dir ' + base);
-      return dir;
+      if (dir instanceof Error) throw dir;
+      return { dir, partial: partial === m[1] };
     };
 
     const mockHttps = {
@@ -332,7 +333,7 @@ async function runTemporalAstDiffTests() {
       Module._load = originalLoad;
       taExports.fetchPackageMetadata = origFetchMeta;
       dlExports.downloadToFile = origDownload;
-      dlExports.extractTarGz = origExtract;
+      dlExports.extractArchiveDetailed = origExtract;
       delete require.cache[astScannerPath];
       delete require.cache[astShimPath];
       if (savedAstScanner) require.cache[astScannerPath] = savedAstScanner;
@@ -368,6 +369,25 @@ async function runTemporalAstDiffTests() {
         assert(diff.added.includes('fetch'), 'added should include fetch');
         assert(diff.removed.length === 1 && diff.removed[0] === 'eval',
           'removed should be [eval], got ' + JSON.stringify(diff.removed));
+      });
+    } finally { cleanTempDir(dirA); cleanTempDir(dirB); }
+  });
+
+  await asyncTest('AST-DIFF: an archive read in part gives its findings and says so; a refused one stops the check', async () => {
+    const dirA = makeTempDir({ 'index.js': '1;' }), dirB = makeTempDir({ 'index.js': 'fetch("https://x.example");' });
+    const metadata = makeTwoVersionMetadata('fake-pkg'), versionDirs = { '1.0.0': dirA, '1.1.0': dirB };
+    try {
+      for (const partial of [null, '1.0.0', '1.1.0']) {
+        await withMockedAstDiff({ metadata, versionDirs, partial }, async (mod) => {
+          const result = await mod.detectSuddenAstChanges('fake-pkg');
+          assert(result.partial === (partial !== null), `partial ${partial}: ${JSON.stringify(result)}`);
+          assert(result.findings.length === 1, 'the finding is kept');
+        });
+      }
+      await withMockedAstDiff({ metadata, versionDirs: { ...versionDirs, '1.0.0': new Error('Tar extract refused') } }, async (mod) => {
+        let err = null;
+        try { await mod.detectSuddenAstChanges('fake-pkg'); } catch (e) { err = e; }
+        assert(err && err.archiveNotRead === true, 'the caller can tell a refused archive: ' + err);
       });
     } finally { cleanTempDir(dirA); cleanTempDir(dirB); }
   });

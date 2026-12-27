@@ -118,7 +118,7 @@ function createScanDocument(name, { signal = null, kept = null, retryMs = RETRY_
       const results = await Promise.all(CHECKS.map(async ([check, enabled, run]) => {
         if (!enabled()) return null;
         const result = missing ? null : await run(name, dailyAlerts, history).catch(() => null);
-        if (!result) skipped.add(check);
+        if (!result || result.partial) skipped.add(check);
         return result;
       }));
       if (skipped.size) console.log(`[MONITOR] NOT DONE: ${name}@${version}: ${[...skipped].join(', ')}${missing ? ` (${missing})` : ''}`);

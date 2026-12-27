@@ -21,27 +21,36 @@
 'use strict';
 
 /*
- * Child process of npm-layout.js: decompresses stdin to stdout and stops at a size, with constant memory.
- * argv: the size in bytes, then the time in ms after which it stops by itself (its parent may be gone).
+ * Child process of bounded-archive.js: decompresses stdin to stdout and stops at a size, with constant memory.
+ * argv: the size in bytes, the time in ms after which it stops by itself (its parent may be gone), and 'lenient' to
+ * write what comes before a damage, which only the `gzip` program gives.
  */
 
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
 const fs = require('node:fs');
 const zlib = require('node:zlib');
 
 const CUT = 3; // exit code: the size was reached, the rest is not written
+const DAMAGED = 4;
 
-async function main(limit, timeout) {
+function gunzip() {
+  const out = zlib.createGunzip({ chunkSize: 256 * 1024, finishFlush: zlib.constants.Z_SYNC_FLUSH });
+  return fs.createReadStream(null, { fd: 0 }).on('error', err => out.destroy(err)).pipe(out);
+}
+
+async function main(limit, timeout, lenient) {
   setTimeout(() => process.exit(1), timeout).unref();
-  const input = fs.createReadStream(null, { fd: 0 }), gunzip = zlib.createGunzip({ chunkSize: 256 * 1024, finishFlush: zlib.constants.Z_SYNC_FLUSH });
-  input.on('error', err => gunzip.destroy(err));
+  const gzip = lenient && spawn('gzip', ['-dc'], { stdio: ['inherit', 'pipe', 'ignore'] }), exit = gzip && once(gzip, 'exit');
   let left = limit;
-  for await (const chunk of input.pipe(gunzip)) {
+  for await (const chunk of gzip ? gzip.stdout : gunzip()) {
     for (let done = 0, size = Math.min(left, chunk.length); done < size;) done += fs.writeSync(1, chunk, done, size - done);
     if (chunk.length > left) process.exit(CUT);
     left -= chunk.length;
   }
+  if (exit && (await exit)[0] !== 0) process.exit(DAMAGED);
 }
 
-if (require.main === module) main(Number(process.argv[2]), Number(process.argv[3])).catch(() => process.exit(1));
+if (require.main === module) main(Number(process.argv[2]), Number(process.argv[3]), process.argv[4] === 'lenient').catch(() => process.exit(1));
 
-module.exports = { CUT };
+module.exports = { CUT, DAMAGED };

@@ -267,15 +267,8 @@ function detectArchiveFormat(archivePath) {
   return 'unknown';
 }
 
-// SECURITY (M4 — audit 2026-07): PARTIAL tar-bomb mitigation.
-// Reads the gzip ISIZE trailer (last 4 bytes = uncompressed size mod 2^32) in O(1) memory,
-// synchronously, so _extractTarGzImpl can reject a declared-oversize archive BEFORE spawning
-// `tar` (rejecting pre-spawn matters: worker.terminate() can orphan a running tar child that
-// keeps writing to disk). LIMITATION — this is a PARTIAL mitigation, NOT a hard cap: because
-// ISIZE is mod 2^32, a bomb forged to a multiple of 4GB + (<1GB) wraps under the cap and evades
-// this hint; that narrow residual falls back to the 60s tar timeout. A complete cap requires
-// streaming decompression, which would make extraction async and ripple to all sync callers —
-// tracked as separate tech debt, deliberately not done here.
+// SECURITY (M4 — audit 2026-07): size that a gzip declares in its last 4 bytes (mod 2^32), read without
+// decompressing. It only refuses an honest oversize archive early; bounded-archive.js holds the real limit.
 function readGzipUncompressedHint(tgzPath) {
   let fd;
   try {
@@ -300,26 +293,17 @@ function readGzipUncompressedHint(tgzPath) {
  * tarballs and PyPI sdists. Internal implementation — call extractArchive
  * for new code; extractTarGz remains as a thin wrapper for the existing
  * scanner/temporal-ast-diff.js callsite.
- * `uncompressed` ({ input: Buffer } or { stdin: fd }): the archive already decompressed under the size limit.
+ * `uncompressed` ({ input: Buffer } or { stdin: fd }): the archive, decompressed under the size limit (bounded-archive.js).
  */
 function _extractTarGzImpl(tgzPath, destDir, uncompressed) {
-  // SECURITY (M4): reject a declared-oversize gzip before `tar` ever runs. PARTIAL mitigation
-  // (bypassable by a 4GB-multiple + <1GB forged bomb) — see readGzipUncompressedHint.
-  const uncompressedHint = uncompressed ? null : readGzipUncompressedHint(tgzPath);
-  if (uncompressedHint !== null && uncompressedHint > MAX_EXTRACTED_SIZE) {
-    throw new Error(
-      `Tar extract refused: declared uncompressed size ${uncompressedHint} exceeds ${MAX_EXTRACTED_SIZE} (possible decompression bomb)`
-    );
-  }
   // Use cwd + relative paths so C: never appears in tar arguments
   // (GNU tar treats C: as remote host, bsdtar doesn't support --force-local)
   const tgzDir = path.dirname(path.resolve(tgzPath));
-  const tgzName = path.basename(tgzPath);
   const relDest = path.relative(tgzDir, path.resolve(destDir)) || '.';
   let tarError = null;
   try {
-    execFileSync('tar', [...(uncompressed ? ['xf', '-'] : ['xzf', tgzName]), '-C', relDest, '--no-same-owner'],
-      { cwd: tgzDir, timeout: 60_000, input: uncompressed?.input, stdio: [uncompressed?.stdin ?? 'pipe', 'pipe', 'pipe'] });
+    execFileSync('tar', ['xf', '-', '-C', relDest, '--no-same-owner'],
+      { cwd: tgzDir, timeout: 60_000, input: uncompressed.input, stdio: [uncompressed.stdin ?? 'pipe', 'pipe', 'pipe'] });
   } catch (err) {
     // SECURITY (partial-extraction evasion, 2026-11-14): GNU tar and bsdtar extract every
     // member they accept and exit non-zero on the ones they refuse ('..' names, writes through
@@ -329,7 +313,8 @@ function _extractTarGzImpl(tgzPath, destDir, uncompressed) {
     // Still thrown: timeout/signal (status null), tar missing, or nothing extracted at all.
     if (typeof err.status !== 'number' || !_hasAnyEntry(destDir)) throw err;
     const stderr = err.stderr ? err.stderr.toString('utf8') : '';
-    tarError = (stderr.trim() || err.message || 'tar exited non-zero').slice(0, 500);
+    // tar stops at the end of the archive and closes its input: what follows is not sent, nothing is missing.
+    if (err.code !== 'EPIPE' || err.status !== 0) tarError = (stderr.trim() || err.message || 'tar exited non-zero').slice(0, 500);
   }
   const dir = _tarPackageRoot(destDir);
   if (tarError === null) return { dir, partial: false };
@@ -447,8 +432,15 @@ function extractArchive(archivePath, destDir, options = {}) {
 function extractArchiveDetailed(archivePath, destDir, options = {}) {
   const format = options.format || detectArchiveFormat(archivePath);
   if (format === 'targz') {
+    const { extractAsNpm, extractBounded } = require('./npm-layout.js');
     const runTar = uncompressed => _extractTarGzImpl(archivePath, destDir, uncompressed);
-    return options.ecosystem === 'npm' ? require('./npm-layout.js').extractAsNpm(archivePath, destDir, runTar) : runTar();
+    if (options.ecosystem === 'npm') return extractAsNpm(archivePath, destDir, runTar);
+    // A size declared above the limit is refused at once. A false one is caught by the limit itself.
+    const declared = readGzipUncompressedHint(archivePath);
+    if (declared > MAX_EXTRACTED_SIZE) {
+      throw new Error(`Tar extract refused: declared uncompressed size ${declared} exceeds ${MAX_EXTRACTED_SIZE} (possible decompression bomb)`);
+    }
+    return extractBounded(archivePath, destDir, runTar);
   }
   if (format === 'zip') return { dir: _extractZipImpl(archivePath, destDir), partial: false };
   throw new Error(`Unsupported archive format for ${path.basename(archivePath)}`);

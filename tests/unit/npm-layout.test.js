@@ -60,7 +60,7 @@ async function runNpmLayoutTests() {
   console.log('\n=== NPM ARCHIVE LAYOUT TESTS ===\n');
   const { extractArchiveDetailed, extractionFindings } = require('../../src/shared/download.js');
   const { extractInPool } = require('../../src/shared/extract-pool.js');
-  const { extractAsNpm } = require('../../src/shared/npm-layout.js');
+  const { extractAsNpm, extractBounded } = require('../../src/shared/npm-layout.js');
   const MB = 1024 * 1024;
 
   async function withFile(bytes, use) {
@@ -192,7 +192,70 @@ async function runNpmLayoutTests() {
       assert.deepEqual(fs.readdirSync(out), []);
     });
   });
-  await asyncTest('NPM LAYOUT: extractions at the same time each stay under the limit', async () => {
+  // The other ecosystems (PyPI): the files `tar` extracts, under the same limit.
+  const tarOnly = (file, out, limits) => {
+    const dir = fs.mkdtempSync(path.join(out, 'x-'));
+    return extractBounded(file, dir, given => {
+      const from = given.input ? { input: given.input } : { stdio: [given.stdin, 'pipe', 'pipe'] };
+      require('node:child_process').spawnSync('tar', ['xf', '-'], { cwd: dir, ...from });
+      return { dir: path.join(dir, 'package'), partial: false };
+    }, limits);
+  };
+  await asyncTest('BOUNDED: data after the end of the archive is read up to the limit, then the extraction is partial', () =>
+    withFile(Buffer.concat(tail), (file, out) => {
+      for (const memory of [100, 64 * MB]) {
+        const seen = [], r = tarOnly(file, out, { memory, total: 4 * MB, onFile: size => seen.push(size) });
+        assert.equal(manifest(r), REAL);
+        assert.deepEqual([r.partial, seen], [true, [4 * MB]]);
+        assert.match(r.tarError, /more than 4194304 bytes/);
+      }
+      assert.equal(tarOnly(file, out, {}).partial, false, 'below the limit, complete');
+      assert.equal(tarOnly(file, out, { memory: 100 }).partial, false, 'the same from a file');
+    }));
+  await asyncTest('BOUNDED: data after the end of the archive, below the limit, leaves the extraction complete', () =>
+    withFile(Buffer.concat(tail), (file, out) => {
+      const r = extractArchiveDetailed(file, out); // `tar` stops at the end and closes its input
+      assert.deepEqual([manifest(r), r.partial, r.tarError], [REAL, false, undefined]);
+    }));
+  await asyncTest('BOUNDED: an archive whose files pass the limit is refused before `tar` writes them', () =>
+    withFile(Buffer.concat([zlib.gzipSync(Buffer.concat([real('package/package.json'), member('package/big', '', { size: 8 * MB })])), zlib.gzipSync(Buffer.alloc(8 * MB)), zlib.gzipSync(Buffer.alloc(1024))]), (file, out) => {
+      assert.throws(() => extractBounded(file, out, () => assert.fail('tar ran'), { total: 4 * MB }), /more than 4194304 bytes/);
+      assert.deepEqual(fs.readdirSync(out), []);
+    }));
+  await asyncTest('BOUNDED: a damaged archive is read as far as it goes, as pip does, and is partial', () => {
+    const bad = Buffer.concat([tail[0]]);
+    bad[bad.length - 6] ^= 1;
+    return withFile(bad, (file, out) => {
+      const r = extractArchiveDetailed(file, out);
+      assert.equal(manifest(r), REAL);
+      assert.equal(r.partial, true);
+      assert.throws(() => extractArchiveDetailed(file, out, { ecosystem: 'npm' }), /archive not read/, 'npm refuses it');
+    });
+  });
+  await asyncTest('BOUNDED: every extraction of a .tar.gz goes through a limit', async () => {
+    const seen = [];
+    await withFile(Buffer.concat(tail), (file, out) => {
+      const layout = require('../../src/shared/npm-layout.js'), saved = { ...layout };
+      try {
+        for (const name of ['extractAsNpm', 'extractBounded']) layout[name] = (...args) => { seen.push(name); return saved[name](...args); };
+        const { extractArchive, extractTarGz } = require('../../src/shared/download.js');
+        extractArchive(file, out);
+        extractTarGz(file, fs.mkdtempSync(path.join(out, 'y-')));
+      } finally { Object.assign(layout, saved); }
+    });
+    assert.deepEqual(seen, ['extractBounded', 'extractAsNpm']);
+  });
+  await asyncTest('BOUNDED: a zip cannot write more than it declares', () => {
+    const AdmZip = require('adm-zip'), zip = new AdmZip();
+    zip.addFile('x/setup.py', Buffer.alloc(MB));
+    const bytes = zip.toBuffer(), entry = bytes.indexOf(Buffer.from('PK\x01\x02', 'latin1'));
+    for (const at of [22, entry + 24]) bytes.writeUInt32LE(10, at); // declared size, in both headers
+    return withFile(bytes, (file, out) => {
+      assert.throws(() => extractArchiveDetailed(file, out, { format: 'zip' }));
+      assert.deepEqual(fs.readdirSync(out, { recursive: true }).filter(f => f.endsWith('.py')), []);
+    });
+  });
+  for (const name of ['extractAsNpm', 'extractBounded']) await asyncTest(`NPM LAYOUT: extractions at the same time each stay under the limit (${name})`, async () => {
     const { Worker } = require('node:worker_threads');
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muaddib-layout-')), file = path.join(dir, 'a.tgz');
     try {
@@ -200,11 +263,11 @@ async function runNpmLayoutTests() {
       const run = i => new Promise((resolve, reject) => {
         const out = path.join(dir, `out${i}`); fs.mkdirSync(out);
         new Worker(`const { workerData: d, parentPort } = require('node:worker_threads'); const sizes = [];
-          const r = require(d.code).extractAsNpm(d.file, d.out, () => ({ dir: d.out, partial: false }), { memory: 100, total: ${4 * MB}, onFile: n => sizes.push(n) });
+          const r = require(d.code).${name}(d.file, d.out, () => ({ dir: d.out, partial: false }), { memory: 100, total: ${4 * MB}, onFile: n => sizes.push(n) });
           parentPort.postMessage({ partial: r.partial, sizes });`,
         { eval: true, workerData: { code: require.resolve('../../src/shared/npm-layout.js'), file, out } }).once('message', m => resolve({ ...m, left: fs.readdirSync(out) })).once('error', reject);
       });
-      for (const r of await Promise.all([0, 1, 2, 3].map(run))) assert.deepEqual(r, { partial: true, sizes: [4 * MB], left: ['package'] });
+      for (const r of await Promise.all([0, 1, 2, 3].map(run))) assert.deepEqual(r, { partial: true, sizes: [4 * MB], left: name === 'extractAsNpm' ? ['package'] : [] });
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
   await asyncTest('NPM LAYOUT: a file larger than one read is written whole, from memory and from a file', () => {
@@ -218,11 +281,10 @@ async function runNpmLayoutTests() {
       }
     });
   });
-  await asyncTest('NPM LAYOUT: nothing is left when the process is killed while it decompresses', async () => {
+  for (const name of ['extractAsNpm', 'extractBounded']) await asyncTest(`NPM LAYOUT: nothing is left when the process is killed while it decompresses (${name})`, async () => {
     const { spawn } = require('node:child_process');
     await withFile(Buffer.concat([tail[0], ...Array(8).fill(zlib.gzipSync(Buffer.alloc(64 * MB)))]), async (file, out) => {
-      const child = spawn(process.execPath, ['-e', `const { extractAsNpm } = require(process.argv[1]);
-        extractAsNpm(process.argv[2], process.argv[3], () => ({}), { onStart: () => require('node:fs').writeSync(1, 'started') });`,
+      const child = spawn(process.execPath, ['-e', `require(process.argv[1]).${name}(process.argv[2], process.argv[3], () => ({}), { onStart: () => require('node:fs').writeSync(1, 'started') });`,
       require.resolve('../../src/shared/npm-layout.js'), file, out], { stdio: ['ignore', 'pipe', 'inherit'] });
       const closed = new Promise(resolve => { child.once('exit', (code, signal) => resolve({ code, signal })); });
       await new Promise((resolve, reject) => { child.stdout.once('data', resolve); child.once('error', reject); });

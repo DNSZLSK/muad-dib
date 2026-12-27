@@ -74,6 +74,35 @@ async function runTemporalRunnerTests() {
     return { patched, restore: () => { Object.assign(mod, orig); delete require.cache[runnerPath]; } };
   }
 
+  await asyncTest('TEMPORAL-RUNNER: an archive refused or read in part makes the scan incomplete, a network failure does not', async () => {
+    const { withScanRecord, getIncomplete } = require('../../src/shared/completeness.js');
+    const quiet = { suspicious: false, findings: [] };
+    for (const [answer, expected] of [[async () => { throw Object.assign(new Error('refused'), { archiveNotRead: true }); }, ['temporalAst']],
+      [async () => ({ ...quiet, partial: true }), ['temporalAst']], [async () => { throw new Error('HTTP 503'); }, []], [async () => quiet, []]]) {
+      const { patched, restore } = patchAndRequireRunner(require.resolve('../../src/temporal-ast-diff.js'), mod => { mod.detectSuddenAstChanges = answer; });
+      try {
+        const seen = await withScanRecord(async () => { await patched('/fake', { temporalAst: true, _capture: true }, ['x']); return getIncomplete().map(e => e.component); });
+        assert(JSON.stringify(seen) === JSON.stringify(expected), `${answer}: ${JSON.stringify(seen)}`);
+      } finally { restore(); }
+    }
+  });
+  await asyncTest('TEMPORAL-RUNNER: for the monitor, a comparison on an archive read in part is a check not done, its findings kept', async () => {
+    const temporal = require('../../src/monitor/temporal.js'), docPath = require.resolve('../../src/monitor/scan-document.js'), saved = { ...temporal }, cached = require.cache[docPath];
+    try {
+      for (const name of ['isTemporalEnabled', 'isTemporalPublishEnabled', 'isTemporalMaintainerEnabled']) temporal[name] = () => false;
+      temporal.isTemporalAstEnabled = () => true;
+      for (const partial of [true, false]) {
+        temporal.runTemporalAstCheck = async () => ({ suspicious: true, findings: [1], partial });
+        delete require.cache[docPath];
+        const document = require(docPath).createScanDocument('x');
+        document.give({ name: 'x', versions: { '1.0.0': { name: 'x' } }, time: { '1.0.0': new Date().toISOString() }, 'dist-tags': { latest: '1.0.0' } }, '1.0.0');
+        const results = await document.temporal('1.0.0', []);
+        assert(results[1].findings.length === 1, 'the findings are kept');
+        assert(document.notDone().includes('ast') === partial, `partial ${partial}: ${document.notDone()}`);
+      }
+    } finally { Object.assign(temporal, saved); if (cached) require.cache[docPath] = cached; else delete require.cache[docPath]; }
+  });
+
   // Monkey-patch detectSuddenLifecycleChange to return suspicious result
   await asyncTest('TEMPORAL-RUNNER: temporal flag with suspicious lifecycle result', async () => {
     const { patched, restore } = patchAndRequireRunner('../../src/temporal-analysis.js', (mod) => {
