@@ -447,7 +447,7 @@ function recordTrainingSample(result, params) {
       notDone: result._notDone,
       ...(params.label === 'suspect' && { alertReason: result._alertReason, alertAlone: result._alertAlone }),
       types: [...new Set((result.threats || []).map(t => t.type))],
-      sandbox: params.sandboxResult ? 'run' : 'none',
+      sandbox: result._sandboxRan ? 'run' : 'none',
       source: 'scan',
       // AUDIT-A1: stamped on `result` in scanPackage (single source of truth)
       firstPublish: !!(result && result._firstPublish),
@@ -1206,7 +1206,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
       console.log(`[MONITOR] INCONCLUSIVE (identity: ${identityIssue}): ${name}@${version} (${result.summary.total} finding(s))`);
       appendScanLedger({ name, version, ecosystem, outcome: 'error', analysisStatus: 'INCONCLUSIVE', identity: identityIssue,
         score: result.summary.riskScore, maxSeverity: result.summary.riskLevel, types: [...new Set((result.threats || []).map(t => t.type))],
-        firstPublish: !!isFirstPublish, staticMs: result._staticMs, source: identityIssue });
+        firstPublish: !!isFirstPublish, staticMs: result._staticMs, sandbox: result._sandboxRan ? 'run' : 'none', source: identityIssue });
       return { scanFailed: identityIssue, unclassified: true, sandboxResult, staticClean: false };
     };
     if (identityIssue && !(firstPublishSandbox && result.summary.total === 0)) {
@@ -1225,6 +1225,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
           const canary = isCanaryEnabled();
           console.log(`[MONITOR] SANDBOX (first-publish): launching for ${name}@${version}${canary ? ' (canary: on)' : ''}...`);
           sandboxResult = await runSandbox(name, { canary, signal, version, tarballPath: evalCapture.tgzPath });
+          result._sandboxRan = sandboxResult?.all_runs?.length > 0;
           console.log(`[MONITOR] SANDBOX: ${name}@${version} → score: ${sandboxResult.score}, severity: ${sandboxResult.severity}`);
           escalateIfNeeded(sandboxResult, { name, version, ecosystem, tier: 'first-publish', riskScore: 0, staticResult: result });
         } catch (err) {
@@ -1466,6 +1467,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
               console.log(`[MONITOR] SANDBOX${reason}: launching for ${name}@${version}${canary ? ' (canary: on)' : ''}...`);
               markSandboxed(name); // stamp before the await: an aborted/inconclusive run still spent the time
               sandboxResult = await runSandbox(name, { canary, maxRuns, skipSemaphore: true, signal, version, tarballPath: evalCapture.tgzPath });
+              result._sandboxRan = sandboxResult?.all_runs?.length > 0;
               escalateIfNeeded(sandboxResult, { name, version, ecosystem, tier, riskScore, staticResult: result });
             } else {
               // T1b/T2: all sandbox slots busy — defer instead of blocking worker

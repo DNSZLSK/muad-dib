@@ -60,10 +60,11 @@ const DRIVER = `
   // The language model review, in its active mode: it clears the 1.5.x.
   const review = src('ml/llm-detective'); review.isLlmEnabled = () => true; review.getLlmMode = () => 'active';
   review.investigatePackage = async (d, r, p) => p.version.startsWith('1.5.') ? { verdict: 'benign', confidence: 0.99 } : null;
-  // A sandbox that ends as asked: 'none' (no result in time), 'nothing' or 'found'.
+  // A sandbox that ends as asked: 'none' (no result in time), 'nothing', 'found', or 'stopped' before its first run.
   let box = null; const sandbox = src('sandbox/index'); sandbox.tryAcquireSandboxSlot = () => true;
   let during = null;        // called while the sandbox runs
-  sandbox.runSandbox = async () => { if (during) await during(); return ({ none: { score: -1, severity: 'INCONCLUSIVE', inconclusive: true, findings: [], all_runs: [{}] }, nothing: { score: 0, severity: 'CLEAN', findings: [], all_runs: [{}] },
+  let ran = 0;
+  sandbox.runSandbox = async () => { if (during) await during(); if (box !== 'stopped') ran++; return ({ stopped: { score: 0, severity: 'CLEAN', findings: [], all_runs: [] }, none: { score: -1, severity: 'INCONCLUSIVE', inconclusive: true, findings: [], all_runs: [{}] }, nothing: { score: 0, severity: 'CLEAN', findings: [], all_runs: [{}] },
     low: { score: 10, severity: 'LOW', findings: [], all_runs: [{}] },
     found: { score: 50, severity: 'HIGH', findings: [{ type: 'x', detail: 'x' }], all_runs: [{}] } })[box]; };
   // The limit of a whole scan is reached when asked, not after five minutes.
@@ -88,6 +89,7 @@ const DRIVER = `
     const lines = state.loadScanLedger().length, rows = written().length, rolled = state.computeLedgerRollup(null).headline;
     const before = { tiers: counts(stats.suspectByTier), memory: counts(stats), all: state.loadScanStats().stats, day: state.loadScanStats().daily.at(-1) || {} };
     const item = { name: 'one-pkg', version, ecosystem: 'npm', tarballUrl: url(version), integrity: sha(version), ...more };
+    ran = 0;
     await play(item);
     const after = state.loadScanStats(), e = state.loadScanLedger().at(-1) || {};
     const memory = less(stats, before.memory);
@@ -98,8 +100,9 @@ const DRIVER = `
     for (const [k, a, b] of [['all time', after.stats, before.all], ['day', after.daily.at(-1) || {}, before.day]]) {
       const { sandbox, ...now } = src('monitor/scan-buckets').storedCounts(a), { sandbox: _, ...was } = src('monitor/scan-buckets').storedCounts(b); places[k] = less(now, was);
     }
+    const said = { sandbox: ran ? 'run' : 'none', lines: state.loadScanLedger().slice(lines).map(l => l.sandbox) };
     places.lines = state.loadScanLedger().slice(lines).map(l => [l.outcome, l.score ?? null]); places.history = written().slice(rows).map(l => [l.out, l.score]);
-    return { places, failure: item._scanFailure, failures: memory.errors || 0, source: e.source, tiers: less(stats.suspectByTier, before.tiers), outcome: e.outcome, status: e.analysisStatus, training, all: less(after.stats, before.all), day: less(after.daily.at(-1) || {}, before.day),
+    return { places, said, failure: item._scanFailure, failures: memory.errors || 0, source: e.source, tiers: less(stats.suspectByTier, before.tiers), outcome: e.outcome, status: e.analysisStatus, training, all: less(after.stats, before.all), day: less(after.daily.at(-1) || {}, before.day),
       memory: Object.fromEntries(['scanned', 'clean', 'incomplete', 'suspect'].map(k => [k, memory[k] || 0])) };
   };
   (async () => { const out = await (async () => { SCENARIO })(); console.log('CASES ' + JSON.stringify(out)); process.exit(0); })()
@@ -150,6 +153,7 @@ const NOT_ALIKE = {
   'seen, 1.3.1': { tiers: { t3: 1 }, 'ledger tiers': {} },
   // An archive that is not the one of the release: an error everywhere, but not in the counter of failures.
   'sandbox, other content': { failures: 0, memory: once('errors'), ledger: once('errors') },
+  'sandbox, first, other content': { failures: 0, memory: once('errors'), ledger: once('errors') },
   // Given up after three interruptions: an error in the ledger only.
   'interrupted, given up': { memory: {}, 'all time': {}, ledger: once('errors'), history: [] }
 };
@@ -170,7 +174,9 @@ module.exports = async function scanOutcomeTests() {
       out.opened = await scan('1.1.1', { ecosystem: 'pypi', tarballUrl: 'https://files.pythonhosted.org/one_pkg-1.1.1-py3-none-any.whl', integrity: null });
       return out;`),
     drive(`unbuilt = true; ${each(['1.0.0', '1.0.1', '1.1.0', '1.4.0', '1.4.1', '1.5.0'])}`),
-    drive(`const out = { 'other content': await scan('1.0.0', { integrity: sha('1.1.0') }) }; for (box of ['none', 'nothing', 'found']) { out[box] = await scan('1.4.0'); out['first, ' + box] = await scan('1.0.0', { firstPublish: true, _cacheTrigger: { shouldCache: true, reason: 'first_publish', retentionDays: 1 } }); } return out;`),
+    drive(`const out = { 'other content': await scan('1.0.0', { integrity: sha('1.1.0') }) }; for (box of ['none', 'nothing', 'found']) { out[box] = await scan('1.4.0'); out['first, ' + box] = await scan('1.0.0', { firstPublish: true, _cacheTrigger: { shouldCache: true, reason: 'first_publish', retentionDays: 1 } }); }
+      box = 'nothing'; out['first, other content'] = await scan('1.0.0', { integrity: sha('1.1.0'), firstPublish: true, _cacheTrigger: { shouldCache: true, reason: 'first_publish', retentionDays: 1 } }); out.cleared = await scan('1.5.0');
+      box = 'stopped'; out.stopped = await scan('1.4.0'); return out;`),
     drive(`hook = '1.0.0'; versions.splice(0, 0, '0.9.0'); fs.copyFileSync(path.join(dir, '1.0.0.tgz'), path.join(dir, '0.9.0.tgz'));
       const full = await scan('1.0.0'); hook = '1.0.1'; const partial = await scan('1.0.1'); hook = '1.3.0'; return { full, partial, passive: await scan('1.3.0') };`,
     { MUADDIB_MONITOR_TEMPORAL: 'true' }),
@@ -182,7 +188,7 @@ module.exports = async function scanOutcomeTests() {
       out['first, low'] = await scan('1.0.0', { firstPublish: true, _cacheTrigger: { shouldCache: true, reason: 'first_publish', retentionDays: 1 } });
       // As after a restart: the memory starts again from zero.
       for (const k of ['scanned', 'clean', 'incomplete', 'suspect', 'errors']) stats[k] = 0;
-      box = 'nothing'; during = () => src('monitor/webhook').sendDailyReport(stats, [], [], new Map());
+      box = 'nothing'; during = () => src('monitor/webhook').sendDailyReport(stats, [], new Set(), new Map());
       out.report = await scan('1.4.0'); return out;`),
     // The scan worker never answers and is stopped each time.
     drive(`fs.writeFileSync(path.join(dir, 'worker.js'), "require('fs').writeFileSync(" + JSON.stringify(path.join(dir, 'started')) + ", 'x'); setInterval(() => {}, 1000)");
@@ -303,6 +309,11 @@ module.exports = async function scanOutcomeTests() {
       delete wrong[name];
     }
     assert.deepEqual(wrong, {});
+  });
+  await check('the ledger says that the sandbox ran exactly when it did', { value: cases }, list => {
+    const wrong = Object.fromEntries(list.filter(([, r]) => r.said.lines.some(s => s !== r.said.sandbox)).map(([name, r]) => [name, r.said]));
+    assert.deepEqual(wrong, {});
+    assert.ok(list.filter(([, r]) => r.said.sandbox === 'run').length >= 8);
   });
   await check('a temporal signal moves the scan to the suspects, whichever counter it was in', temporal, r => {
     for (const k of ['full', 'partial', 'passive']) assert.deepEqual(r[k].memory, { scanned: 1, clean: 0, incomplete: 0, suspect: 1 }, k);

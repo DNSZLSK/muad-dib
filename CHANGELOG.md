@@ -35,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Monitor: a training sample that cannot be built no longer costs the scan its line (`src/monitor/queue.js`).** The scan ledger and the scan history are written in every case.
+- **Monitor: a training sample that cannot be built no longer costs the scan its line (`src/monitor/queue.js`).** The scan ledger and the scan history are written in every case. Its `sandbox` field now says `run` for every scan that ran it.
 - **Monitor: every scan is counted once, the same way in every report (`src/monitor/scan-buckets.js`).** Clean, incomplete, suspect or error. A scan that did not read the whole package is no longer clean, and a failed one is no longer a suspect.
 - **Monitor: requests for a scoped package are counted under the right kind (`src/monitor/npm-requests.js`).** An encoded `@` made a package document count as a version.
 - **Scanner: the list of executed files belongs to one scan (`src/shared/analyze-helper.js`, `src/scan-context.js`).** It is cleared at the end of each scan, like the other per-scan state, so `muaddib watch` and `muaddib daemon` build it again when they scan the same directory. The detection guard worker now uses one directory per package.
