@@ -449,6 +449,7 @@ async function runWebhookTests() {
     assert(field && field.name === 'Ledger (24h)', 'field name should be "Ledger (24h)"');
     assertIncludes(field.value, 'Scans: 990 events', 'shows scanned count (events unit)');
     assertIncludes(field.value, 'alertés 9', 'shows alerted count');
+    assertNotIncludes(field.value, 'inconnue', 'nothing about a decision that is known');
     assertIncludes(field.value, '0.91%', 'shows alert rate (9/990)');
     // Honest split: aggregate dropped=10 = spill 4 (recoverable) + 6 evicted (gone).
     assertIncludes(field.value, 'Non scannés: 10 events — spill 4 (récup.) + 6 évincés · 4 name@ver jamais (re)scannés', 'splits dropped into recoverable spill vs hard evictions; vanished still name@version');
@@ -467,8 +468,9 @@ async function runWebhookTests() {
     const { formatLedgerField } = require('../../src/monitor/webhook.js');
     const clean = formatLedgerField({
       total: 50, scanned: 50, dropped: 0, vanished: 0, exactVanished: true,
-      alerted: 0, alertRate: 0, byOutcome: { clean: 50 }, byEcosystem: { npm: { total: 50, scanned: 50, dropped: 0, alerted: 0 } }
+      alerted: 0, alertRate: 0, byOutcome: { clean: 50 }, byEcosystem: { npm: { total: 50, scanned: 50, dropped: 0, alerted: 0 } }, decisionUnknown: 3
     });
+    assertIncludes(clean.value, '3 suspects, décision inconnue', 'suspects without a recorded decision are shown apart');
     assertNotIncludes(clean.value, 'Non scannés', 'no Non scannés line when dropped=0');
     const approx = formatLedgerField({
       total: 20, scanned: 10, dropped: 10, vanished: 7, exactVanished: false,

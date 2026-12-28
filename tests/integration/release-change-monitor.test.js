@@ -41,7 +41,20 @@ const CASES = {
   'again-other-dependency': { manifest: git('one', 'two', 'four'), old: {}, before: git('one', 'two', 'three') },
   'tool-file': { manifest: {}, files: { 'webpack.js': TOOL }, old: {} },
   'tool-file-command': { manifest: { scripts: { install: 'node webpack.js' } }, archived: {}, files: { 'webpack.js': TOOL }, old: {} },
-  'nothing-installed': { manifest: {}, old: {}, status: 503 }
+  'nothing-installed': { manifest: {}, old: {}, status: 503 },
+  'listed-unread': { manifest: {}, old: {}, listed: true, unread: true },
+  'sandbox-later': { manifest: HOOK, files: { 'setup.js': SETUP }, old: HOOK, later: 90 },
+  'sandbox-later-nothing': { manifest: HOOK, files: { 'setup.js': SETUP }, old: HOOK, later: 0 },
+  // Alerted by the scan, and again by the sandbox: one alert.
+  'sandbox-later-too': { manifest: HOOK, files: { 'setup.js': SETUP }, old: {}, later: 90 }
+};
+// Decided again, but not sent twice.
+const REPEATED = ['again-same', 'again-same-next-day', 'again-same-dependency'];
+
+// Alerts sent outside the decision of the scan, that the ledger does not have yet. Remove a case once it is corrected.
+const NOT_IN_LEDGER = {
+  'listed-unread': 'a package of the IOC list whose scan failed (queue.js, sendIocFallback)'
+  // Not played here: the alerts before the scan (webhook.js: IOC, campaign, burst).
 };
 
 // The real scan worker, which gets the creation date of a dependency from here.
@@ -63,8 +76,8 @@ const DRIVER = `
   const fs = require('node:fs'), path = require('node:path'), dir = process.argv[1], src = f => require(path.resolve('src', f));
   const cases = JSON.parse(process.argv[2]); let current, version;
   const file = () => path.join(dir, current.name + '-' + version + '.tgz');
-  src('shared/download').downloadToFile = async (url, dest) => fs.copyFileSync(file(), dest);
-  const sent = []; src('webhook').sendWebhook = async (url, data) => { sent.push(data.summary.riskScore); };
+  src('shared/download').downloadToFile = async (url, dest) => { if (current.unread) throw new Error('unreadable'); fs.copyFileSync(file(), dest); };
+  const sent = []; src('webhook').sendWebhook = async (url, data) => { sent.push(data.summary?.riskScore ?? data.embeds[0].title); };
   const integrity = () => 'sha512-' + require('node:crypto').createHash('sha512').update(fs.readFileSync(file())).digest('base64');
   const tarball = () => 'https://registry.npmjs.org/' + current.name + '/-/' + current.name + '-' + version + '.tgz';
   src('monitor/ingestion')._deps.httpsGet = async url => {
@@ -88,6 +101,8 @@ const DRIVER = `
     if (current.broken === 'comparison') document.release = async () => ({ get reason() { return fail(); } });
     return document;
   };
+  const history = src('monitor/scan-history'), histories = [], note = history.note; history.note = (e, o) => { note(e, o); if (o !== 'late_decision') histories.push(history.verdict()?.alert); };
+  const later = history.createScanHistory({ dir: path.join(process.env.MUADDIB_DATA_DIR, 'scan-history'), freeBytes: () => 1e15 });
   const state = src('monitor/state'), q = src('monitor/queue');
   const stats = { errorsByType: {}, scanned: 0, clean: 0, incomplete: 0, suspect: 0, totalTimeMs: 0, errors: 0,
     suspectByTier: { t1: 0, t1a: 0, t1b: 0, t2: 0, t3: 0 }, lastReportTime: Date.now(), lastDailyReportDate: state.getParisDateString() };
@@ -97,10 +112,11 @@ const DRIVER = `
     for (const [name, c] of Object.entries(cases)) {
       current = { name, ...c }; said.length = 0;
       const waiting = Array(c.waiting ?? ${WAITING}).fill({ name: 'other', version: '1.0.0', ecosystem: 'npm' });
+      process.env.MUADDIB_MONITOR_SANDBOX = String(c.later !== undefined);
       const scan = v => {
         version = v;
-        const item = { name, version, ecosystem: 'npm', ...(c.status && { tarballUrl: tarball(), integrity: integrity() }) };
-        return q.processQueueItem(item, stats, [], new Set(), new Map(), waiting, false);
+        const item = { name, version, ecosystem: 'npm', isIOCMatch: !!c.listed, ...(c.status && { tarballUrl: tarball(), integrity: integrity() }) };
+        return history.track(item, () => q.processQueueItem(item, stats, [], new Set(), new Map(), waiting, false));
       };
       let first;
       if (c.before) {
@@ -109,10 +125,16 @@ const DRIVER = `
         if (c.nextDay) src('monitor/webhook').alertedPackageRules.clear();
       }
       await scan('2.0.0');
-      const line = state.loadScanLedger().filter(l => l.name === name).at(-1) || {};
+      if (c.later !== undefined) {
+        const deferred = src('monitor/deferred-sandbox');
+        deferred._setRunSandboxForTest(async () => ({ score: c.later, severity: 'CRITICAL', findings: c.later ? [{ type: 'x', severity: 'CRITICAL', detail: 'x' }] : [], all_runs: [{}] }));
+        await deferred.processDeferredItem(stats);
+      }
+      const line = state.loadScanLedger().filter(l => l.name === name && l.outcome !== 'late_decision').at(-1) || {};
       out[name] = { first, sent: sent.splice(0), shed: said.some(l => l.includes('TEMPORAL LOAD-SHED')), outcome: line.outcome, status: line.analysisStatus,
-        notDone: line.notDone, reason: line.alertReason, alone: line.alertAlone, score: line.score, before: line.preRepScore, types: line.types };
+        notDone: line.notDone, alert: line.alert, history: histories.at(-1), reason: line.alertReason, alone: line.alertAlone, score: line.score, before: line.preRepScore, types: line.types };
     }
+    later.tick();
     log('OUT ' + JSON.stringify(out)); process.exit(0);
   })().catch(e => { console.error(e); process.exit(1); });`;
 
@@ -134,7 +156,7 @@ async function runReleaseChangeMonitorTests() {
       const home = path.join(dir, 'run' + part), mine = Object.fromEntries(names.filter((_, i) => i % 3 === part).map(n => [n, CASES[n]]));
       fs.mkdirSync(home);
       const env = { ...process.env, MUADDIB_DATA_DIR: home, MUADDIB_TARBALL_CACHE_DIR: path.join(home, 'cache'), MUADDIB_NPM_CACHE_DIR: '', MUADDIB_SCAN_LEDGER_FILE: path.join(home, 'ledger.jsonl'),
-        MUADDIB_LOG_DIR: path.join(home, 'logs'), MUADDIB_WEBHOOK_URL: 'https://hooks.example.com/x', MUADDIB_TRIAGE_MODE: 'enforce', MUADDIB_EVAL_SAMPLE_RATE: '0',
+        MUADDIB_LOG_DIR: path.join(home, 'logs'), MUADDIB_WEBHOOK_URL: 'https://hooks.example.com/x', MUADDIB_TRIAGE_MODE: 'enforce', MUADDIB_EVAL_SAMPLE_RATE: '0', MUADDIB_SANDBOX_SCORE_THRESHOLD: '0',
         MUADDIB_ARCHIVE_DIR: path.join(home, 'archive'), MUADDIB_SCAN_WORKER_PATH: path.join(dir, 'worker.js'), ANTHROPIC_API_KEY: '' };
       for (const k of Object.keys(env)) if (k === 'MUADDIB_NO_REGISTRY_FETCH' || k.startsWith('MUADDIB_MONITOR_TEMPORAL')) delete env[k];
       return new Promise(resolve => execFile(process.execPath, ['-e', DRIVER, dir, JSON.stringify(mine)], { cwd: ROOT, encoding: 'utf8', timeout: 90000, env, maxBuffer: 1 << 26 },
@@ -149,6 +171,49 @@ async function runReleaseChangeMonitorTests() {
       assert.deepEqual([r.shed, r.sent.length, r.reason, r.alone], [true, 1, 'new_install_command', true]);
       // The score alone would not have sent it.
       assert.ok(r.before >= 20 && r.score < 35, JSON.stringify(r));
+    });
+    await asyncTest('RELEASE CHANGE MONITOR: the ledger and the history keep the decision to alert that the monitor took', async () => {
+      const suspects = names.filter(n => seen(n).outcome === 'suspect');
+      for (const n of suspects) {
+        const r = seen(n);
+        // The sandbox runs later: at the end of the scan nobody knows.
+        if (['sandbox-later', 'sandbox-later-nothing'].includes(n)) { assert.deepEqual([r.alert, r.history, r.sent.length], [undefined, undefined, n === 'sandbox-later' ? 1 : 0], JSON.stringify(r)); continue; }
+        // A repeated alert was decided too; it is only not sent twice.
+        assert.deepEqual([r.alert, r.history], [r.sent.length > 0 || r.first > 0, r.sent.length > 0 || r.first > 0], n + ' ' + JSON.stringify(r));
+      }
+      assert.deepEqual([true, false].map(d => suspects.some(n => seen(n).alert === d)), [true, true]);
+      // Not a suspect: there was nothing to decide.
+      assert.equal(seen('quiet-known').alert, undefined);
+    });
+    await asyncTest('RELEASE CHANGE MONITOR: every alert counted in a report was decided by the monitor, and every one decided is counted', async () => {
+      assert.ok(!out.failed, out.failed);
+      const alerted = names.flatMap(n => [...(seen(n).first ? [n + '@1.9.0'] : []), ...(seen(n).sent.length || REPEATED.includes(n) ? [n + '@2.0.0'] : [])]);
+      const file = path.join(dir, 'whole.jsonl'), src = f => require(path.join(ROOT, f));
+      fs.writeFileSync(file, [0, 1, 2].map(p => fs.readFileSync(path.join(dir, 'run' + p, 'ledger.jsonl'), 'utf8')).join(''));
+      const lines = fs.readFileSync(file, 'utf8').trim().split('\n').map(l => JSON.parse(l)), id = l => l.name + '@' + l.version;
+
+      // What the sandbox decided after the scan is in the ledger and in the history, and it is not one more scan.
+      const days = [0, 1, 2].flatMap(p => { const d = path.join(dir, 'run' + p, 'scan-history'); return fs.readdirSync(d).flatMap(f => fs.readFileSync(path.join(d, f), 'utf8').trim().split('\n').map(l => JSON.parse(l))); });
+      const late = lines.filter(l => l.outcome === 'late_decision').map(l => [l.name, l.alert]).sort();
+      assert.deepEqual(late, [['sandbox-later', true], ['sandbox-later-nothing', false], ['sandbox-later-too', true]]);
+      assert.deepEqual(days.filter(r => r.k === 'd').map(r => [r.name, r.alert === 1]).sort(), late);
+
+      const missed = alerted.filter(a => !lines.some(l => id(l) === a && l.alert === true));
+      assert.deepEqual(missed, Object.keys(NOT_IN_LEDGER).map(n => n + '@2.0.0'));
+      const counted = alerted.filter(a => !missed.includes(a)).sort();
+      assert.ok(counted.length > 10 && lines.some(l => l.outcome === 'suspect' && !counted.includes(id(l))));
+
+      const rollup = src('src/monitor/state.js').computeLedgerRollup(null, { file }), live = (await src('src/commands/fpr-live.js').buildFprLiveReport({ ledgerFile: file })).recentWindow;
+      const daily = /alertés (\d+)/.exec(src('src/monitor/webhook.js').formatLedgerField(rollup).value)[1];
+      const advisories = names.map(name => ({ ecosystem: 'npm', name, versionRange: '= 2.0.0', published_at: new Date(Date.now() + 864e5).toISOString(), withdrawn: false }));
+      const covered = src('scripts/coverage-audit.js').classifyCoverage(advisories, src('scripts/coverage-audit.js').readLedger(file, new Set(names.map(n => 'npm/' + n))).events);
+      const found = src('scripts/differentiator-audit.js').detectionsFromLedger(lines, 0, true).filter(d => d.alert);
+      assert.deepEqual({ rollup: rollup.alerted, npm: rollup.byEcosystem.npm.alerted, daily: +daily, live: live.alerted, scores: live.alertsScored, unknown: rollup.decisionUnknown },
+        { rollup: counted.length, npm: counted.length, daily: counted.length, live: counted.length, scores: counted.length, unknown: 0 });
+      assert.equal(rollup.scanned + rollup.dropped, lines.length - late.length);
+      assert.deepEqual([covered.packages.decisionUnknown, covered.packages.suspectNoAlert.includes('npm/sandbox-later-nothing')], [[], true]);
+      assert.deepEqual(covered.packages.alertedBefore.sort(), counted.filter(c => c.endsWith('@2.0.0')).map(c => 'npm/' + c.split('@')[0]).sort());
+      assert.deepEqual(found.map(d => d.package).sort(), [...new Set(counted.map(c => c.split('@')[0]))].sort());
     });
     await asyncTest('RELEASE CHANGE MONITOR: the decision is the same with an empty queue', async () => {
       const { shed, ...calm } = seen('new-command-calm'), { shed: loaded, ...busy } = seen('new-command');
@@ -188,7 +253,7 @@ async function runReleaseChangeMonitorTests() {
         for (const k of [line.alertReason, ...(line.notDone || []).filter(n => n.startsWith('release_change:'))]) if (k) day[k] = (day[k] || 0) + 1;
       }
       const total = Object.values(days).reduce((a, d) => { for (const [k, n] of Object.entries(d)) a[k] = (a[k] || 0) + n; return a; }, {});
-      assert.deepEqual(total, { new_install_command: 13, suspect_new_dependency: 5, 'release_change:http_503': 1, 'release_change:old_versions_missing': 1,
+      assert.deepEqual(total, { new_install_command: 14, suspect_new_dependency: 5, 'release_change:http_503': 1, 'release_change:old_versions_missing': 1,
         'release_change:document_error': 1, 'release_change:comparison_error': 2 });
     });
     await asyncTest('RELEASE CHANGE MONITOR: a failure of the rule leaves the scan and the alert of the score as they are', async () => {

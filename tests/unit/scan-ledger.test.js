@@ -155,7 +155,8 @@ async function runScanLedgerTests() {
       assert(r.byOutcome.clean === 2 && r.byOutcome.suspect === 1 && r.byOutcome.dropped === 1, 'byOutcome counts');
       assert(r.byEcosystem.npm.total === 3 && r.byEcosystem.pypi.total === 1, 'byEcosystem totals');
       assert(r.byEcosystem.npm.scanned === 2 && r.byEcosystem.npm.dropped === 1, 'byEcosystem npm scanned/dropped split');
-      assert(r.alerted === 1, `suspect counted as alerted (got ${r.alerted})`);
+      // Written before the decision was recorded: a suspect, not an alert.
+      assert(r.alerted === 0 && r.decisionUnknown === 1 && r.headline.suspect === 1, `suspect without a decision (got ${r.alerted}, ${r.decisionUnknown})`);
     } finally { try { fs.unlinkSync(f); } catch {} }
   });
 
@@ -185,7 +186,7 @@ async function runScanLedgerTests() {
       const s = require('../../src/monitor/state.js');
       writeLedger(f, [
         { ts: '2026-06-01T00:00:00.000Z', name: 'old', version: '1', ecosystem: 'npm', outcome: 'clean' },
-        { ts: '2026-06-07T00:00:00.000Z', name: 'new', version: '1', ecosystem: 'npm', outcome: 'suspect' }
+        { ts: '2026-06-07T00:00:00.000Z', name: 'new', version: '1', ecosystem: 'npm', outcome: 'suspect', alert: true }
       ]);
       const since = Date.parse('2026-06-05T00:00:00.000Z');
       const r = s.computeLedgerRollup(since, { file: f });
@@ -206,21 +207,21 @@ async function runScanLedgerTests() {
     assert(r.exactVanished === true && typeof r.generatedAt === 'string', 'shape intact on empty');
   });
 
-  test('computeLedgerRollup: alertRate = (suspect+confirmed)/scanned, dropped excluded from denom', () => {
+  test('computeLedgerRollup: alertRate = alerts decided / scanned, dropped excluded from denom', () => {
     const f = path.join(os.tmpdir(), `rollup-${Date.now()}-e.jsonl`);
     try {
       const s = require('../../src/monitor/state.js');
       writeLedger(f, [
         { ts: '2026-06-07T10:00:00.000Z', name: 'a', version: '1', ecosystem: 'npm', outcome: 'clean' },
         { ts: '2026-06-07T10:01:00.000Z', name: 'b', version: '1', ecosystem: 'npm', outcome: 'clean' },
-        { ts: '2026-06-07T10:02:00.000Z', name: 'c', version: '1', ecosystem: 'npm', outcome: 'suspect' },
-        { ts: '2026-06-07T10:03:00.000Z', name: 'd', version: '1', ecosystem: 'npm', outcome: 'confirmed' },
+        { ts: '2026-06-07T10:02:00.000Z', name: 'c', version: '1', ecosystem: 'npm', outcome: 'suspect', alert: true },
+        { ts: '2026-06-07T10:03:00.000Z', name: 'd', version: '1', ecosystem: 'npm', outcome: 'suspect', alert: false },
         { ts: '2026-06-07T10:04:00.000Z', name: 'e', version: '1', ecosystem: 'npm', outcome: 'dropped' }
       ]);
       const r = s.computeLedgerRollup(null, { file: f });
       assert(r.scanned === 4, `dropped excluded from scanned (got ${r.scanned})`);
-      assert(r.alerted === 2, `suspect + confirmed = 2 (got ${r.alerted})`);
-      assert(Math.abs(r.alertRate - 0.5) < 1e-9, `alertRate = 2/4 = 0.5, dropped not in denom (got ${r.alertRate})`);
+      assert(r.alerted === 1 && r.headline.suspect === 2 && r.decisionUnknown === 0, `one alert of two suspects (got ${r.alerted})`);
+      assert(Math.abs(r.alertRate - 0.25) < 1e-9, `alertRate = 1/4 = 0.25, dropped not in denom (got ${r.alertRate})`);
     } finally { try { fs.unlinkSync(f); } catch {} }
   });
 
@@ -444,6 +445,41 @@ async function runFloorCalibrationTests() {
     const neutral = ledgerFloorFields({ summary: { riskScore: 30, reputationFactor: 1, high: 1 }, threats: [] });
     assert(Object.keys(neutral).length === 0, 'factor 1.0: nothing written ' + JSON.stringify(neutral));
     assert(Object.keys(ledgerFloorFields(null)).length === 0 && Object.keys(ledgerFloorFields({})).length === 0, 'no summary: nothing');
+  });
+
+  test('rollup: what a sandbox decided after the scan is one alert, and never one more scan', () => {
+    const f = path.join(os.tmpdir(), `ledger-${Date.now()}-late.jsonl`);
+    const scan = (outcome, alert, version = '1.0.0') => ({ ts: '2026-07-01T00:00:00Z', name: 'p', version, ecosystem: 'npm', outcome, ...(alert !== undefined && { alert }) });
+    const late = (alert, ts = '2026-07-01T02:00:00Z') => ({ ...scan('late_decision', alert), ts });
+    // lines -> [scanned, suspects, alerted, decision unknown]
+    const cases = [
+      [[scan('suspect'), late(true)], [1, 1, 1, 0]],
+      [[scan('suspect'), late(false)], [1, 1, 0, 0]],
+      [[scan('suspect', false), late(true)], [1, 1, 1, 0]],
+      [[scan('suspect', true), late(true)], [1, 1, 1, 0]],
+      [[scan('suspect', true), late(false)], [1, 1, 1, 0]],
+      [[scan('clean'), late(true)], [1, 0, 1, 0]],
+      // The sandbox ended before the line of the scan was written, or it ran twice.
+      [[late(true), scan('suspect', true)], [1, 1, 1, 0]],
+      [[scan('suspect'), late(true), late(true)], [1, 1, 1, 0]],
+      // Another version, and a new scan of the same one, keep their own decision.
+      [[scan('suspect', undefined, '2.0.0'), late(true)], [1, 1, 1, 1]],
+      [[scan('suspect'), late(true), scan('suspect', true)], [2, 2, 2, 0]],
+      [[scan('suspect'), late(false), scan('suspect')], [2, 2, 0, 1]]
+    ];
+    try {
+      const s = freshState(f);
+      for (const [rows, expected] of cases) {
+        fs.writeFileSync(f, rows.map(r => JSON.stringify(r) + '\n').join(''));
+        const r = s.computeLedgerRollup(null);
+        const got = [r.scanned, r.headline.suspect, r.alerted, r.decisionUnknown];
+        assert(got.join() === expected.join() && r.byEcosystem.npm.alerted === expected[2] && r.total === expected[0], JSON.stringify([rows, got, expected]));
+      }
+      // Scanned the day before: the alert belongs to the day it was decided.
+      fs.writeFileSync(f, [scan('suspect'), late(true, '2026-07-02T00:30:00Z')].map(r => JSON.stringify(r) + '\n').join(''));
+      const day = s.computeLedgerRollup('2026-07-02T00:00:00Z');
+      assert(day.alerted === 1 && day.scanned === 0 && day.alertRate === null, JSON.stringify(day));
+    } finally { try { fs.unlinkSync(f); } catch {} }
   });
 }
 

@@ -6,13 +6,13 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const { test, asyncTest } = require('../test-utils');
-const { CLASSES, classifyCoverage, readArchive, readHistory, runAudit } = require('../../scripts/coverage-audit.js');
+const { CLASSES, classifyCoverage, readArchive, readHistory, readLedger, runAudit } = require('../../scripts/coverage-audit.js');
 
 const DAY = 864e5;
 const PUBLISHED = Date.UTC(2026, 5, 10, 12);
 const iso = ms => new Date(ms).toISOString();
 const advisory = (name, more = {}) => ({ ecosystem: 'npm', name, versionRange: '= 1.0.0', published_at: iso(PUBLISHED), withdrawn: false, ...more });
-const event = (name, more = {}) => ({ ecosystem: 'npm', name, version: '1.0.0', at: PUBLISHED - DAY, outcome: 'suspect', score: 40, ...more });
+const event = (name, more = {}) => ({ ecosystem: 'npm', name, version: '1.0.0', at: PUBLISHED - DAY, outcome: 'suspect', score: 40, alert: true, ...more });
 const classOf = (advisories, events) => {
   const r = classifyCoverage([].concat(advisories), [].concat(events));
   assert.equal(r.total, CLASSES.reduce((n, c) => n + r[c], 0), 'the classes add up to the total');
@@ -40,6 +40,31 @@ async function runCoverageAuditTests() {
     const r = classifyCoverage([advisory('a'), advisory('b'), advisory('c'), advisory('d')], [event('a'), event('b', { at: PUBLISHED + 1 })]);
     assert.deepEqual([r.alertedBefore, r.alertedAfter, r.noTrace, r.operationalTPR], [1, 1, 2, 0.25]);
   });
+
+  test('COVERAGE: what a sandbox decided after the scan counts from its own date', () => withDir(dir => {
+    const file = path.join(dir, 'ledger.jsonl'), wanted = new Set(['npm/p']);
+    const scan = more => ({ ts: iso(PUBLISHED - DAY), ecosystem: 'npm', name: 'p', version: '1.0.0', outcome: 'suspect', ...more });
+    const late = (at, alert, more) => ({ ...scan({ outcome: 'late_decision', alert }), ts: iso(at), ...more });
+    const history = r => ({ k: r.outcome === 'late_decision' ? 'd' : 's', at: Date.parse(r.ts), eco: r.ecosystem, name: r.name, v: r.version, out: r.outcome, alert: { false: 0, true: 1 }[r.alert] });
+    const cases = [
+      [[scan()], 'decisionUnknown'],
+      [[scan(), late(PUBLISHED - 1, true)], 'alertedBefore'],
+      [[scan(), late(PUBLISHED + 1, true)], 'alertedAfter'],
+      [[scan({ alert: true }), late(PUBLISHED + 1, true)], 'alertedBefore'],
+      [[scan(), late(PUBLISHED - 1, false)], 'suspectNoAlert'],
+      [[scan({ outcome: 'clean' }), late(PUBLISHED - 1, true)], 'alertedBefore'],
+      [[scan({ outcome: 'clean' }), late(PUBLISHED - 1, false)], 'scannedClean'],
+      // Another version, and a scan made after the decision.
+      [[scan(), late(PUBLISHED - 1, false, { version: '2.0.0' })], 'decisionUnknown'],
+      [[late(PUBLISHED - 2, false), scan()], 'decisionUnknown']
+    ];
+    fs.mkdirSync(path.join(dir, 'history'));
+    for (const [rows, cls] of cases) {
+      fs.writeFileSync(file, lines(rows));
+      fs.writeFileSync(path.join(dir, 'history', '2026-06-10.jsonl'), lines(rows.map(history)));
+      assert.deepEqual([readLedger(file, wanted), readHistory(path.join(dir, 'history'), wanted)].map(r => classOf(advisory('p'), r.events)), [cls, cls], JSON.stringify(rows));
+    }
+  }));
 
   test('COVERAGE: an alert without a known date, version or ecosystem is counted apart, with the reason', () => {
     const cases = [
@@ -75,11 +100,20 @@ async function runCoverageAuditTests() {
     assert.deepEqual([r.total, r.byEcosystem.npm.total, r.byEcosystem.npm.alertedBefore, r.byEcosystem.pypi.noTrace], [2, 1, 1, 1]);
   });
 
-  test('COVERAGE: an alert starts at 20, a confirmed one has no threshold', () => {
-    assert.equal(classOf(advisory('p'), event('p', { score: 20 })), 'alertedBefore');
-    assert.equal(classOf(advisory('p'), event('p', { score: 19 })), 'suspectLow');
-    assert.equal(classOf(advisory('p'), event('p', { score: null })), 'suspectLow');
-    assert.equal(classOf(advisory('p'), event('p', { score: 5, outcome: 'confirmed' })), 'alertedBefore');
+  test('COVERAGE: the recorded decision makes the alert, not the score', () => {
+    assert.equal(classOf(advisory('p'), event('p', { score: 4, alert: true })), 'alertedBefore');
+    assert.equal(classOf(advisory('p'), event('p', { score: 90, alert: false })), 'suspectNoAlert');
+  });
+
+  test('COVERAGE: a suspect without a recorded decision is never a detection', () => {
+    for (const more of [{ score: 90 }, { score: null }, { score: 90, outcome: 'confirmed' }]) {
+      const r = classifyCoverage([advisory('p')], [event('p', { ...more, alert: undefined })]);
+      assert.deepEqual([r.decisionUnknown, r.alertedBefore, r.operationalTPR], [1, 0, 0]);
+    }
+    // An alert wins over a decision not known, which wins over a scan not alerted.
+    assert.equal(classOf(advisory('p'), [event('p', { alert: undefined }), event('p')]), 'alertedBefore');
+    assert.equal(classOf(advisory('p', { versionRange: '*' }), [event('p', { alert: undefined }), event('p', { alert: false, version: '1.0.1' })]), 'decisionUnknown');
+    assert.equal(classOf(advisory('p'), [event('p', { alert: undefined }), event('p', { outcome: 'clean' })]), 'decisionUnknown');
   });
 
   test('COVERAGE: a miss is a complete scan without an alert', () => {
@@ -125,11 +159,13 @@ async function runCoverageAuditTests() {
       const archive = readArchive(dir);
       const seen = name => classOf(advisory(name), [...archive, event(name, { outcome: 'clean', score: 0 })]);
       assert.equal(seen(sampled), 'scannedClean');
-      assert.equal(seen('malware'), 'alertedBefore');
+      // A record says that the scan was a suspect, not that it was alerted.
+      assert.equal(seen('malware'), 'decisionUnknown');
+      // The scan of that version says it.
+      const scanned = more => classOf(advisory('malware'), [...archive, event('malware', { alert: false, ...more })]);
+      assert.deepEqual([scanned(), scanned({ version: '1.0.1' })], ['suspectNoAlert', 'decisionUnknown']);
       // Records written before the ecosystem was kept: a scope only exists on npm.
-      assert.equal(seen('@old/malware'), 'alertedBefore');
-      assert.equal(seen('old-malware'), 'alertedUncertain');
-      assert.equal(seen('undated'), 'alertedUncertain');
+      assert.deepEqual(['@old/malware', 'old-malware'].map(n => archive.find(e => e.name === n).ecosystem), ['npm', null]);
       // The records the monitor really writes, with and without the tarball.
       const written = ['low', 'high'].map(n => archive.find(e => e.name === n));
       assert.deepEqual(written.map(e => [e.ecosystem, e.outcome, e.score]), [['npm', 'suspect', 5], ['npm', 'suspect', 60]]);
@@ -140,15 +176,15 @@ async function runCoverageAuditTests() {
     const at = PUBLISHED - 2 * DAY, minute = 60000;
     fs.writeFileSync(path.join(dir, '2026-06-08.jsonl'), lines([
       { k: 'b', at }, { k: 'm', at: at + minute },
-      { k: 's', at: at + minute, eco: 'npm', name: 'p', v: '1.0.0', out: 'suspect', score: 30 },
+      { k: 's', at: at + minute, eco: 'npm', name: 'p', v: '1.0.0', out: 'suspect', score: 30, alert: 0 },
       { k: 's', at: at + minute, eco: 'npm', name: 'q', v: '1.0.0', out: 'clean', score: 0, inc: 1 },
       { k: 's', at: at + minute, eco: 'npm', name: 'not-asked', v: '1.0.0', out: 'clean', score: 0 },
       { k: 'm', at: at + 2 * minute }, { k: 'l', at: at + 2 * minute, n: 7, reason: 'day_limit' }]) + '{"k":"s","at":');
     fs.writeFileSync(path.join(dir, '2026-06-09.jsonl'), lines([{ k: 'b', at: at + 62 * minute }, { k: 'e', at: at + 62 * minute, eco: 'pypi', name: 'r', v: '1', out: 'interrupted_max' }, { k: 'm', at: at + 63 * minute }]));
     fs.writeFileSync(path.join(dir, 'notes.txt'), 'x');
     const { events, covered } = readHistory(dir, new Set(['npm/p', 'npm/q', 'pypi/r']));
-    assert.deepEqual(events.map(e => [e.ecosystem, e.name, e.version, e.at, e.outcome, e.score, e.inconclusive]), [
-      ['npm', 'p', '1.0.0', at + minute, 'suspect', 30, false], ['npm', 'q', '1.0.0', at + minute, 'clean', 0, true], ['pypi', 'r', '1', at + 62 * minute, 'interrupted_max', null, false]]);
+    assert.deepEqual(events.map(e => [e.ecosystem, e.name, e.version, e.at, e.outcome, e.score, e.inconclusive, e.alert]), [
+      ['npm', 'p', '1.0.0', at + minute, 'suspect', 30, false, false], ['npm', 'q', '1.0.0', at + minute, 'clean', 0, true, undefined], ['pypi', 'r', '1', at + 62 * minute, 'interrupted_max', null, false, undefined]]);
     assert.deepEqual(covered, { source: 'history', from: at, to: at + 63 * minute, gapMs: 60 * minute, linesLost: 7 });
     assert.equal(readHistory(path.join(dir, 'missing'), new Set()).covered, null);
   }));
@@ -168,7 +204,7 @@ async function runCoverageAuditTests() {
     const at = PUBLISHED - 2 * DAY;
     fs.mkdirSync(path.join(dir, 'scan-history')); fs.mkdirSync(path.join(dir, 'abandoned-scans'));
     fs.writeFileSync(path.join(dir, 'scan-history/2026-06-08.jsonl'), lines([{ k: 'b', at },
-      ...[['caught', 'suspect', 50], ['missed', 'clean', 0], ['large', 'size_skip', 0]].map(([name, out, score]) => ({ k: 's', at: at + 1000, eco: 'npm', name, v: '1.0.0', out, score })),
+      ...[['caught', 'suspect', 50], ['missed', 'clean', 0], ['large', 'size_skip', 0]].map(([name, out, score]) => ({ k: 's', at: at + 1000, eco: 'npm', name, v: '1.0.0', out, score, ...(out === 'suspect' && { alert: 1 }) })),
       { k: 'm', at: at + 60000 }]));
     fs.writeFileSync(path.join(dir, 'abandoned-scans/2026-06-08.jsonl'), lines([{ at: iso(at), name: 'given-up', version: '1.0.0', ecosystem: 'npm' }]));
     fs.writeFileSync(path.join(dir, 'ledger.jsonl'), lines([{ ts: iso(PUBLISHED - 3600000), name: 'late', version: '1.0.0', ecosystem: 'npm', outcome: 'spilled', score: null },
@@ -211,7 +247,7 @@ async function runCoverageAuditTests() {
 
   await asyncTest('COVERAGE: without any scan data there is no rate, without a history the ledger is used', () => withDir(async dir => {
     assert.equal((await audit(dir, ROWS)).code, 1);
-    fs.writeFileSync(path.join(dir, 'ledger.jsonl'), lines([{ ts: iso(PUBLISHED - DAY), name: 'caught', version: '1.0.0', ecosystem: 'npm', outcome: 'suspect', score: 50 }]));
+    fs.writeFileSync(path.join(dir, 'ledger.jsonl'), lines([{ ts: iso(PUBLISHED - DAY), name: 'caught', version: '1.0.0', ecosystem: 'npm', outcome: 'suspect', score: 50, alert: true }]));
     const { code, report } = await audit(dir, ROWS);
     assert.deepEqual([code, report.covered.source, report.alertedBefore, report.total], [0, 'ledger', 1, 6]);
   }));

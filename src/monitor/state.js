@@ -30,6 +30,7 @@ const { sanitizePackageName } = require('../shared/download.js');
 const { dataPath, logPath } = require('../shared/data-dir.js');
 const { isEvalRandomSample } = require('./eval-sample.js');
 const scanHistory = require('./scan-history');
+const { LATE_DECISION, createAlertCounter } = require('./late-decision');
 
 // Event-loop stall attribution (event-loop-monitor.js): the periodic JSONL
 // compactions below are O(file-size) SYNCHRONOUS rewrites that run on the monitor
@@ -1091,7 +1092,9 @@ const SCAN_LEDGER_OUTCOMES = new Set([
   // NOT scanned, NOT clean.
   'static_timeout', 'size_skip', 'dropped', 'spilled', 'deferred_capacity', 'error', 'interrupted', 'unknown',
   // 'incomplete' = scanned, nothing to report, but a check could not be made (notDone). Never clean.
-  'incomplete'
+  'incomplete',
+  // Not a scan: what a sandbox decided after it (late-decision.js).
+  LATE_DECISION
 ]);
 
 function ledgerOutcome(value) {
@@ -1117,6 +1120,7 @@ const CLEAN_LEDGER_OUTCOMES = new Set([
  * @param {string} [e.ecosystem]  'npm' | 'pypi' | ...
  * @param {string} [e.outcome]    one of SCAN_LEDGER_OUTCOMES (default 'unknown')
  * @param {number} [e.score]      riskScore at the terminal decision
+ * @param {boolean} [e.alert]     suspects and late decisions: the decision to alert (webhook.js, shouldSendWebhook)
  * @param {string} [e.tier]       suspect tier ('1a'|'1b'|2|3) if applicable
  * @param {string} [e.maxSeverity]
  * @param {string[]} [e.types]    threat types (capped to 12)
@@ -1155,6 +1159,7 @@ function appendScanLedger(e) {
       ...(e.analysisStatus === 'INCONCLUSIVE' ? { analysisStatus: 'INCONCLUSIVE' } : {}),
       // Checks that lacked their data (scan-document.js).
       ...(e.notDone?.length ? { notDone: e.notDone } : {}),
+      ...(typeof e.alert === 'boolean' ? { alert: e.alert } : {}),
       // Why the release is alerted whatever its reputation (release-change.js); alertAlone: nothing else would have sent it.
       ...(e.alertReason ? { alertReason: e.alertReason, ...(e.alertAlone && { alertAlone: true }) } : {}),
       // Why the scanned archive could not be tied to the requested release (artifact-identity.js).
@@ -1318,8 +1323,10 @@ const MAX_ROLLUP_KEYS = 1_200_000;
  *   - vanished: DISTINCT name@version that were dropped AND never (re)scanned in-window
  *               = a permanent coverage hole (the "which Miasma versions never ran" case)
  *
- * HONEST METRIC NOTE — `alertRate` is (suspect+confirmed) / scanned, i.e. "of what we
- * scanned, the fraction we flagged". It is NOT a true-positive rate: the ledger carries
+ * HONEST METRIC NOTE — `alertRate` is alerted / scanned, i.e. "of what we scanned, the
+ * fraction the monitor decided to alert on". A suspect without a recorded
+ * decision (old line, sandbox still to run, no webhook) is in `decisionUnknown`, never in `alerted`, until
+ * the sandbox has decided (late-decision.js). It is NOT a true-positive rate: the ledger carries
  * no ground truth. The GHSA-denominated operational TPR (the 105/429 audit number) needs
  * the ledger cross-referenced against the GHSA malware feed — that is the Phase 5
  * coverage-audit, not this rollup. Do not relabel `alertRate` as TPR (CLAUDE.md: pas
@@ -1332,7 +1339,7 @@ const MAX_ROLLUP_KEYS = 1_200_000;
  * @returns {{
  *   generatedAt:string, since:string|null, windowStart:string|null, windowEnd:string|null,
  *   total:number, scanned:number, dropped:number, vanished:number, exactVanished:boolean,
- *   alerted:number, alertRate:number|null,
+ *   alerted:number, decisionUnknown:number, alertRate:number|null,
  *   byOutcome:Object.<string,number>,
  *   byEcosystem:Object.<string,{total:number,scanned:number,dropped:number,alerted:number}>
  * }}
@@ -1350,7 +1357,8 @@ function computeLedgerRollup(sinceTs, opts = {}) {
 
   const byOutcome = Object.create(null);
   const byEcosystem = Object.create(null);
-  let total = 0, scanned = 0, dropped = 0, alerted = 0;
+  let total = 0, scanned = 0, dropped = 0, suspect = 0, alerted = 0;
+  const alerts = createAlertCounter(MAX_ROLLUP_KEYS);
   // Headline counters (ledger-derived daily-report headline — restart-proof, unlike
   // the in-memory stats counters). clean buckets all the benign terminal verdicts;
   // errors only the ledgerized failure outcomes (HTTP/tar failures live in the
@@ -1377,6 +1385,13 @@ function computeLedgerRollup(sinceTs, opts = {}) {
     if (e.ts) { const p = Date.parse(e.ts); if (!Number.isNaN(p)) t = p; }
     if (sinceMs !== null && (t === null || t < sinceMs)) return;
 
+    const eco = e.ecosystem || 'unknown';
+    const ecoNode = byEcosystem[eco] ??= { total: 0, scanned: 0, dropped: 0, alerted: 0 };
+    if (e.outcome === LATE_DECISION) {
+      if (alerts.add(e)) { alerted++; ecoNode.alerted++; }
+      return;
+    }
+
     total++;
     if (t !== null) {
       if (earliest === null || t < earliest) earliest = t;
@@ -1386,9 +1401,6 @@ function computeLedgerRollup(sinceTs, opts = {}) {
     const outcome = ledgerOutcome(e.outcome);
     byOutcome[outcome] = (byOutcome[outcome] || 0) + 1;
 
-    const eco = e.ecosystem || 'unknown';
-    let ecoNode = byEcosystem[eco];
-    if (!ecoNode) ecoNode = byEcosystem[eco] = { total: 0, scanned: 0, dropped: 0, alerted: 0 };
     ecoNode.total++;
 
     const key = `${e.name}@${e.version || ''}`;
@@ -1402,7 +1414,8 @@ function computeLedgerRollup(sinceTs, opts = {}) {
     } else {
       scanned++; ecoNode.scanned++;
       if (outcome === 'suspect' || outcome === 'confirmed') {
-        alerted++; ecoNode.alerted++;
+        suspect++;
+        if (alerts.add(e)) { alerted++; ecoNode.alerted++; }
         const t = e.tier !== undefined && e.tier !== null ? String(e.tier) : null;
         if (t === '1a') hByTier.t1a++;
         else if (t === '1b') hByTier.t1b++;
@@ -1437,6 +1450,7 @@ function computeLedgerRollup(sinceTs, opts = {}) {
     vanished,
     exactVanished,
     alerted,
+    decisionUnknown: alerts.decisionUnknown,
     // NOT a TPR — see the HONEST METRIC NOTE above. null when nothing was scanned.
     alertRate: scanned > 0 ? alerted / scanned : null,
     // Honest, version-collapsed coverage: distinct package names seen vs scanned.
@@ -1447,13 +1461,13 @@ function computeLedgerRollup(sinceTs, opts = {}) {
     distinctScanned: scannedNames.size,
     distinctCoverage: allNames.size > 0 ? scannedNames.size / allNames.size : null,
     // Ledger-derived daily-report headline (window-exact, restart-proof). `suspect`
-    // mirrors `alerted` (suspect+confirmed); `scanned` mirrors the non-dropped count
+    // counts the suspects, alerted or not; `scanned` mirrors the non-dropped count
     // above. The in-memory counters remain the fallback when the ledger is unavailable.
     headline: {
       scanned,
       clean: hClean,
       incomplete: hIncomplete,
-      suspect: alerted,
+      suspect,
       errors: hErrors,
       byTier: hByTier
     },

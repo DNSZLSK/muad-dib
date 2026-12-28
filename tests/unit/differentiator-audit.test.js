@@ -184,9 +184,9 @@ function runDifferentiatorAuditTests() {
   // The real command, with a fake list of advisories and nothing written.
   const auditOf = (args, env = {}) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'muaddib-diff-'));
-    const line = (name, score, ts) => JSON.stringify({ ts, name, version: '1.0.0', ecosystem: 'npm', outcome: 'suspect', score, types: ['x'] });
-    fs.writeFileSync(path.join(dir, 'ledger.jsonl'), [line('strong', 20, '2026-07-01T00:00:00Z'), line('weak', 19, '2026-07-01T00:00:00Z'),
-      line('late', 5, '2026-07-01T00:00:00Z'), line('late', 60, '2026-07-05T00:00:00Z')].join('\n') + '\n');
+    const line = (name, score, ts, alert) => JSON.stringify({ ts, name, version: '1.0.0', ecosystem: 'npm', outcome: 'suspect', score, alert, types: ['x'] });
+    fs.writeFileSync(path.join(dir, 'ledger.jsonl'), [line('strong', 4, '2026-07-01T00:00:00Z', true), line('weak', 34, '2026-07-01T00:00:00Z', false), line('old', 90, '2026-07-01T00:00:00Z'),
+      line('late', 5, '2026-07-01T00:00:00Z', false), line('late', 60, '2026-07-05T00:00:00Z', true)].join('\n') + '\n');
     fs.writeFileSync(path.join(dir, 'detections.jsonl'), JSON.stringify({ package: 'buffered', version: '1.0.0', ecosystem: 'npm', first_seen_at: '2026-07-01T00:00:00Z', findings: ['x'] }) + '\n');
     const code = `require('fs').writeFileSync = () => {}; require('./src/ioc/ghsa-poller.js').fetchAllGhsaMalware = async eco =>
       eco === 'npm' ? [{ ecosystem: 'npm', name: 'late', published_at: '2026-07-03T00:00:00Z' }] : [];
@@ -196,12 +196,17 @@ function runDifferentiatorAuditTests() {
         env: { ...process.env, MUADDIB_SCAN_LEDGER_FILE: path.join(dir, 'ledger.jsonl'), MUADDIB_DETECTIONS_FILE: path.join(dir, 'detections.jsonl'), ...env } }));
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   };
-  test('differentiator-audit: only the alerts from 20 count by default, the others are shown apart', () => {
+  test('differentiator-audit: only the recorded alerts count by default, whatever the score', () => {
     const r = auditOf([]);
-    assert(r.gate === 'score>=20', r.gate);
-    assert(r.counts.netNew === 1 && r.counts.gatedOut === 1, JSON.stringify(r.counts));
-    // Its first alert came after the advisory: the earlier score of 5 was not one.
+    assert(r.gate === 'alerted', r.gate);
+    assert(r.counts.netNew === 1 && r.counts.gatedOut === 1 && r.counts.decisionUnknown === 1, JSON.stringify(r.counts));
+    // Its first alert came after the advisory: the earlier suspect was not alerted.
     assert(r.counts.ahead === 0 && r.counts.tiedOrBehind === 1, JSON.stringify(r.counts));
+  });
+  test('detectionsFromLedger: a package is not alerted only when every scan says so', () => {
+    const of = (...alerts) => detectionsFromLedger(alerts.map(alert => ({ name: 'p', ecosystem: 'npm', outcome: 'suspect', ts: '2026-07-01T00:00:00Z', alert })), 0, true)[0].alert;
+    assert(of(false, false) === false && of(false, true) === true && of(undefined, true) === true, 'known decisions');
+    assert(of(undefined, false) === undefined && of(false, undefined) === undefined, 'unknown hidden');
   });
   test('detectionsFromLedger: without a minimum score, an entry without a score still counts', () => {
     const out = detectionsFromLedger([{ name: 'p', ecosystem: 'npm', outcome: 'suspect', ts: '2026-07-01T00:00:00Z' }, { name: 'p', ecosystem: 'npm', outcome: 'suspect', ts: '2026-07-02T00:00:00Z', score: 30 }]);
@@ -209,8 +214,8 @@ function runDifferentiatorAuditTests() {
   });
   test('differentiator-audit: --min-score replaces the default, 0 removes it', () => {
     const all = auditOf(['--min-score', '0']), high = auditOf(['--min-score', '60']);
-    assert(all.gate === 'none (raw)' && all.counts.netNew === 2 && all.counts.ahead === 1, JSON.stringify(all.counts));
-    assert(high.gate === 'score>=60' && high.counts.netNew === 0 && high.counts.gatedOut === 2, JSON.stringify(high.counts));
+    assert(all.gate === 'none (raw)' && all.counts.netNew === 3 && all.counts.ahead === 1, JSON.stringify(all.counts));
+    assert(high.gate === 'score>=60' && high.counts.netNew === 1 && high.counts.gatedOut === 2, JSON.stringify(high.counts));
   });
   test('differentiator-audit: the detections buffer has no score, so no default applies to it', () => {
     const r = auditOf(['--source', 'detections']);
@@ -252,6 +257,15 @@ function runDifferentiatorAuditTests() {
     } finally {
       try { fs.unlinkSync(tmp); } catch { /* ignore */ }
     }
+  });
+
+  test('DIFFERENTIATOR: an alert decided by a sandbox after the scan is an alert, at its own date', () => {
+    const scan = { ts: '2026-07-01T00:00:00Z', name: 'p', version: '1.0.0', ecosystem: 'npm', outcome: 'suspect', score: 30, tier: '1a', types: ['x'] };
+    const late = alert => ({ ...scan, ts: '2026-07-01T02:00:00Z', outcome: 'late_decision', alert });
+    const [found] = detectionsFromLedger([scan, late(true)], 0, true);
+    assert(found.alert === true && found.first_seen_at === late().ts && found.findings.includes('x'), JSON.stringify(found));
+    const [not] = detectionsFromLedger([scan, late(false)], 0, true);
+    assert(not.alert === false && not.first_seen_at === scan.ts, JSON.stringify(not));
   });
 }
 

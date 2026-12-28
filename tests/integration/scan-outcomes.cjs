@@ -139,7 +139,7 @@ module.exports = async function scanOutcomeTests() {
           'manual report': pick(fields(web.buildReportEmbedFromDisk())), 'page, today': of({ ...today, errors: today.failedScans }), 'page, 7 days': of(feed.buildMonitorWindow('7d').totals),
           'page, one day': of(feed.buildMonitorWindow('7d').byDay.at(-1)), 'page, all': of(feed.buildMonitorAll().allTime),
           stats: ['Total scanned', 'Clean', 'Incomplete', 'Suspect', 'Errors'].map(line), 'stats --daily': cli('stats', '--daily').trim().split('\\n').at(-1).trim().split(/ +/).slice(1, 6).map(Number) },
-        back: back.incomplete, whole, live: [live.lifetime, live.trend.at(-1), live.recentWindow].map(x => x.alertRate) };`)
+        back: back.incomplete, whole, live: [live.lifetime.suspectRate, live.trend.at(-1).suspectRate, live.recentWindow.byOutcome.suspect / live.recentWindow.scanned] };`)
   ].map(p => p.then(value => ({ value }), error => ({ error }))));
   const check = (title, from, verify) => asyncTest('SCAN OUTCOMES: ' + title, async () => {
     if (from.error) throw from.error;

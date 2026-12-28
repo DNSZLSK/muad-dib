@@ -32,9 +32,10 @@
  * patterns on legit packages — prototype_pollution / high_entropy_string /
  * credential_regex_harvest). A feed publishes only the high-confidence subset.
  * The gate (all provided flags AND-combined; ledger source carries score/tier):
- *   --min-score N        keep detections with riskScore >= N (default 20, the alert
- *                        threshold; 0 keeps everything). The detections buffer has
- *                        no score: no default there.
+ *   (default)            keep the suspects the monitor decided to alert on. One
+ *                        without a recorded decision is counted apart. The
+ *                        detections buffer has no decision: no default there.
+ *   --min-score N        keep detections with riskScore >= N instead (0 keeps everything)
  *   --min-tier  1a|1b|2|3 keep detections at/above this suspect tier
  *   --high-confidence    keep only detections with a HIGH_CONFIDENCE_MALICE_TYPES finding
  *
@@ -46,7 +47,7 @@
  * into detections.jsonl so `muaddib detections --stats` shows a real lead-time.
  *
  * Usage:
- *   node scripts/differentiator-audit.js                              # ledger, alerts from 20
+ *   node scripts/differentiator-audit.js                              # ledger, alerts only
  *   node scripts/differentiator-audit.js --high-confidence            # publishable subset
  *   node scripts/differentiator-audit.js --min-tier 1a --min-score 50
  *   node scripts/differentiator-audit.js --source detections --write  # backfill the buffer
@@ -56,14 +57,13 @@
 
 const fs = require('fs');
 const path = require('path');
+const { settleLateDecisions } = require('../src/monitor/late-decision.js');
 
 const ROOT = path.join(__dirname, '..');
 const REPORT_FILE = path.join(ROOT, 'data', 'differentiator-audit.json');
 
-// Ledger outcomes that count as "we raised it" (mirrors coverage-audit ALERT_OUTCOMES).
+// Ledger outcomes that can carry an alert (as in coverage-audit).
 const ALERT_OUTCOMES = new Set(['suspect', 'confirmed']);
-// A suspect under this score raised no alert (same threshold as coverage-audit).
-const ALERT_SCORE = 20;
 
 // Suspect-tier ordering for --min-tier. 1a is the highest-confidence tier.
 const TIER_RANK = { '1a': 4, '1': 4, '1b': 3, '2': 2, '3': 1 };
@@ -97,7 +97,7 @@ function classifyDifferentiator(detections, ghsaMap, iocTypes, opts = {}) {
   const malice = opts.maliceTypes || new Set();
   const gh = ghsaMap || new Map();
 
-  const buckets = { netNew: [], ahead: [], tiedOrBehind: [], iocOnly: [], gatedOut: [], skipped: [] };
+  const buckets = { netNew: [], ahead: [], tiedOrBehind: [], iocOnly: [], gatedOut: [], decisionUnknown: [], skipped: [] };
   const byEcosystem = Object.create(null);
   const leadHours = [];
   const confirmedLeadHours = [];
@@ -121,7 +121,8 @@ function classifyDifferentiator(detections, ghsaMap, iocTypes, opts = {}) {
     // counted toward the differentiator. Applied before classification so the headline
     // reflects only the publishable subset.
     if (gate && !passesGate(d, gate)) {
-      buckets.gatedOut.push(dedupKey);
+      if (gate.alerted && d.alert === undefined) buckets.decisionUnknown.push(dedupKey);
+      else buckets.gatedOut.push(dedupKey);
       continue;
     }
 
@@ -185,6 +186,7 @@ function classifyDifferentiator(detections, ghsaMap, iocTypes, opts = {}) {
       tiedOrBehind: buckets.tiedOrBehind.length,
       iocOnly: buckets.iocOnly.length,
       gatedOut: buckets.gatedOut.length,
+      decisionUnknown: buckets.decisionUnknown.length,
       skipped: buckets.skipped.length
     },
     leadTime: leadStats(leadHours),
@@ -198,6 +200,7 @@ function classifyDifferentiator(detections, ghsaMap, iocTypes, opts = {}) {
 /** Does a detection clear the confidence gate? All provided criteria must hold. */
 function passesGate(d, gate) {
   if (!gate) return true;
+  if (gate.alerted && d.alert !== true) return false;
   if (gate.minScore != null) {
     if (!(typeof d.score === 'number' && d.score >= gate.minScore)) return false;
   }
@@ -228,16 +231,17 @@ function leadStats(hours) {
  * Reduce raw scan-ledger entries (many per package, one per scan) to one
  * detection-shaped record per package: the EARLIEST suspect/confirmed as first_seen,
  * the union of finding types, the max score, and the best (highest) tier/severity.
- * With a minimum score, a package that reached it is dated from the entry that did.
+ * With a minimum score, or alerts only, a package that has one is dated from that entry.
  * PURE. This is the source that gives a real multi-week window.
  */
-function detectionsFromLedger(ledgerEntries, minScore = 0) {
+function detectionsFromLedger(ledgerEntries, minScore = 0, alerted = false) {
   const byKey = new Map();
   const keyOf = e => `${e.ecosystem || 'unknown'}/${e.name}`;
-  const reaches = e => !minScore || e.score >= minScore;
-  const reached = new Set((ledgerEntries || []).filter(e => e && e.name && ALERT_OUTCOMES.has(e.outcome) && reaches(e)).map(keyOf));
-  for (const e of (ledgerEntries || [])) {
-    if (!e || !e.name || !ALERT_OUTCOMES.has(e.outcome)) continue;
+  const reaches = e => (!minScore || e.score >= minScore) && (!alerted || e.alert === true);
+  ledgerEntries = settleLateDecisions(ledgerEntries || []);
+  const reached = new Set(ledgerEntries.filter(e => ALERT_OUTCOMES.has(e.outcome) && reaches(e)).map(keyOf));
+  for (const e of ledgerEntries) {
+    if (!ALERT_OUTCOMES.has(e.outcome)) continue;
     const eco = e.ecosystem || 'unknown';
     const key = keyOf(e);
     if (reached.has(key) && !reaches(e)) continue;
@@ -248,7 +252,7 @@ function detectionsFromLedger(ledgerEntries, minScore = 0) {
         package: e.name, version: e.version || null, ecosystem: eco,
         first_seen_at: e.ts || null, _firstMs: tsMs, findings: new Set(),
         score: (typeof e.score === 'number' ? e.score : null),
-        tier: e.tier || null, severity: e.maxSeverity || null
+        tier: e.tier || null, severity: e.maxSeverity || null, alert: e.alert
       };
       byKey.set(key, rec);
     } else {
@@ -256,6 +260,8 @@ function detectionsFromLedger(ledgerEntries, minScore = 0) {
         rec._firstMs = tsMs; rec.first_seen_at = e.ts; rec.version = e.version || rec.version;
       }
       if (typeof e.score === 'number' && (rec.score == null || e.score > rec.score)) rec.score = e.score;
+      // Not alerted only when every scan says so.
+      if (e.alert === true || rec.alert === false) rec.alert = e.alert;
       if (tierRank(e.tier) > tierRank(rec.tier)) rec.tier = e.tier;
       rec.severity = maxSeverity(rec.severity, e.maxSeverity);
     }
@@ -312,7 +318,7 @@ function parseArgs(argv) {
     else if (v === '--max-pages') a.maxPages = parseInt(argv[++i], 10) || 30;
     else if (v === '--top') a.top = parseInt(argv[++i], 10) || 20;
   }
-  if (a.minScore === null && a.source === 'ledger') a.minScore = ALERT_SCORE;
+  a.alerted = a.minScore === null && a.source === 'ledger';
   if (a.minScore === 0) a.minScore = null;
   return a;
 }
@@ -364,11 +370,11 @@ async function main() {
   // the gate). --source detections uses the rolling ~28h buffer (needed for --write).
   const records = (args.source === 'detections')
     ? (loadDetections().detections || [])
-    : detectionsFromLedger(loadScanLedger(), args.minScore || 0);
+    : detectionsFromLedger(loadScanLedger(), args.minScore || 0, args.alerted);
 
   // Confidence gate, null when nothing is asked. hcTypes sourced from classify.js.
-  const gate = (args.minScore != null || args.minTier != null || args.highConfidence)
-    ? { minScore: args.minScore, minTier: args.minTier, highConfidence: args.highConfidence, hcTypes: HIGH_CONFIDENCE_MALICE_TYPES }
+  const gate = (args.alerted || args.minScore != null || args.minTier != null || args.highConfidence)
+    ? { alerted: args.alerted, minScore: args.minScore, minTier: args.minTier, highConfidence: args.highConfidence, hcTypes: HIGH_CONFIDENCE_MALICE_TYPES }
     : null;
 
   let sinceMs = null;
@@ -389,7 +395,7 @@ async function main() {
   const result = classifyDifferentiator(records, ghsaMap, IOC_MATCH_TYPES, { sinceMs, maliceTypes: MALICE_TYPES, gate });
   const windowStr = sinceMs !== null ? new Date(sinceMs).toISOString() : '(all history)';
   const gateStr = gate
-    ? [gate.minScore != null ? `score>=${gate.minScore}` : null, gate.minTier ? `tier>=${gate.minTier}` : null, gate.highConfidence ? 'high-confidence' : null].filter(Boolean).join(' & ')
+    ? [gate.alerted ? 'alerted' : null, gate.minScore != null ? `score>=${gate.minScore}` : null, gate.minTier ? `tier>=${gate.minTier}` : null, gate.highConfidence ? 'high-confidence' : null].filter(Boolean).join(' & ')
     : 'none (raw)';
 
   const report = {
@@ -454,6 +460,7 @@ async function main() {
   }
   console.log(`    tied/behind              : ${c.tiedOrBehind}   (heuristic, but at/after the advisory — no lead)`);
   console.log(`    ioc-only                 : ${c.iocOnly}   (ingested-IOC match only — downstream of public feeds, EXCLUDED)`);
+  if (c.decisionUnknown) console.log(`    decision unknown         : ${c.decisionUnknown}   (suspect whose decision to alert is not recorded, NOT counted)`);
   if (c.skipped) console.log(`    skipped                  : ${c.skipped}   (first_seen before the window)`);
   console.log('');
   for (const [eco, n] of Object.entries(result.byEcosystem)) {

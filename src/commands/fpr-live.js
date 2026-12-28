@@ -37,6 +37,7 @@ const fs = require('fs');
 const readline = require('readline');
 
 const { computeLedgerRollup, SCAN_LEDGER_FILE } = require('../monitor/state.js');
+const { LATE_DECISION, createAlertCounter } = require('../monitor/late-decision.js');
 const { storedCounts } = require('../monitor/scan-buckets.js');
 const { dataPath } = require('../shared/data-dir.js');
 
@@ -59,6 +60,9 @@ function _loadScanStats() {
   }
 }
 
+// The ledger lines that can hold a decision to alert.
+const DECIDED = new Set(['suspect', 'confirmed', LATE_DECISION]);
+
 // Streaming pass over the ledger for the two dimensions computeLedgerRollup does not
 // carry: score buckets and the firing-rule histogram. Bounded memory (readline, plus
 // a rule map whose key-count is bounded by the rule catalogue ~260).
@@ -67,6 +71,7 @@ async function _ledgerDetail(ledgerFile) {
   const ruleCounts = Object.create(null);
   let alertsScored = 0;
   let alertsUnscored = 0;
+  const alerts = createAlertCounter();
 
   if (!fs.existsSync(ledgerFile)) {
     return { buckets, topRules: [], alertsScored, alertsUnscored, available: false };
@@ -81,9 +86,8 @@ async function _ledgerDetail(ledgerFile) {
     if (!line) continue;
     let e;
     try { e = JSON.parse(line); } catch { continue; }
-    if (!e || e.outcome === 'dropped') continue;
-    // An "alert" is a suspect/confirmed outcome — the same numerator as alertRate.
-    if (e.outcome !== 'suspect' && e.outcome !== 'confirmed') continue;
+    // Only what the monitor decided to alert on — the same numerator as alertRate.
+    if (!e || !DECIDED.has(e.outcome) || !alerts.add(e)) continue;
 
     const score = typeof e.score === 'number' ? e.score : null;
     if (score === null) {
@@ -94,7 +98,7 @@ async function _ledgerDetail(ledgerFile) {
       else if (score >= 50) buckets['50-74']++;
       else if (score >= 30) buckets['30-49']++;
       else if (score >= 20) buckets['20-29']++;
-      // scores < 20 with a suspect outcome are anomalies; ignore for the FP buckets.
+      // Below 20 the alert came from something else than the score: not in these buckets.
     }
     if (Array.isArray(e.types)) {
       for (const t of e.types) ruleCounts[t] = (ruleCounts[t] || 0) + 1;
@@ -123,8 +127,8 @@ async function buildFprLiveReport(opts = {}) {
       total_scanned: s.total_scanned || 0,
       suspect: all.suspect,
       confirmed_malicious: s.confirmed_malicious || 0,
-      // alertRate ≈ FPR upper bound: of everything scanned, the fraction flagged.
-      alertRate: _pct(all.suspect, s.total_scanned || 0)
+      // These counters have no decision to alert: this is the share of suspects.
+      suspectRate: _pct(all.suspect, s.total_scanned || 0)
     };
     const days = Array.isArray(stats.daily) ? stats.daily : [];
     const window = typeof opts.trendDays === 'number' ? opts.trendDays : 14;
@@ -133,7 +137,7 @@ async function buildFprLiveReport(opts = {}) {
       scanned: d.scanned || 0,
       suspect: storedCounts(d).suspect,
       confirmed: d.confirmed || 0,
-      alertRate: _pct(storedCounts(d).suspect, d.scanned || 0)
+      suspectRate: _pct(storedCounts(d).suspect, d.scanned || 0)
     }));
   }
 
@@ -151,7 +155,9 @@ async function buildFprLiveReport(opts = {}) {
       windowEnd: rollup.windowEnd,
       scanned: rollup.scanned,
       dropped: rollup.dropped,
+      byOutcome: rollup.byOutcome,
       alerted: rollup.alerted,
+      decisionUnknown: rollup.decisionUnknown,
       alertRate: rollup.alertRate,
       byEcosystem: rollup.byEcosystem,
       scoreBuckets: detail.buckets,
@@ -171,20 +177,20 @@ function _printReport(r) {
     console.log('  Lifetime (scan-stats.json cumulative)');
     console.log('  ' + '-'.repeat(58));
     console.log(`  Total scanned:        ${l.total_scanned.toLocaleString()}`);
-    console.log(`  Flagged (suspect ≥20): ${l.suspect.toLocaleString()}`);
+    console.log(`  Suspects:             ${l.suspect.toLocaleString()}`);
     console.log(`  Confirmed malware:    ${l.confirmed_malicious.toLocaleString()}`);
-    console.log(`  Alert rate (≈FPR↑):   ${_fmtPct(l.alertRate)}`);
+    console.log(`  Suspect rate (≈FPR↑): ${_fmtPct(l.suspectRate)}`);
     console.log('');
   }
 
   if (r.trend && r.trend.length) {
-    console.log('  Daily trend (alert rate)');
+    console.log('  Daily trend (suspect rate)');
     console.log('  ' + '-'.repeat(58));
-    console.log('  Date         Scanned  Suspect  Confirmed  AlertRate');
+    console.log('  Date         Scanned  Suspect  Confirmed  SuspectRate');
     for (const d of r.trend) {
       console.log(
         `  ${d.date}   ${String(d.scanned).padStart(6)}   ${String(d.suspect).padStart(6)}   ` +
-        `${String(d.confirmed).padStart(8)}   ${_fmtPct(d.alertRate).padStart(8)}`
+        `${String(d.confirmed).padStart(8)}   ${_fmtPct(d.suspectRate).padStart(8)}`
       );
     }
     console.log('');
@@ -196,6 +202,7 @@ function _printReport(r) {
   console.log(`  Window:        ${w.windowStart || 'n/a'} → ${w.windowEnd || 'n/a'}`);
   console.log(`  Scanned:       ${w.scanned.toLocaleString()}  (dropped: ${w.dropped.toLocaleString()})`);
   console.log(`  Alerted:       ${w.alerted.toLocaleString()}   Alert rate: ${_fmtPct(w.alertRate)}`);
+  if (w.decisionUnknown) console.log(`  Unknown:       ${w.decisionUnknown.toLocaleString()} suspects whose decision to alert is not recorded`);
   console.log('');
   console.log('  By ecosystem:');
   for (const [eco, n] of Object.entries(w.byEcosystem)) {
