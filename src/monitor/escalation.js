@@ -39,7 +39,7 @@ const { findArchivedTarball } = require('./tarball-archive.js');
 const { isCanaryEnabled } = require('./classify.js');
 const { atomicWriteFileSync } = require('./state.js');
 const { dataPath } = require('../shared/data-dir.js');
-const { deferredDeadlineMs, followUpSandboxResult } = require('./deferred-sandbox.js');
+const { deferredDeadlineMs, followUpSandboxResult, recordNoSandbox, foundBy } = require('./deferred-sandbox.js');
 const { envelopeOomCount } = require('../sandbox/envelope.js');
 
 const ESCALATION_QUEUE_MAX = 200;
@@ -78,7 +78,7 @@ function escalateIfNeeded(sandboxResult, item) {
   const { cause, plannedRuns } = sandboxResult.escalate;
   _queue.push({
     name: item.name, version: item.version, ecosystem: item.ecosystem || 'npm', tier: item.tier,
-    riskScore: item.riskScore || 0, staticResult: item.staticResult || null,
+    riskScore: item.riskScore || 0, staticResult: item.staticResult || null, found: foundBy(item),
     plannedRuns: Number.isInteger(plannedRuns) && plannedRuns >= 1 ? plannedRuns : 1,
     cause: cause || 'unknown', enqueuedAt: Date.now(), retries: 0
   });
@@ -96,6 +96,7 @@ function pruneExpired() {
     if (now - _queue[i].enqueuedAt > ESCALATION_TTL_MS) {
       const [item] = _queue.splice(i, 1);
       _seen.delete(keyOf(item));
+      recordNoSandbox(item);
       console.log(`[ESCALATION] EXPIRED: ${keyOf(item)} (age ${((now - item.enqueuedAt) / 3600000).toFixed(1)} h), stays INCONCLUSIVE`);
     }
   }
@@ -147,6 +148,7 @@ async function runTaken(item, key, stats) {
       console.log(`[ESCALATION] BUSY: ${key} requeued (launcher or slice busy, not counted)`);
     } else {
       console.error(`[ESCALATION] ERROR: ${key} — ${err && err.message}, stays INCONCLUSIVE`);
+      recordNoSandbox(item);
     }
     return null;
   } finally {
@@ -177,6 +179,7 @@ async function runTaken(item, key, stats) {
       console.log(`[ESCALATION] REQUEUED: ${key} out of ${result.resourceLimited === 'ENOSPC' ? 'disk' : 'memory'} again (requeue ${item.retries}/${ESCALATION_MAX_RETRIES})`);
     } else {
       console.log(`[ESCALATION] EXHAUSTED: ${key} out of resources at the escalation limits after ${ESCALATION_MAX_RETRIES} requeues, stays INCONCLUSIVE`);
+      recordNoSandbox(item);
     }
     return result;
   }
@@ -219,7 +222,8 @@ function restoreEscalationQueue() {
     let restored = 0;
     for (const it of Array.isArray(data.items) ? data.items : []) {
       if (!it || typeof it.name !== 'string' || typeof it.version !== 'string' || !Number.isFinite(it.enqueuedAt)) continue;
-      if (now - it.enqueuedAt > ESCALATION_TTL_MS || _seen.has(keyOf(it)) || _queue.length >= ESCALATION_QUEUE_MAX) continue;
+      if (now - it.enqueuedAt > ESCALATION_TTL_MS) { recordNoSandbox(it); continue; }
+      if (_seen.has(keyOf(it)) || _queue.length >= ESCALATION_QUEUE_MAX) continue;
       requeue({ ...it, retries: Number.isInteger(it.retries) ? it.retries : 0 });
       restored++;
     }

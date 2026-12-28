@@ -29,6 +29,7 @@
 //      alert: 1 or 0, the decision to alert on a suspect
 //      why: reason to alert (release-change.js), alone: 1 when nothing else would have sent it,
 //      cmp: why the release could not be compared
+//   d  what a sandbox decided after the scan of that version: alert 1 or 0 (late-decision.js)
 //   m  one minute: arrivals, versions given up or refused, and per lane the unfinished versions
 //      [count, age of the oldest, count older than one hour, count without an arrival date]
 //   l  lines lost, with the reason
@@ -36,6 +37,7 @@
 const fs = require('fs');
 const path = require('path');
 const { AsyncLocalStorage } = require('async_hooks');
+const { LATE_DECISION } = require('./late-decision');
 
 const MB = 1024 * 1024;
 const LIMITS = { keepDays: 30, dayBytes: 100 * MB, totalBytes: 1024 * MB, minFreeBytes: 5 * 1024 * MB,
@@ -68,12 +70,16 @@ function track(item, run) {
 // Failures of note(), which has no history at hand: reported by the next write.
 let noteFailures = 0;
 
+// The history of this process, for what is decided outside a scan.
+let active = null;
+
 const UNCHECKED = 'release_change:';
 const uncheckedChange = notDone => Array.isArray(notDone) ? notDone.find(n => String(n).startsWith(UNCHECKED))?.slice(UNCHECKED.length) : undefined;
 
 /** Called for every scan ledger entry: keeps the last outcome of the version being scanned. Never throws. */
 function note(entry, outcome) {
   try {
+    if (outcome === LATE_DECISION) { active?.late(entry); return; }
     const scan = current.getStore();
     if (!scan || !entry || entry.name !== scan.item.name) return;
     // Sibling versions can be recorded during the scan of another one.
@@ -146,6 +152,12 @@ function createScanHistory({ dir, pending = () => {}, ordered = true, now = Date
       ...(typeof result?.alert === 'boolean' && { alert: Number(result.alert) }),
       ...(result?.inconclusive && { inc: 1 }), ...(result?.why && { why: result.why }), ...(result?.alone && { alone: 1 }),
       ...(result?.unchecked && { cmp: result.unchecked }), ...(direct && { direct: 1 }), ...(failed && { err: 1 }) });
+  }
+
+  /** Decided by a sandbox, after the scan. */
+  function late(e) {
+    const { eco, name, v } = describe(e);
+    push({ k: 'd', at: now(), eco, name, v, alert: Number(e.alert === true) });
   }
 
   function minute() {
@@ -229,8 +241,8 @@ function createScanHistory({ dir, pending = () => {}, ordered = true, now = Date
   const start = steps(() => push({ k: 'b', at: now() }), tick);
   const close = steps(minute, () => minutes.push(encode({ k: 'x', at: now() })), () => { closed = true; }, flush);
 
-  return {
-    decided: safe(decided), scanned: safe(scanned), tick,
+  return active = {
+    decided: safe(decided), scanned: safe(scanned), late: safe(late), tick,
     start: safe(() => {
       if (timer) return;
       timer = setInterval(tick, FLUSH_MS);

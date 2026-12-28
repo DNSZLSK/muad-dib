@@ -40,7 +40,8 @@ const { isSandboxEcosystem } = require('./sandbox-eligibility.js');
 const { isCanaryEnabled, TIER1_TYPES } = require('./classify.js');
 const { getWebhookUrl, alertedPackageRules, persistAlert, buildAlertData } = require('./webhook.js');
 const { sendWebhook } = require('../webhook.js');
-const { atomicWriteFileSync, markSandboxed } = require('./state.js');
+const { atomicWriteFileSync, markSandboxed, appendScanLedger } = require('./state.js');
+const { LATE_DECISION } = require('./late-decision.js');
 const { dataPath } = require('../shared/data-dir.js');
 
 // ── Constants ──
@@ -184,6 +185,7 @@ function enqueueDeferred(item) {
       const evictKey = `${lowest.name}@${lowest.version}`;
       _deferredQueue.pop();
       _deferredSeen.delete(evictKey);
+      recordNoSandbox(lowest);
       console.log(`[DEFERRED] EVICTED: ${evictKey} (${_tierLabel(lowest.tier)}, score=${lowest.riskScore}) to make room for ${key} (${_tierLabel(item.tier)}, score=${item.riskScore})`);
     } else {
       console.log(`[DEFERRED] QUEUE FULL: ${key} (${_tierLabel(item.tier)}, score=${item.riskScore}) rejected — all ${DEFERRED_QUEUE_MAX} items rank higher`);
@@ -193,6 +195,7 @@ function enqueueDeferred(item) {
 
   _deferredQueue.push(item);
   _deferredSeen.add(key);
+  item.found = foundBy(item);
   // Strip large fields to reduce in-memory footprint.
   // Keep minimal staticResult for buildAlertData() if sandbox detects something.
   // Disk persistence already strips staticResult (persistDeferredQueue), this
@@ -275,6 +278,7 @@ function pruneExpired(stats) {
       const key = `${item.name}@${item.version}`;
       _deferredQueue.splice(i, 1);
       _deferredSeen.delete(key);
+      recordNoSandbox(item);
       if (stats) stats.deferredExpired = (stats.deferredExpired || 0) + 1;
       console.log(`[DEFERRED] EXPIRED: ${key} (age=${((now - item.enqueuedAt) / 3600000).toFixed(1)}h)`);
       pruned++;
@@ -311,6 +315,7 @@ async function processDeferredItem(stats) {
   // A queue read back from disk can hold items enqueued before the ecosystem check.
   if (!isSandboxEcosystem(item.ecosystem || 'npm')) {
     console.log(`[DEFERRED] DROPPED: ${key} - no sandbox for ecosystem ${item.ecosystem}`);
+    recordNoSandbox(item);
     return null;
   }
   // runTaken runs synchronously up to its first await (slot increment included): the batch
@@ -355,6 +360,7 @@ async function runTaken(item, key, stats) {
     if (err.code !== 'LAUNCHER_BUSY') item.retries = (item.retries || 0) + 1;
     if (item.retries >= DEFERRED_MAX_RETRIES) {
       console.log(`[DEFERRED] DROPPED: ${key} after ${item.retries} failed attempts`);
+      recordNoSandbox(item);
     } else {
       // Re-enqueue for retry
       _deferredQueue.push(item);
@@ -379,12 +385,30 @@ async function runTaken(item, key, stats) {
   return sandboxResult;
 }
 
+/** What the scan found, for the line of a later decision: small, and kept with the queue. */
+function foundBy(item) {
+  return item.found || { types: [...new Set((item.staticResult?.threats || []).map(t => t.type))].slice(0, 12), maxSeverity: item.staticResult?.summary?.riskLevel };
+}
+
+/** The scan is already recorded: its ledger line says nothing of this decision, or that it was not known. */
+function recordLateDecision(item, sandboxResult, runsAgain) {
+  const alert = !!sandboxResult && sandboxResult.score >= DEFERRED_FOLLOWUP_MIN_SCORE;
+  if (!getWebhookUrl() || (!alert && runsAgain)) return;
+  appendScanLedger({ name: item.name, version: item.version, ecosystem: item.ecosystem || 'npm', outcome: LATE_DECISION, alert,
+    score: item.riskScore, tier: item.firstPublish ? null : item.tier, ...foundBy(item),
+    sandbox: 'deferred', firstPublish: item.firstPublish, source: 'sandbox' });
+}
+
+/** Given up without a sandbox that concludes: nothing can alert on that version any more. */
+const recordNoSandbox = item => recordLateDecision(item, null, false);
+
 /**
  * After a deferred or escalated sandbox run: follow-up webhook from the alert threshold, alert
  * updated with the sandbox data, or a CLEAN / INCONCLUSIVE line. `tag` names the journal prefix.
  */
 async function followUpSandboxResult(item, sandboxResult, tag = 'DEFERRED') {
   const key = `${item.name}@${item.version}`;
+  recordLateDecision(item, sandboxResult, tag !== 'ESCALATION' && require('./escalation.js').isQueued(key));
 
   if (sandboxResult && sandboxResult.score > 0) {
     const deferredDedupKey = 'deferred_sandbox';
@@ -554,6 +578,7 @@ function persistDeferredQueue() {
       tarballUrl: item.tarballUrl,
       enqueuedAt: item.enqueuedAt,
       retries: item.retries || 0,
+      found: foundBy(item),
       ...(item.firstPublish && { firstPublish: true })
       // staticResult and npmRegistryMeta are NOT persisted (too large, stale after restart)
     }));
@@ -595,6 +620,7 @@ function restoreDeferredQueue() {
     if (ageMs > DEFERRED_TTL_MS) {
       console.log(`[DEFERRED] State file expired (${Math.round(ageMs / 3600000)}h old) \u2014 ignoring`);
       try { fs.unlinkSync(DEFERRED_STATE_FILE); } catch { /* ignore missing */ }
+      data.items.forEach(recordNoSandbox);
       return 0;
     }
 
@@ -602,7 +628,7 @@ function restoreDeferredQueue() {
     const now = Date.now();
     let restored = 0;
     for (const item of data.items) {
-      if (now - item.enqueuedAt > DEFERRED_TTL_MS) continue; // expired
+      if (now - item.enqueuedAt > DEFERRED_TTL_MS) { recordNoSandbox(item); continue; } // expired
       const key = `${item.name}@${item.version}`;
       if (_deferredSeen.has(key)) continue; // dedup
       _deferredQueue.push(item);
@@ -670,9 +696,9 @@ function getDeferredSlotsActive() {
  * Returns the count of items dropped for logging.
  */
 function clearDeferredQueue() {
-  const count = _deferredQueue.length;
-  _deferredQueue.length = 0;
+  const dropped = _deferredQueue.splice(0), count = dropped.length;
   _deferredSeen.clear();
+  dropped.forEach(recordNoSandbox);
   return count;
 }
 
@@ -680,6 +706,8 @@ module.exports = {
   enqueueDeferred,
   requeueIfLauncherBusy,
   recordedAlert,
+  recordNoSandbox,
+  foundBy,
   getDeferredQueue,
   getDeferredQueueStats,
   startDeferredWorker,

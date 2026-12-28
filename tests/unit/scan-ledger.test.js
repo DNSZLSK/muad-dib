@@ -446,6 +446,41 @@ async function runFloorCalibrationTests() {
     assert(Object.keys(neutral).length === 0, 'factor 1.0: nothing written ' + JSON.stringify(neutral));
     assert(Object.keys(ledgerFloorFields(null)).length === 0 && Object.keys(ledgerFloorFields({})).length === 0, 'no summary: nothing');
   });
+
+  test('rollup: what a sandbox decided after the scan is one alert, and never one more scan', () => {
+    const f = path.join(os.tmpdir(), `ledger-${Date.now()}-late.jsonl`);
+    const scan = (outcome, alert, version = '1.0.0') => ({ ts: '2026-07-01T00:00:00Z', name: 'p', version, ecosystem: 'npm', outcome, ...(alert !== undefined && { alert }) });
+    const late = (alert, ts = '2026-07-01T02:00:00Z') => ({ ...scan('late_decision', alert), ts });
+    // lines -> [scanned, suspects, alerted, decision unknown]
+    const cases = [
+      [[scan('suspect'), late(true)], [1, 1, 1, 0]],
+      [[scan('suspect'), late(false)], [1, 1, 0, 0]],
+      [[scan('suspect', false), late(true)], [1, 1, 1, 0]],
+      [[scan('suspect', true), late(true)], [1, 1, 1, 0]],
+      [[scan('suspect', true), late(false)], [1, 1, 1, 0]],
+      [[scan('clean'), late(true)], [1, 0, 1, 0]],
+      // The sandbox ended before the line of the scan was written, or it ran twice.
+      [[late(true), scan('suspect', true)], [1, 1, 1, 0]],
+      [[scan('suspect'), late(true), late(true)], [1, 1, 1, 0]],
+      // Another version, and a new scan of the same one, keep their own decision.
+      [[scan('suspect', undefined, '2.0.0'), late(true)], [1, 1, 1, 1]],
+      [[scan('suspect'), late(true), scan('suspect', true)], [2, 2, 2, 0]],
+      [[scan('suspect'), late(false), scan('suspect')], [2, 2, 0, 1]]
+    ];
+    try {
+      const s = freshState(f);
+      for (const [rows, expected] of cases) {
+        fs.writeFileSync(f, rows.map(r => JSON.stringify(r) + '\n').join(''));
+        const r = s.computeLedgerRollup(null);
+        const got = [r.scanned, r.headline.suspect, r.alerted, r.decisionUnknown];
+        assert(got.join() === expected.join() && r.byEcosystem.npm.alerted === expected[2] && r.total === expected[0], JSON.stringify([rows, got, expected]));
+      }
+      // Scanned the day before: the alert belongs to the day it was decided.
+      fs.writeFileSync(f, [scan('suspect'), late(true, '2026-07-02T00:30:00Z')].map(r => JSON.stringify(r) + '\n').join(''));
+      const day = s.computeLedgerRollup('2026-07-02T00:00:00Z');
+      assert(day.alerted === 1 && day.scanned === 0 && day.alertRate === null, JSON.stringify(day));
+    } finally { try { fs.unlinkSync(f); } catch {} }
+  });
 }
 
 module.exports = { runScanLedgerTests };

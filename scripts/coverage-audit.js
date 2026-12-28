@@ -28,6 +28,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { LATE_DECISION, settleLateDecisions } = require('../src/monitor/late-decision.js');
 
 const GAP_MS = 5 * 60 * 1000; // the history writes one line per minute
 const DAY_FILE = /^\d{4}-\d{2}-\d{2}\.jsonl$/;
@@ -141,6 +142,8 @@ function readHistory(dir, wanted) {
     eachLine(path.join(dir, file), r => {
       if (r.k === 's' || r.k === 'e') {
         if (asked(wanted, r.eco, r.name)) events.push({ ecosystem: r.eco, name: r.name, version: r.v, at: r.at, outcome: r.out, score: r.score ?? null, alert: { 0: false, 1: true }[r.alert], inconclusive: r.inc === 1 });
+      } else if (r.k === 'd') {
+        if (asked(wanted, r.eco, r.name)) events.push({ ecosystem: r.eco, name: r.name, version: r.v, at: r.at, outcome: LATE_DECISION, score: null, alert: r.alert === 1 });
       } else if (r.k === 'l') linesLost += r.n || 0;
       else if (Number.isFinite(r.at)) {
         from ??= r.at;
@@ -149,7 +152,7 @@ function readHistory(dir, wanted) {
       }
     });
   }
-  return { events, covered: from === null ? null : { source: 'history', from, to, gapMs, linesLost } };
+  return { events: settleLateDecisions(events), covered: from === null ? null : { source: 'history', from, to, gapMs, linesLost } };
 }
 
 function readLedger(file, wanted) {
@@ -160,7 +163,7 @@ function readLedger(file, wanted) {
     if (at !== null) { from = Math.min(from ?? at, at); to = Math.max(to ?? at, at); }
     if (asked(wanted, r.ecosystem, r.name)) events.push({ ecosystem: r.ecosystem, name: r.name, version: r.version, at, outcome: r.outcome, score: r.score, alert: r.alert, inconclusive: r.analysisStatus === 'INCONCLUSIVE' });
   });
-  return { events, covered: from === null ? null : { source: 'ledger', from, to, gapMs: null, linesLost: null } };
+  return { events: settleLateDecisions(events), covered: from === null ? null : { source: 'ledger', from, to, gapMs: null, linesLost: null } };
 }
 
 function readAbandoned(dir, wanted) {
@@ -287,4 +290,4 @@ if (require.main === module) {
   main().then(code => process.exit(code)).catch(err => { console.error(`[coverage-audit] no rate: ${err.message}`); process.exit(2); });
 }
 
-module.exports = { CLASSES, classifyCoverage, readArchive, readHistory, runAudit };
+module.exports = { CLASSES, classifyCoverage, readArchive, readHistory, readLedger, runAudit };

@@ -258,6 +258,15 @@ function runDifferentiatorAuditTests() {
       try { fs.unlinkSync(tmp); } catch { /* ignore */ }
     }
   });
+
+  test('DIFFERENTIATOR: an alert decided by a sandbox after the scan is an alert, at its own date', () => {
+    const scan = { ts: '2026-07-01T00:00:00Z', name: 'p', version: '1.0.0', ecosystem: 'npm', outcome: 'suspect', score: 30, tier: '1a', types: ['x'] };
+    const late = alert => ({ ...scan, ts: '2026-07-01T02:00:00Z', outcome: 'late_decision', alert });
+    const [found] = detectionsFromLedger([scan, late(true)], 0, true);
+    assert(found.alert === true && found.first_seen_at === late().ts && found.findings.includes('x'), JSON.stringify(found));
+    const [not] = detectionsFromLedger([scan, late(false)], 0, true);
+    assert(not.alert === false && not.first_seen_at === scan.ts, JSON.stringify(not));
+  });
 }
 
 module.exports = { runDifferentiatorAuditTests };

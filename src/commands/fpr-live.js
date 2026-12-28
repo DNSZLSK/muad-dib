@@ -37,6 +37,7 @@ const fs = require('fs');
 const readline = require('readline');
 
 const { computeLedgerRollup, SCAN_LEDGER_FILE } = require('../monitor/state.js');
+const { LATE_DECISION, createAlertCounter } = require('../monitor/late-decision.js');
 const { storedCounts } = require('../monitor/scan-buckets.js');
 const { dataPath } = require('../shared/data-dir.js');
 
@@ -59,6 +60,9 @@ function _loadScanStats() {
   }
 }
 
+// The ledger lines that can hold a decision to alert.
+const DECIDED = new Set(['suspect', 'confirmed', LATE_DECISION]);
+
 // Streaming pass over the ledger for the two dimensions computeLedgerRollup does not
 // carry: score buckets and the firing-rule histogram. Bounded memory (readline, plus
 // a rule map whose key-count is bounded by the rule catalogue ~260).
@@ -67,6 +71,7 @@ async function _ledgerDetail(ledgerFile) {
   const ruleCounts = Object.create(null);
   let alertsScored = 0;
   let alertsUnscored = 0;
+  const alerts = createAlertCounter();
 
   if (!fs.existsSync(ledgerFile)) {
     return { buckets, topRules: [], alertsScored, alertsUnscored, available: false };
@@ -81,9 +86,8 @@ async function _ledgerDetail(ledgerFile) {
     if (!line) continue;
     let e;
     try { e = JSON.parse(line); } catch { continue; }
-    if (!e || e.outcome === 'dropped') continue;
     // Only what the monitor decided to alert on — the same numerator as alertRate.
-    if (e.alert !== true) continue;
+    if (!e || !DECIDED.has(e.outcome) || !alerts.add(e)) continue;
 
     const score = typeof e.score === 'number' ? e.score : null;
     if (score === null) {

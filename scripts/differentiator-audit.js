@@ -57,6 +57,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { settleLateDecisions } = require('../src/monitor/late-decision.js');
 
 const ROOT = path.join(__dirname, '..');
 const REPORT_FILE = path.join(ROOT, 'data', 'differentiator-audit.json');
@@ -237,9 +238,10 @@ function detectionsFromLedger(ledgerEntries, minScore = 0, alerted = false) {
   const byKey = new Map();
   const keyOf = e => `${e.ecosystem || 'unknown'}/${e.name}`;
   const reaches = e => (!minScore || e.score >= minScore) && (!alerted || e.alert === true);
-  const reached = new Set((ledgerEntries || []).filter(e => e && e.name && ALERT_OUTCOMES.has(e.outcome) && reaches(e)).map(keyOf));
-  for (const e of (ledgerEntries || [])) {
-    if (!e || !e.name || !ALERT_OUTCOMES.has(e.outcome)) continue;
+  ledgerEntries = settleLateDecisions(ledgerEntries || []);
+  const reached = new Set(ledgerEntries.filter(e => ALERT_OUTCOMES.has(e.outcome) && reaches(e)).map(keyOf));
+  for (const e of ledgerEntries) {
+    if (!ALERT_OUTCOMES.has(e.outcome)) continue;
     const eco = e.ecosystem || 'unknown';
     const key = keyOf(e);
     if (reached.has(key) && !reaches(e)) continue;

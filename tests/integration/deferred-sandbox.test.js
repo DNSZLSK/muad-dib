@@ -582,6 +582,102 @@ async function runDeferredSandboxTests() {
     }
   });
 
+  await asyncTest('DEFERRED: the decision is written once the sandbox has concluded, and only when there is one', async () => {
+    const d = require('../../src/monitor/deferred-sandbox.js'), escalation = require('../../src/monitor/escalation.js');
+    const { SCAN_LEDGER_FILE } = require('../../src/monitor/state.js');
+    const { alertedPackageRules } = require('../../src/monitor/webhook.js');
+    const origUrl = process.env.MUADDIB_WEBHOOK_URL;
+    const read = () => { try { return fs.readFileSync(SCAN_LEDGER_FILE, 'utf8').trim().split('\n').map(l => JSON.parse(l)); } catch { return []; } };
+    const none = { score: 0, severity: 'CLEAN', findings: [] }, found = { score: 90, severity: 'CRITICAL', findings: [{ type: 'x' }] };
+    let send = async () => {};
+    d._setFollowUpDepsForTest({ sendWebhook: (...a) => send(...a), persistAlert: () => {} });
+    const decided = async (name, run, more = {}) => {
+      d._resetDeferredQueue();
+      d._setRunSandboxForTest(run);
+      d.enqueueDeferred(makeItem({ name, version: '1.0.0', tier: '1a', riskScore: 60, ...more }));
+      await d.processDeferredItem({});
+      return read().filter(l => l.name === name && l.outcome === 'late_decision').map(l => l.alert).join();
+    };
+    try {
+      process.env.MUADDIB_WEBHOOK_URL = 'https://hooks.example.com/x';
+      assert(await decided('late-found', async () => found) === 'true', 'alerted');
+      assert(await decided('late-nothing', async () => none) === 'false', 'not alerted');
+      assert(await decided('late-low', async () => ({ ...found, score: 15 })) === 'false', 'under the alert threshold');
+      send = async () => { throw new Error('refused'); };
+      assert(await decided('late-not-sent', async () => found) === 'true', 'decided, even when the send fails');
+      send = async () => {};
+      alertedPackageRules.set('late-again', new Set(['deferred_sandbox']));
+      assert(await decided('late-again', async () => found) === 'true', 'decided, even when it is not sent twice');
+      assert(await decided('late-error', async () => { throw new Error('boom'); }) === '', 'the sandbox did not conclude');
+      // Out of memory: it runs again in the escalation profile, which decides.
+      const short = { score: -1, severity: 'INCONCLUSIVE', findings: [], escalate: { cause: '137', plannedRuns: 1 } };
+      assert(await decided('late-escalated', async () => short) === '', 'still to run');
+      escalation._setRunSandboxForTest(async () => none);
+      await escalation.processEscalationItem({});
+      assert(read().filter(l => l.name === 'late-escalated').map(l => l.alert).join() === 'false', 'decided by the escalation');
+      delete process.env.MUADDIB_WEBHOOK_URL;
+      assert(await decided('late-no-webhook', async () => found) === '', 'without a webhook nothing decides');
+    } finally {
+      d._setFollowUpDepsForTest(null);
+      d._setRunSandboxForTest(null);
+      escalation._setRunSandboxForTest(null);
+      d._resetDeferredQueue();
+      if (origUrl === undefined) delete process.env.MUADDIB_WEBHOOK_URL; else process.env.MUADDIB_WEBHOOK_URL = origUrl;
+    }
+  });
+
+  await asyncTest('DEFERRED: a version given up without its sandbox is recorded as not alerted, whatever the reason', async () => {
+    const d = require('../../src/monitor/deferred-sandbox.js'), escalation = require('../../src/monitor/escalation.js');
+    const { SCAN_LEDGER_FILE } = require('../../src/monitor/state.js');
+    const origUrl = process.env.MUADDIB_WEBHOOK_URL;
+    const late = name => fs.readFileSync(SCAN_LEDGER_FILE, 'utf8').trim().split('\n').map(l => JSON.parse(l)).filter(l => l.name === name && l.outcome === 'late_decision');
+    const alerts = name => late(name).map(l => l.alert).join();
+    const old = Date.now() - 30 * 24 * 3600 * 1000;
+    const add = (name, more = {}) => assert(d.enqueueDeferred(makeItem({ name, tier: '1a', ...more })), name + ' queued');
+    const save = (file, items, savedAt = new Date().toISOString()) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, JSON.stringify({ savedAt, items })); };
+    const short = { score: -1, severity: 'INCONCLUSIVE', findings: [], escalate: { cause: '137', plannedRuns: 1 } };
+    const result = { threats: [{ type: 'reverse_shell', severity: 'CRITICAL' }], summary: { riskLevel: 'CRITICAL' } };
+    try {
+      process.env.MUADDIB_WEBHOOK_URL = 'https://hooks.example.com/x';
+      d._resetDeferredQueue(); escalation._resetEscalationQueue();
+      fs.mkdirSync(path.dirname(SCAN_LEDGER_FILE), { recursive: true }); fs.appendFileSync(SCAN_LEDGER_FILE, '');
+      d._setRunSandboxForTest(async () => { throw new Error('boom'); });
+      add('gone-error'); await d.processDeferredItem({});
+      assert(alerts('gone-error') === '', 'one more try left');
+      await d.processDeferredItem({});
+      add('gone-expired', { enqueuedAt: old }); await d.processDeferredItem({});
+      add('gone-cleared'); d.clearDeferredQueue();
+      add('gone-evicted', { tier: 2, riskScore: 30 });
+      for (let i = 1; i < d.DEFERRED_QUEUE_MAX; i++) d.getDeferredQueue().unshift({ name: 'filler-' + i, version: '1.0.0', tier: '1a', riskScore: 90, enqueuedAt: Date.now() });
+      add('gone-evicting'); d._resetDeferredQueue();
+      save(d.DEFERRED_STATE_FILE, [{ ...makeItem({ name: 'gone-restored' }), enqueuedAt: old }]); d.restoreDeferredQueue();
+      save(d.DEFERRED_STATE_FILE, [{ ...makeItem({ name: 'gone-old-file' }), enqueuedAt: old }], new Date(old).toISOString()); d.restoreDeferredQueue();
+      // The same in the escalation queue.
+      const escalate = name => assert(escalation.escalateIfNeeded(short, makeItem({ name })), name + ' escalated');
+      escalate('gone-esc-expired'); escalation.getEscalationQueue()[0].enqueuedAt = old; await escalation.processEscalationItem({});
+      escalation._setRunSandboxForTest(async () => { throw new Error('boom'); });
+      escalate('gone-esc-error'); await escalation.processEscalationItem({});
+      escalation._setRunSandboxForTest(async () => ({ ...short, resourceLimited: 'ENOSPC' }));
+      escalate('gone-esc-exhausted'); for (let i = 0; i <= escalation.ESCALATION_MAX_RETRIES; i++) { assert(alerts('gone-esc-exhausted') === '', 'still to run'); await escalation.processEscalationItem({}); }
+      save(escalation.ESCALATION_STATE_FILE, [{ name: 'gone-esc-restored', version: '1.0.0', enqueuedAt: old }]); escalation.restoreEscalationQueue();
+      const names = ['error', 'expired', 'cleared', 'evicted', 'restored', 'old-file', 'esc-expired', 'esc-error', 'esc-exhausted', 'esc-restored'];
+      const got = names.filter(n => alerts('gone-' + n) !== 'false');
+      assert(got.length === 0, 'without a decision: ' + got.join(', '));
+
+      // What the scan found is still on the line after a restart, in the two queues.
+      add('kept', { staticResult: result }); d.persistDeferredQueue(); d._resetDeferredQueue(); d.restoreDeferredQueue();
+      d._setRunSandboxForTest(async () => short); await d.processDeferredItem({});
+      escalation.persistEscalationQueue(); escalation._resetEscalationQueue(); escalation.restoreEscalationQueue();
+      escalation._setRunSandboxForTest(async () => ({ score: 0, severity: 'CLEAN', findings: [] })); await escalation.processEscalationItem({});
+      const [line] = late('kept');
+      assert(line && line.types.join() === 'reverse_shell' && line.maxSeverity === 'CRITICAL', JSON.stringify(line));
+    } finally {
+      for (const f of [d.DEFERRED_STATE_FILE, escalation.ESCALATION_STATE_FILE]) { try { fs.unlinkSync(f); } catch { /* absent */ } }
+      d._resetDeferredQueue(); escalation._resetEscalationQueue(); escalation._setRunSandboxForTest(null);
+      if (origUrl === undefined) delete process.env.MUADDIB_WEBHOOK_URL; else process.env.MUADDIB_WEBHOOK_URL = origUrl;
+    }
+  });
+
   // The deadline of a deferred item covers every planned run: 130 s per run (run timeout, kill
   // grace, busy wait at the launcher, and the trace read) plus a 30 s margin.
   test('DEFERRED-DEADLINE: 160 s for one planned run, 420 s for three', () => {

@@ -43,15 +43,17 @@ const CASES = {
   'tool-file-command': { manifest: { scripts: { install: 'node webpack.js' } }, archived: {}, files: { 'webpack.js': TOOL }, old: {} },
   'nothing-installed': { manifest: {}, old: {}, status: 503 },
   'listed-unread': { manifest: {}, old: {}, listed: true, unread: true },
-  'sandbox-later': { manifest: HOOK, files: { 'setup.js': SETUP }, old: HOOK, later: true }
+  'sandbox-later': { manifest: HOOK, files: { 'setup.js': SETUP }, old: HOOK, later: 90 },
+  'sandbox-later-nothing': { manifest: HOOK, files: { 'setup.js': SETUP }, old: HOOK, later: 0 },
+  // Alerted by the scan, and again by the sandbox: one alert.
+  'sandbox-later-too': { manifest: HOOK, files: { 'setup.js': SETUP }, old: {}, later: 90 }
 };
 // Decided again, but not sent twice.
 const REPEATED = ['again-same', 'again-same-next-day', 'again-same-dependency'];
 
 // Alerts sent outside the decision of the scan, that the ledger does not have yet. Remove a case once it is corrected.
 const NOT_IN_LEDGER = {
-  'listed-unread': 'a package of the IOC list whose scan failed (queue.js, sendIocFallback)',
-  'sandbox-later': 'the sandbox runs after the scan (deferred-sandbox.js): the line says that the decision is not known'
+  'listed-unread': 'a package of the IOC list whose scan failed (queue.js, sendIocFallback)'
   // Not played here: the alerts before the scan (webhook.js: IOC, campaign, burst).
 };
 
@@ -99,7 +101,8 @@ const DRIVER = `
     if (current.broken === 'comparison') document.release = async () => ({ get reason() { return fail(); } });
     return document;
   };
-  const history = src('monitor/scan-history'), histories = [], note = history.note; history.note = (e, o) => { note(e, o); histories.push(history.verdict()?.alert); };
+  const history = src('monitor/scan-history'), histories = [], note = history.note; history.note = (e, o) => { note(e, o); if (o !== 'late_decision') histories.push(history.verdict()?.alert); };
+  const later = history.createScanHistory({ dir: path.join(process.env.MUADDIB_DATA_DIR, 'scan-history'), freeBytes: () => 1e15 });
   const state = src('monitor/state'), q = src('monitor/queue');
   const stats = { errorsByType: {}, scanned: 0, clean: 0, incomplete: 0, suspect: 0, totalTimeMs: 0, errors: 0,
     suspectByTier: { t1: 0, t1a: 0, t1b: 0, t2: 0, t3: 0 }, lastReportTime: Date.now(), lastDailyReportDate: state.getParisDateString() };
@@ -109,7 +112,7 @@ const DRIVER = `
     for (const [name, c] of Object.entries(cases)) {
       current = { name, ...c }; said.length = 0;
       const waiting = Array(c.waiting ?? ${WAITING}).fill({ name: 'other', version: '1.0.0', ecosystem: 'npm' });
-      process.env.MUADDIB_MONITOR_SANDBOX = String(!!c.later);
+      process.env.MUADDIB_MONITOR_SANDBOX = String(c.later !== undefined);
       const scan = v => {
         version = v;
         const item = { name, version, ecosystem: 'npm', isIOCMatch: !!c.listed, ...(c.status && { tarballUrl: tarball(), integrity: integrity() }) };
@@ -122,15 +125,16 @@ const DRIVER = `
         if (c.nextDay) src('monitor/webhook').alertedPackageRules.clear();
       }
       await scan('2.0.0');
-      if (c.later) {
-        const later = src('monitor/deferred-sandbox');
-        later._setRunSandboxForTest(async () => ({ score: 90, severity: 'CRITICAL', findings: [{ type: 'x', severity: 'CRITICAL', detail: 'x' }], all_runs: [{}] }));
-        await later.processDeferredItem(stats);
+      if (c.later !== undefined) {
+        const deferred = src('monitor/deferred-sandbox');
+        deferred._setRunSandboxForTest(async () => ({ score: c.later, severity: 'CRITICAL', findings: c.later ? [{ type: 'x', severity: 'CRITICAL', detail: 'x' }] : [], all_runs: [{}] }));
+        await deferred.processDeferredItem(stats);
       }
-      const line = state.loadScanLedger().filter(l => l.name === name).at(-1) || {};
+      const line = state.loadScanLedger().filter(l => l.name === name && l.outcome !== 'late_decision').at(-1) || {};
       out[name] = { first, sent: sent.splice(0), shed: said.some(l => l.includes('TEMPORAL LOAD-SHED')), outcome: line.outcome, status: line.analysisStatus,
         notDone: line.notDone, alert: line.alert, history: histories.at(-1), reason: line.alertReason, alone: line.alertAlone, score: line.score, before: line.preRepScore, types: line.types };
     }
+    later.tick();
     log('OUT ' + JSON.stringify(out)); process.exit(0);
   })().catch(e => { console.error(e); process.exit(1); });`;
 
@@ -172,8 +176,8 @@ async function runReleaseChangeMonitorTests() {
       const suspects = names.filter(n => seen(n).outcome === 'suspect');
       for (const n of suspects) {
         const r = seen(n);
-        // Alerted later, by the sandbox: at the end of the scan nobody knows.
-        if (n === 'sandbox-later') { assert.deepEqual([r.alert, r.history, r.sent.length], [undefined, undefined, 1], JSON.stringify(r)); continue; }
+        // The sandbox runs later: at the end of the scan nobody knows.
+        if (['sandbox-later', 'sandbox-later-nothing'].includes(n)) { assert.deepEqual([r.alert, r.history, r.sent.length], [undefined, undefined, n === 'sandbox-later' ? 1 : 0], JSON.stringify(r)); continue; }
         // A repeated alert was decided too; it is only not sent twice.
         assert.deepEqual([r.alert, r.history], [r.sent.length > 0 || r.first > 0, r.sent.length > 0 || r.first > 0], n + ' ' + JSON.stringify(r));
       }
@@ -188,6 +192,12 @@ async function runReleaseChangeMonitorTests() {
       fs.writeFileSync(file, [0, 1, 2].map(p => fs.readFileSync(path.join(dir, 'run' + p, 'ledger.jsonl'), 'utf8')).join(''));
       const lines = fs.readFileSync(file, 'utf8').trim().split('\n').map(l => JSON.parse(l)), id = l => l.name + '@' + l.version;
 
+      // What the sandbox decided after the scan is in the ledger and in the history, and it is not one more scan.
+      const days = [0, 1, 2].flatMap(p => { const d = path.join(dir, 'run' + p, 'scan-history'); return fs.readdirSync(d).flatMap(f => fs.readFileSync(path.join(d, f), 'utf8').trim().split('\n').map(l => JSON.parse(l))); });
+      const late = lines.filter(l => l.outcome === 'late_decision').map(l => [l.name, l.alert]).sort();
+      assert.deepEqual(late, [['sandbox-later', true], ['sandbox-later-nothing', false], ['sandbox-later-too', true]]);
+      assert.deepEqual(days.filter(r => r.k === 'd').map(r => [r.name, r.alert === 1]).sort(), late);
+
       const missed = alerted.filter(a => !lines.some(l => id(l) === a && l.alert === true));
       assert.deepEqual(missed, Object.keys(NOT_IN_LEDGER).map(n => n + '@2.0.0'));
       const counted = alerted.filter(a => !missed.includes(a)).sort();
@@ -196,11 +206,12 @@ async function runReleaseChangeMonitorTests() {
       const rollup = src('src/monitor/state.js').computeLedgerRollup(null, { file }), live = (await src('src/commands/fpr-live.js').buildFprLiveReport({ ledgerFile: file })).recentWindow;
       const daily = /alertés (\d+)/.exec(src('src/monitor/webhook.js').formatLedgerField(rollup).value)[1];
       const advisories = names.map(name => ({ ecosystem: 'npm', name, versionRange: '= 2.0.0', published_at: new Date(Date.now() + 864e5).toISOString(), withdrawn: false }));
-      const covered = src('scripts/coverage-audit.js').classifyCoverage(advisories, lines.map(l => ({ ...l, at: Date.parse(l.ts), inconclusive: false })));
+      const covered = src('scripts/coverage-audit.js').classifyCoverage(advisories, src('scripts/coverage-audit.js').readLedger(file, new Set(names.map(n => 'npm/' + n))).events);
       const found = src('scripts/differentiator-audit.js').detectionsFromLedger(lines, 0, true).filter(d => d.alert);
       assert.deepEqual({ rollup: rollup.alerted, npm: rollup.byEcosystem.npm.alerted, daily: +daily, live: live.alerted, scores: live.alertsScored, unknown: rollup.decisionUnknown },
-        { rollup: counted.length, npm: counted.length, daily: counted.length, live: counted.length, scores: counted.length, unknown: 1 });
-      assert.deepEqual(covered.packages.decisionUnknown, ['npm/sandbox-later']);
+        { rollup: counted.length, npm: counted.length, daily: counted.length, live: counted.length, scores: counted.length, unknown: 0 });
+      assert.equal(rollup.scanned + rollup.dropped, lines.length - late.length);
+      assert.deepEqual([covered.packages.decisionUnknown, covered.packages.suspectNoAlert.includes('npm/sandbox-later-nothing')], [[], true]);
       assert.deepEqual(covered.packages.alertedBefore.sort(), counted.filter(c => c.endsWith('@2.0.0')).map(c => 'npm/' + c.split('@')[0]).sort());
       assert.deepEqual(found.map(d => d.package).sort(), [...new Set(counted.map(c => c.split('@')[0]))].sort());
     });
@@ -242,7 +253,7 @@ async function runReleaseChangeMonitorTests() {
         for (const k of [line.alertReason, ...(line.notDone || []).filter(n => n.startsWith('release_change:'))]) if (k) day[k] = (day[k] || 0) + 1;
       }
       const total = Object.values(days).reduce((a, d) => { for (const [k, n] of Object.entries(d)) a[k] = (a[k] || 0) + n; return a; }, {});
-      assert.deepEqual(total, { new_install_command: 13, suspect_new_dependency: 5, 'release_change:http_503': 1, 'release_change:old_versions_missing': 1,
+      assert.deepEqual(total, { new_install_command: 14, suspect_new_dependency: 5, 'release_change:http_503': 1, 'release_change:old_versions_missing': 1,
         'release_change:document_error': 1, 'release_change:comparison_error': 2 });
     });
     await asyncTest('RELEASE CHANGE MONITOR: a failure of the rule leaves the scan and the alert of the score as they are', async () => {

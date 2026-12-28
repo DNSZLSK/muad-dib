@@ -335,7 +335,7 @@ The tarball archive became alert-only in v2.11.67 (Phase 4-archive): a `.tgz` is
 
 ### Per-Scan Coverage Ledger (v2.11.67, Phase 0a)
 
-`src/monitor/state.js` `appendScanLedger()` writes one outcome row per scanned package to `data/scan-ledger.jsonl` (fields: ts, name, version, ecosystem, outcome, score, tier, maxSeverity, types capped at 12, sandbox, firstPublish, source). Auto-compacted at `MAX_SCAN_LEDGER` (default 100k, env `MUADDIB_SCAN_LEDGER_MAX`). This is the authoritative per-package record consumed by the Phase 0b rollup and the Phase 5 coverage-audit. Fire-and-forget, never blocks the scan.
+`src/monitor/state.js` `appendScanLedger()` writes one outcome row per scanned package, and one `late_decision` row when a sandbox that ran after the scan decides to alert or not (`src/monitor/late-decision.js`), to `data/scan-ledger.jsonl` (fields: ts, name, version, ecosystem, outcome, score, tier, maxSeverity, types capped at 12, sandbox, firstPublish, source). Auto-compacted at `MAX_SCAN_LEDGER` (default 100k, env `MUADDIB_SCAN_LEDGER_MAX`). This is the authoritative per-package record consumed by the Phase 0b rollup and the Phase 5 coverage-audit. Fire-and-forget, never blocks the scan.
 
 ### Ledger Rollup + Daily Report (v2.11.68, Phase 0b)
 

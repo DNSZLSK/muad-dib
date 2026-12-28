@@ -6,7 +6,7 @@ const path = require('node:path');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
 const { test, asyncTest } = require('../test-utils');
-const { CLASSES, classifyCoverage, readArchive, readHistory, runAudit } = require('../../scripts/coverage-audit.js');
+const { CLASSES, classifyCoverage, readArchive, readHistory, readLedger, runAudit } = require('../../scripts/coverage-audit.js');
 
 const DAY = 864e5;
 const PUBLISHED = Date.UTC(2026, 5, 10, 12);
@@ -40,6 +40,31 @@ async function runCoverageAuditTests() {
     const r = classifyCoverage([advisory('a'), advisory('b'), advisory('c'), advisory('d')], [event('a'), event('b', { at: PUBLISHED + 1 })]);
     assert.deepEqual([r.alertedBefore, r.alertedAfter, r.noTrace, r.operationalTPR], [1, 1, 2, 0.25]);
   });
+
+  test('COVERAGE: what a sandbox decided after the scan counts from its own date', () => withDir(dir => {
+    const file = path.join(dir, 'ledger.jsonl'), wanted = new Set(['npm/p']);
+    const scan = more => ({ ts: iso(PUBLISHED - DAY), ecosystem: 'npm', name: 'p', version: '1.0.0', outcome: 'suspect', ...more });
+    const late = (at, alert, more) => ({ ...scan({ outcome: 'late_decision', alert }), ts: iso(at), ...more });
+    const history = r => ({ k: r.outcome === 'late_decision' ? 'd' : 's', at: Date.parse(r.ts), eco: r.ecosystem, name: r.name, v: r.version, out: r.outcome, alert: { false: 0, true: 1 }[r.alert] });
+    const cases = [
+      [[scan()], 'decisionUnknown'],
+      [[scan(), late(PUBLISHED - 1, true)], 'alertedBefore'],
+      [[scan(), late(PUBLISHED + 1, true)], 'alertedAfter'],
+      [[scan({ alert: true }), late(PUBLISHED + 1, true)], 'alertedBefore'],
+      [[scan(), late(PUBLISHED - 1, false)], 'suspectNoAlert'],
+      [[scan({ outcome: 'clean' }), late(PUBLISHED - 1, true)], 'alertedBefore'],
+      [[scan({ outcome: 'clean' }), late(PUBLISHED - 1, false)], 'scannedClean'],
+      // Another version, and a scan made after the decision.
+      [[scan(), late(PUBLISHED - 1, false, { version: '2.0.0' })], 'decisionUnknown'],
+      [[late(PUBLISHED - 2, false), scan()], 'decisionUnknown']
+    ];
+    fs.mkdirSync(path.join(dir, 'history'));
+    for (const [rows, cls] of cases) {
+      fs.writeFileSync(file, lines(rows));
+      fs.writeFileSync(path.join(dir, 'history', '2026-06-10.jsonl'), lines(rows.map(history)));
+      assert.deepEqual([readLedger(file, wanted), readHistory(path.join(dir, 'history'), wanted)].map(r => classOf(advisory('p'), r.events)), [cls, cls], JSON.stringify(rows));
+    }
+  }));
 
   test('COVERAGE: an alert without a known date, version or ecosystem is counted apart, with the reason', () => {
     const cases = [
