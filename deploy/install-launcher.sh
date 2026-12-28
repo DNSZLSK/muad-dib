@@ -138,13 +138,11 @@ if [[ $action == update || ( $action == install && -e $conf/staged ) || $restage
 fi
 printf '%s\n' "$pin" > "$conf/image.new"
 mv -f "$conf/image.new" "$conf/image"
-changed=0
 if [[ ! -f $bin || -L $bin || $(stat -c '%u:%g:%a:%h' "$bin") != 0:0:755:1 ]] || ! cmp -s "$tmp/launcher" "$bin"; then
   if [[ -f $bin ]]; then cp -p "$bin" "$bin.previous"; fi
   install -o root -g root -m 0755 "$tmp/launcher" "$bin.new"
   printf '%s  %s\n' "$digest" "$bin.new" | sha256sum --check --strict --status
   mv -f "$bin.new" "$bin"
-  changed=1
 fi
 if [[ $action != stage ]]; then configure_clients; fi
 systemctl daemon-reload
@@ -155,9 +153,17 @@ systemctl enable --now muaddib-sandbox.slice
   exit 1
 }
 systemctl enable --now muaddib-launcher.socket
-if (( changed )); then systemctl restart muaddib-launcher.service; else systemctl start muaddib-launcher.service; fi
+# What the service runs, not what is on disk: a run stopped before the restart leaves the new file
+# there with the old launcher still in service.
+runs_approved() {
+  local pid
+  pid=$(systemctl show -p MainPID --value muaddib-launcher.service)
+  [[ $pid =~ ^[1-9][0-9]*$ ]] && printf '%s  %s\n' "$digest" "/proc/$pid/exe" | sha256sum --check --strict --status 2>/dev/null
+}
+runs_approved || systemctl restart muaddib-launcher.service
 systemctl is-active --quiet muaddib-launcher.socket
 systemctl is-active --quiet muaddib-launcher.service
+runs_approved || { echo 'muaddib-launcher.service does not run the approved launcher' >&2; exit 1; }
 if [[ $action == install ]]; then rm -f -- "$conf/staged"; fi
 flock -u 9
 if (( activate )); then
