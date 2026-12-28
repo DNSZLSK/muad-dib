@@ -35,9 +35,24 @@ case "$cmd" in
    *) exit 88 ;;
   esac ;;
  node) echo 1.1.1.1 ;;
- id) echo 'muaddib docker' ;;
+ id) if [[ -e /tmp/migrated ]]; then echo muaddib; else echo 'muaddib docker'; fi ;;
  getent) echo muaddib-submit ;;
  systemctl)
+  # The launcher service is a real process: what it runs is read in /proc, as on a host.
+  bin=/usr/local/libexec/muaddib-launcher
+  pid=$(cat /tmp/launcher.pid 2>/dev/null || echo 0)
+  if [[ -e /tmp/stuck && "$*" == 'restart muaddib-launcher.service' ]]; then exit 0; fi
+  case "$*" in
+   'show -p MainPID --value muaddib-launcher.service') echo "$pid" ;;
+   'enable --now muaddib-launcher.socket') if [[ -e /tmp/cut ]]; then exit 1; fi ;;
+   're'*' muaddib-launcher.service'|'stop '*' muaddib-launcher.service')
+    if [[ $pid != 0 ]]; then kill -9 "$pid"; echo 0 > /tmp/launcher.pid; pid=0; fi ;;
+  esac
+  if [[ "$*" =~ ^(re)?start\ muaddib-launcher.service$ && $pid == 0 ]]; then
+    (exec "$bin" -c 'kill -STOP $$') </dev/null >/dev/null 2>&1 9>&- &
+    echo $! > /tmp/launcher.pid
+    until [[ $(readlink "/proc/$!/exe") == "$bin" ]]; do kill -0 $!; done
+  fi
   if [[ "$*" == 'restart muaddib-monitor' && -e /tmp/restart-fail ]]; then exit 1; fi
   # The memory limit of the sandbox slice, as systemd reports it (/tmp/envelope-max overrides).
   if [[ "$*" == 'show -p MemoryMax --value muaddib-sandbox.slice' ]]; then cat /tmp/envelope-max 2>/dev/null || echo 1992294400; fi
@@ -71,7 +86,7 @@ done
 groupadd --system muaddib-submit
 mkdir -m 700 "$conf"
 asset=$conf/muaddib-launcher-linux-amd64
-echo fixture > "$asset"
+cp /usr/bin/bash "$asset"
 chmod 600 "$asset"
 if launcher activate; then exit 1; fi
 [[ ! -e $drop && ! -e $conf/profile ]]
@@ -101,11 +116,35 @@ launcher update 2>/tmp/busy || rc=$?
 [[ $rc == 75 ]]
 grep -q 'Launcher lock busy' /tmp/busy
 if grep -qE '^systemctl .*(start|enable)' /tmp/calls; then exit 1; fi
-touch "$conf/staged"
-mv /tmp/calls.stage /tmp/calls
 rm /tmp/tools/flock
 hash -r
 echo 'PASS busy launcher lock'
+# Stopped between the new binary and the restart of the service: the next run must end with the
+# new launcher in service, not only on disk. One more run restarts nothing.
+approved() { cmp -s "/proc/$(cat /tmp/launcher.pid)/exe" "$asset"; }
+touch /tmp/migrated
+approved
+echo new >> "$asset"
+sha256sum "$asset" | cut -d' ' -f1 > "$conf/launcher.sha256"
+touch /tmp/cut
+if launcher update; then exit 1; fi
+rm /tmp/cut
+cmp /usr/local/libexec/muaddib-launcher "$asset"
+if approved; then exit 1; fi
+# A restart that leaves the old one in service is an error, never "ready".
+touch /tmp/stuck
+if launcher update; then exit 1; fi
+rm /tmp/stuck
+launcher update
+approved || { echo 'FAIL the old launcher is still in service'; exit 1; }
+pid=$(cat /tmp/launcher.pid)
+launcher update
+[[ $(cat /tmp/launcher.pid) == "$pid" ]]
+echo 'PASS launcher in service after an interrupted update'
+rm /tmp/migrated
+rm -r /etc/systemd/system/muaddib-{monitor,scrape,scrape-light,coverage-audit}.service.d
+touch "$conf/staged"
+mv /tmp/calls.stage /tmp/calls
 cmp /etc/systemd/system/muaddib-sandbox.slice deploy/muaddib-sandbox.slice
 grep -qx 'MemoryMax=1900M' deploy/muaddib-sandbox.slice
 slice=$(grep -nx 'systemctl enable --now muaddib-sandbox.slice' /tmp/calls | cut -d: -f1)
