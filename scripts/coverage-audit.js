@@ -59,9 +59,13 @@ const nameOf = (ecosystem, name) => ecosystem === 'pypi' ? name.toLowerCase().re
 const keyOf = (ecosystem, name) => `${ecosystem}/${nameOf(ecosystem, name)}`;
 const timeOf = v => { const t = typeof v === 'string' ? Date.parse(v) : v; return Number.isFinite(t) ? t : null; };
 
+const ZERO = /^[0.]+(?=[a-z+-]|$)/i; // 0.0.0, and what is built on it
+
 /** Is this version in the range of the advisory? null when that cannot be told. */
 function inRange(range, version) {
-  if (range === '*' || /^>=? 0(\.0)*$/.test(range)) return true;
+  if (range === '*' || range === '>= 0') return true;
+  // A pre-release of 0.0.0 comes before it, but the authors of the advisories may well mean it too.
+  if (/^>=? 0(\.0)*$/.test(range)) return ZERO.test(version) && !(range[1] === '=' && /^[0.]+$/.test(version)) ? null : true;
   const exact = /^= ([^\s,]+)$/.exec(range);
   return exact && version ? exact[1] === version : null;
 }

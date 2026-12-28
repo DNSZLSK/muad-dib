@@ -7,7 +7,7 @@ const assert = require('node:assert/strict');
 const AdmZip = require('adm-zip');
 const { test, asyncTest } = require('../test-utils');
 const { fetchOsv, readOsv } = require('../../scripts/osv-malware.js');
-const { MISSED, summarize, readAlertLines, runSummary, originOf } = require('../../scripts/coverage-summary.js');
+const { MISSED, RESULTS, summarize, readAlertLines, runSummary, originOf } = require('../../scripts/coverage-summary.js');
 
 const HOUR = 3600e3, DAY = 24 * HOUR;
 const PUBLISHED = Date.UTC(2026, 5, 10, 12);
@@ -146,14 +146,73 @@ async function runCoverageSummaryTests() {
     const period = { since: PUBLISHED, until: PUBLISHED + DAY };
     const total = at => summarize([advisory('p', { published_at: at })], [], period).packages.total;
     assert.deepEqual([PUBLISHED - 1, PUBLISHED, PUBLISHED + DAY - 1, PUBLISHED + DAY].map(at => total(iso(at))), [0, 1, 1, 0]);
-    // The other source was first, before the period.
-    assert.equal(summarize([advisory('p'), advisory('p', { published_at: iso(PUBLISHED - DAY) })], [], period).packages.total, 0);
+    // An advisory of the period counts, whatever came before it. The oldest one still gives the lead.
+    const twice = summarize([advisory('p'), advisory('p', { published_at: iso(PUBLISHED - 3 * DAY) })], [suspect('p')], period);
+    assert.deepEqual([twice.packages.total, twice.packages.suspectAfter, twice.alreadyNamed], [1, 1, 1]);
+    assert.equal(summarize([advisory('p')], [], period).alreadyNamed, 0);
+    const older = advisory('p', { versionRange: '= 0.9.0', published_at: iso(PUBLISHED - 40 * DAY) });
+    assert.equal(summarize([advisory('p'), older], [], period).alreadyNamed, 1, 'an older advisory about another version');
     // `named_at`: when an older advisory gained the version. It gives the period, not the lead.
     const added = summarize([advisory('p', { published_at: iso(PUBLISHED - 90 * DAY), named_at: PUBLISHED + HOUR, doubt: 'versionAddedLater' }),
       advisory('p', { published_at: iso(PUBLISHED + 2 * HOUR) })], [suspect('p')], period);
     assert.deepEqual([added.packages.total, added.packages.suspectUncertain], [1, 1]);
-    // Added before the period, then named by the other source: already public.
-    assert.equal(summarize([advisory('p', { published_at: iso(PUBLISHED - 90 * DAY), named_at: PUBLISHED - 20 * DAY, doubt: 'versionAddedLater' }), advisory('p')], [], period).packages.total, 0);
+  });
+
+  test('SUMMARY: an older advisory about another version does not hide the recent one', () => {
+    const period = { since: PUBLISHED, until: PUBLISHED + DAY };
+    const old = advisory('p', { published_at: iso(PUBLISHED - 40 * DAY) }), recent = advisory('p', { versionRange: '>= 2.0.0, < 2.0.2' });
+    for (const rows of [[recent], [old, recent]]) assert.deepEqual([summarize(rows, [], period).packages.total, summarize(rows, [], period).packages.noTrace], [1, 1]);
+    // What was seen of the old version says nothing about the recent advisory.
+    const seen = more => summarize([old, recent], [suspect('p', more)], period).attacks[0];
+    const early = seen({ at: PUBLISHED - 50 * DAY });
+    assert.deepEqual([early.result, early.reason], ['suspectUncertain', 'versionRange']);
+    assert.equal(seen({ outcome: 'clean' }).result, 'versionUncertain');
+  });
+
+  test('SUMMARY: the total never goes down when an advisory is added', () => {
+    let seed = 1;
+    const pick = list => list[(seed = seed * 48271 % 2147483647) % list.length];
+    const period = { since: PUBLISHED - DAY, until: PUBLISHED + DAY };
+    for (let i = 0; i < 400; i++) {
+      const row = () => advisory(pick(['p', 'q']), { versionRange: pick(['*', '?', '> 0', '>= 0', '= 0.0.0', '= 1.0.0', '= 2.0.0', '>= 2.0.0, < 2.0.2']), published_at: iso(PUBLISHED + pick([-90, -2, 0, 0, 2]) * DAY),
+        ...pick([{}, {}, { doubt: 'noReliableDate' }, { doubt: 'versionAddedLater', named_at: PUBLISHED + pick([-20, 0]) * DAY }, { withdrawn: true }]) });
+      const events = Array.from({ length: i % 4 }, () => suspect(pick(['p', 'q']), { version: pick(['0.0.0', '1.0.0', '2.0.0', '3.0.0', '']), outcome: pick(['suspect', 'clean', 'dropped', 'error']), at: PUBLISHED + pick([-100, -1, 1]) * DAY }));
+      const rows = [];
+      let last = 0;
+      for (let n = 0; n < 6; n++) {
+        rows.push(row());
+        const { packages } = summarize(rows, events, period);
+        assert.ok(packages.total >= last, `${last} -> ${packages.total}\n${JSON.stringify({ rows, events })}`);
+        assert.equal(packages.total, RESULTS.reduce((s, r) => s + packages[r], 0));
+        last = packages.total;
+      }
+    }
+  });
+
+  test('SUMMARY: 0.0.0 and what comes before it are not above 0', () => {
+    const result = (versionRange, version, outcome = 'suspect') => { const a = one(advisory('p', { versionRange }), suspect('p', { version, outcome })); return a.reason || a.result; };
+    for (const version of ['0.0.0', '0.0.0-abc', '0.0.0.dev1', '0.0.0+b']) {
+      for (const range of ['> 0', '> 0.0.0']) assert.deepEqual([result(range, version), result(range, version, 'clean')], ['versionRange', 'versionUncertain'], range + version);
+      assert.deepEqual([result(`= ${version}`, version), result('>= 0', version)], ['suspectBefore', 'suspectBefore']);
+    }
+    assert.deepEqual([result('>= 0.0.0', '0.0.0'), result('>= 0.0.0', '0.0.0-abc')], ['suspectBefore', 'versionRange']);
+    for (const version of ['0.0.1', '0.1.0', '1.0.0', '0.0.1-abc']) assert.deepEqual([result('> 0.0.0', version), result('> 0', version, 'clean')], ['suspectBefore', 'scannedClean'], version);
+  });
+
+  test('SUMMARY: in doubt, a version is not a miss, whatever else was recorded', () => {
+    for (const [range, version] of [['?', '1.0.0'], ['> 0', '0.0.0']]) {
+      for (const outcome of ['error', 'dropped', 'spilled']) {
+        const found = [suspect('p', { version, outcome: 'clean' }), suspect('p', { version: '', outcome })];
+        assert.equal(one(advisory('p', { versionRange: range }), found).result, 'versionUncertain', `${range} ${outcome}`);
+      }
+    }
+  });
+
+  test('SUMMARY: a package given up before its version was read is given up', () => {
+    const r = (outcome, range = '= 1.0.0', ...more) => one(advisory('p', { versionRange: range }), [suspect('p', { version: '', alert: undefined, outcome }), ...more]).result;
+    for (const range of ['= 1.0.0', '*', '?']) assert.deepEqual([r('dropped', range), r('spilled', range), r('error', range)], ['abandoned', 'waiting', 'noVerdict'], range);
+    const scanned = version => suspect('p', { version, outcome: 'clean' });
+    assert.deepEqual([r('dropped', '= 1.0.0', scanned('2.0.0')), r('dropped', '= 1.0.0', scanned('1.0.0'))], ['abandoned', 'scannedClean']);
   });
 
   test('SUMMARY: a package whose only advisories are withdrawn or without a date is reported apart', () => {
@@ -166,9 +225,8 @@ async function runCoverageSummaryTests() {
 
   test('SUMMARY: a version that is not known is never taken for the one of the advisory', () => {
     const r = (a, e) => { const s = summarize([a], [e]); return [s.versions.total, s.attacks[0].result]; };
-    assert.deepEqual(r(advisory('p'), suspect('p', { version: undefined, outcome: 'dropped' })), [1, 'noVerdict']);
-    assert.deepEqual(r(advisory('p', { versionRange: '*' }), suspect('p', { version: undefined, outcome: 'dropped' })), [1, 'abandoned']);
-    assert.deepEqual(r(advisory('p', { versionRange: '>= 2.0.0, < 2.0.2' }), suspect('p', { outcome: 'clean' })), [1, 'noVerdict']);
+    assert.deepEqual(r(advisory('p'), suspect('p', { version: undefined, outcome: 'clean' })), [1, 'noVerdict']);
+    assert.deepEqual(r(advisory('p', { versionRange: '>= 2.0.0, < 2.0.2' }), suspect('p', { outcome: 'clean' })), [1, 'versionUncertain']);
     const unknown = suspect('p', { version: undefined, at: PUBLISHED - 5 * DAY });
     assert.equal(one(advisory('p'), [unknown, suspect('p', { at: PUBLISHED + DAY })]).result, 'suspectAfter');
     assert.equal(one(advisory('p'), [unknown, suspect('p')]).leadHours, 24);
@@ -176,13 +234,12 @@ async function runCoverageSummaryTests() {
     assert.equal(one(advisory('p', { versionRange: '*' }), unknown).result, 'noVerdict');
   });
 
-  test('SUMMARY: an older advisory that does not date the version neither hides it nor gives a lead', () => {
+  test('SUMMARY: an older advisory that does not date the version never gives a lead', () => {
     const period = { since: PUBLISHED - DAY, until: PUBLISHED + DAY };
     for (const older of [{ versionRange: '?' }, { versionRange: '>= 0.1.0, < 3.0.0' }, { doubt: 'noReliableDate' }]) {
       const rows = [advisory('p', { published_at: iso(PUBLISHED - 90 * DAY), ...older }), advisory('p')];
       const result = at => one(rows, suspect('p', { at }), period).result;
       assert.deepEqual([PUBLISHED - 91 * DAY, PUBLISHED - DAY, PUBLISHED].map(result), ['suspectBefore', 'suspectUncertain', 'suspectAfter']);
-      assert.equal(summarize([rows[0], advisory('p', { published_at: iso(PUBLISHED - 2 * DAY) })], [], period).packages.total, 0);
     }
   });
 
@@ -226,9 +283,15 @@ async function runCoverageSummaryTests() {
 
   test('OSV: a range without a list of versions is not decided, and not lost', () => {
     const ranges = (...events) => readRows([osv('MAL-1', 'p', { versions: [], ranges: [{ type: 'SEMVER', events }], origins: [origin([], PUBLISHED)] })]).rows.map(r => r.versionRange);
-    for (const events of [[{ introduced: '1.2.3' }, { fixed: '1.2.5' }], [{ introduced: '0' }, { fixed: '1.2.5' }], [{ introduced: '1.2.3' }], [{ fixed: '1.2.5' }, { introduced: '0' }]]) assert.deepEqual(ranges(...events), ['?']);
+    for (const events of [[{ introduced: '1.2.3' }, { fixed: '1.2.5' }], [{ introduced: '0' }, { fixed: '1.2.5' }], [{ introduced: '1.2.3' }], [{ introduced: '0.0.0' }], [{ fixed: '1.2.5' }, { introduced: '0' }]]) assert.deepEqual(ranges(...events), ['?']);
     assert.deepEqual(ranges({ introduced: '1.0.0' }, { last_affected: '1.0.0' }, { introduced: '2.0.0' }, { last_affected: '2.0.0' }), ['= 1.0.0', '= 2.0.0']);
     assert.equal(one(readRows([osv('MAL-1', 'p', { versions: [], ranges: [{ events: [{ introduced: '1.2.3' }] }] })]).rows, suspect('p')).result, 'suspectUncertain');
+  });
+
+  test('OSV: listed versions with an open range from 0.0.0 leave the others in doubt', () => {
+    const { rows } = readRows([osv('MAL-1', 'p', { ranges: [{ type: 'SEMVER', events: [{ introduced: '0.0.0' }] }] })]);
+    assert.deepEqual(rows.map(r => r.versionRange), ['= 1.0.0', '?']);
+    assert.equal(summarize(rows, [suspect('p', { version: '1.0.1', outcome: 'clean' })]).versions.versionUncertain, 1);
   });
 
   test('OSV: the sources of one publication are recorded within the hour', () => {
@@ -301,13 +364,13 @@ async function runCoverageSummaryTests() {
   }));
 
   // The whole calculation, on files, with the lists given by the test.
-  const run = async (dir, { github = [], osvRows = {}, args = {}, freeGb = 5 } = {}) => {
+  const run = async (dir, { github = [], truncated = '', osvRows = {}, args = {}, freeGb = 5 } = {}) => {
     const said = [], log = console.log, error = console.error, statfs = fs.statfsSync;
     fs.statfsSync = () => ({ bavail: freeGb * 1024, bsize: 1024 ** 2 }); // not the disk of this machine
     console.log = (...a) => said.push(a.join(' ')); console.error = console.log;
     try {
       const code = await runSummary({ dataDir: dir, archiveDir: path.join(dir, 'archive'), historyDir: path.join(dir, 'scan-history'), ledgerFile: path.join(dir, 'ledger.jsonl'),
-        fetchAll: async eco => github.filter(a => a.ecosystem === eco),
+        fetchAll: async eco => Object.assign(github.filter(a => a.ecosystem === eco), { truncated: eco === truncated }),
         fetchOsv: async (eco, file) => { if (osvRows[eco] instanceof Error) throw osvRows[eco]; zipOf(file, osvRows[eco]); },
         args: { json: false, since: PUBLISHED - DAY, until: PUBLISHED + DAY, maxPages: 30, ...args } });
       let report = null;
@@ -333,11 +396,20 @@ async function runCoverageSummaryTests() {
     assert.deepEqual([name, leadHours, alertDecided, from], ['npm/caught', 48, 'no', 'rules']);
     assert.match(text, /classified suspect before the advisory/i);
     assert.match(text, /alert decided/i);
+    assert.match(text, /0 already named before/);
     assert.doesNotMatch(text, /could not be read/);
     assert.match(text, /does not say whether a message was sent/i);
     assert.doesNotMatch(text, /could not be read|no alert line/i);
     assert.deepEqual(fs.readdirSync(dir).filter(f => /osv/i.test(f)), []);
     assert.doesNotMatch(text, /caught|missed\b.*npm\//);
+  }));
+
+  await asyncTest('SUMMARY: a GitHub list that was not read to its end is said', () => withDir(async dir => {
+    fill(dir);
+    const github = [advisory('other', { published_at: iso(PUBLISHED - 2 * DAY) })];
+    const text = async truncated => { const r = await run(dir, { github, truncated, osvRows: LISTS }); assert.equal(r.code, 0, r.text); return r.text; };
+    assert.match(await text('npm'), /not every GitHub advisory was read/i);
+    assert.doesNotMatch(await text(''), /not every GitHub advisory/i);
   }));
 
   await asyncTest('SUMMARY: nothing is downloaded without 5 GB free', () => withDir(async dir => {
@@ -363,11 +435,12 @@ async function runCoverageSummaryTests() {
   }));
 
   // An older OSV advisory about a package that only GitHub names in the period.
-  await asyncTest('SUMMARY: the date before the period is found in the other source', () => withDir(async dir => {
+  await asyncTest('SUMMARY: the date comes from the other source, even before the period', () => withDir(async dir => {
     fill(dir);
     const old = osv('MAL-1', 'caught', { published: iso(PUBLISHED - 30 * DAY), modified: iso(PUBLISHED - 30 * DAY) });
     const { report } = await run(dir, { github: [advisory('caught', { updated_at: iso(PUBLISHED) })], osvRows: { ...LISTS, npm: [old, LISTS.npm[1]] } });
-    assert.equal(report.attacks.some(a => a.package === 'npm/caught'), false);
+    const { result, publishedAt } = report.attacks.find(a => a.package === 'npm/caught');
+    assert.deepEqual([result, publishedAt], ['suspectAfter', iso(PUBLISHED - 30 * DAY)]);
   }));
 
   await asyncTest('SUMMARY: an archive record says which rules found the version', () => withDir(async dir => {
@@ -394,8 +467,7 @@ async function runCoverageSummaryTests() {
     assert.equal((await run(dir, { osvRows: LISTS })).code, 1); // no scan data
     fill(dir);
     fs.writeFileSync(path.join(dir, 'coverage-summary.json'), '{"last":true}');
-    const cut = Object.assign([advisory('p')], { truncated: true });
-    for (const lists of [{ osvRows: { ...LISTS, pypi: new Error('HTTP 503') } }, { osvRows: LISTS, github: { filter: () => cut } }]) {
+    for (const lists of [{ osvRows: { ...LISTS, pypi: new Error('HTTP 503') } }, { osvRows: LISTS, github: [advisory('p')], truncated: 'npm' }]) {
       const { code, report, text } = await run(dir, lists);
       assert.deepEqual([code, report], [1, { last: true }]);
       assert.match(text, /no summary/i);
