@@ -59,6 +59,11 @@ async function runCoverageSummaryTests() {
     assert.equal(r.medianLeadHours, 3);
   });
 
+  test('SUMMARY: the median lead is between the two middle ones when their number is even', () => {
+    const median = (...hours) => summarize(hours.map((h, i) => advisory(`p${i}`)), hours.map((h, i) => suspect(`p${i}`, { at: PUBLISHED - h * HOUR }))).medianLeadHours;
+    assert.deepEqual([median(3, 1), median(10, 1, 2, 4), median(9, 1, 2), median(5), median(), median(0.01, 0.02)], [2, 3, 2, 5, null, 0.02]);
+  });
+
   test('SUMMARY: the oldest advisory gives the date', () => {
     const later = advisory('p', { published_at: iso(PUBLISHED + 5 * DAY) });
     const at = PUBLISHED + DAY;
@@ -291,6 +296,8 @@ async function runCoverageSummaryTests() {
   test('OSV: listed versions with an open range from 0.0.0 leave the others in doubt', () => {
     const { rows } = readRows([osv('MAL-1', 'p', { ranges: [{ type: 'SEMVER', events: [{ introduced: '0.0.0' }] }] })]);
     assert.deepEqual(rows.map(r => r.versionRange), ['= 1.0.0', '?']);
+    const zero = readRows([osv('MAL-1', 'p', { versions: ['0.0.0'], ranges: [{ type: 'SEMVER', events: [{ introduced: '0.0.0' }] }] })]).rows;
+    assert.deepEqual(zero.map(r => r.versionRange), ['= 0.0.0', '?'], 'even when 0.0.0 is listed');
     assert.equal(summarize(rows, [suspect('p', { version: '1.0.1', outcome: 'clean' })]).versions.versionUncertain, 1);
   });
 
@@ -309,6 +316,125 @@ async function runCoverageSummaryTests() {
     const old = osv('MAL-1', 'p', { published: iso(PUBLISHED - 90 * DAY), versions: ['0.9.0', '1.0.0'], origins: [origin(['0.9.0'], PUBLISHED - 90 * DAY), origin(['1.0.0'], PUBLISHED)] });
     const r = summarize(readRows([old]).rows, [suspect('p')], { since: PUBLISHED - DAY, until: PUBLISHED + DAY });
     assert.deepEqual([r.versions.total, r.attacks[0].version, r.attacks[0].result, r.attacks[0].reason], [1, '1.0.0', 'suspectUncertain', 'versionAddedLater']);
+  });
+
+  test('OSV: a range that an old advisory gained in the period is counted, apart', () => {
+    const OLD = PUBLISHED - 90 * DAY, period = { since: PUBLISHED - DAY, until: PUBLISHED + DAY };
+    const read = (events, listed, known) => readRows([osv('MAL-1', 'p', { published: iso(OLD), versions: listed, ranges: [{ type: 'SEMVER', events }],
+      origins: [origin(known, OLD), origin(listed.filter(v => !known.includes(v)), PUBLISHED, { ranges: [{ type: 'SEMVER', events }] })] })]).rows;
+    for (const events of [[{ introduced: '0.0.0' }], [{ introduced: '2.0.0' }, { fixed: '2.1.0' }], [{ introduced: '2.0.0' }], [{ introduced: '2.0.0' }, { last_affected: '2.0.5' }], [{ introduced: '0' }, { fixed: '2.1.0' }]]) {
+      const what = JSON.stringify(events), rows = read(events, ['1.0.0'], ['1.0.0']);
+      assert.deepEqual(rows.map(r => [r.versionRange, r.doubt, r.named_at]), [['= 1.0.0', null, undefined], ['?', 'versionAddedLater', PUBLISHED]], what);
+      const total = more => summarize(rows, more, period).packages;
+      assert.deepEqual([total([]).total, total([]).noTrace, total([suspect('p', { version: '2.0.1', outcome: 'clean' })]).versionUncertain], [1, 1, 1], what);
+      assert.equal(summarize(rows, [suspect('p', { version: '2.0.1' })], period).attacks[0].reason, 'versionRange', what);
+      assert.equal(summarize(rows, [], { since: OLD, until: OLD + DAY }).packages.total, 1, `${what}: the period of the advisory`);
+    }
+    // The range of the listed versions, named with them, leaves no other in doubt. Named later, it does.
+    const closed = [{ introduced: '1.0.0' }, { fixed: '1.0.2' }];
+    assert.deepEqual(read(closed, ['0.9.0', '1.0.0', '1.0.1'], ['0.9.0']).map(r => r.versionRange), ['= 0.9.0', '= 1.0.0', '= 1.0.1']);
+    assert.deepEqual(read(closed, ['1.0.0'], ['1.0.0']).map(r => r.versionRange), ['= 1.0.0', '?']);
+  });
+
+  test('OSV: an advisory is counted when it was published, even if a later source is the first to name what it covers', () => {
+    const range = [{ introduced: '2.0.0' }, { fixed: '2.1.0' }], ranges = [{ type: 'SEMVER', events: range }], recent = { since: PUBLISHED - DAY, until: PUBLISHED + DAY };
+    const total = (more, period) => summarize(readRows([osv('MAL-1', 'p', { versions: [], ...more })]).rows, [], period).packages.total;
+    const late = origin([], PUBLISHED + 20 * DAY, { ranges }), others = [origin([], PUBLISHED), origin([], PUBLISHED, { ranges: [{ events: [{ introduced: '2.0.0' }, { last_affected: '2.0.9' }] }] })];
+    for (const first of others) {
+      assert.deepEqual([[first], [first, late], [first, { ...late, modified_time: undefined }]].map(origins => total({ ranges, origins }, recent)), [1, 1, 1], JSON.stringify(first));
+      assert.equal(total({ ranges, origins: [first, late] }, { since: PUBLISHED + 19 * DAY, until: PUBLISHED + 21 * DAY }), 1, 'and when the range was added');
+    }
+    assert.equal(total({ versions: ['1.0.0'], origins: [origin([], PUBLISHED), origin(['1.0.0'], PUBLISHED + 20 * DAY)] }, recent), 1, 'the same for a version');
+  });
+
+  test('OSV: a range that repeats the listed versions says nothing new', () => {
+    const OLD = PUBLISHED - 90 * DAY, ranges = (...events) => [{ type: 'SEMVER', events }];
+    const names = (versions, events, at, more = []) => readRows([osv('MAL-1', 'p', { published: iso(OLD), versions, ranges: ranges(...events), origins: [origin(versions, OLD), origin([], at, { ranges: ranges(...events) }), ...more] })], { since: OLD }).rows.map(r => r.versionRange);
+    const both = ['1.0.0', '1.0.1'];
+    assert.deepEqual(names(both, [{ introduced: '1.0.0' }, { last_affected: '1.0.1' }], PUBLISHED), ['= 1.0.0', '= 1.0.1']);
+    // What is between a listed version and one that is not is not known, nor is what follows an open range.
+    for (const events of [[{ introduced: '1.0.0' }, { last_affected: '1.0.2' }], [{ introduced: '1.0.0' }, { fixed: '1.0.2' }], [{ introduced: '1.0.0' }], [{ introduced: '0' }, { fixed: '1.0.2' }]]) {
+      assert.deepEqual(names(both, events, PUBLISHED), ['= 1.0.0', '= 1.0.1', '?'], JSON.stringify(events));
+      // Named with the versions, or just after.
+      for (const at of [OLD, OLD + 5 * 60e3, OLD + HOUR]) assert.deepEqual(names(both, events, at), ['= 1.0.0', '= 1.0.1'], JSON.stringify(events));
+    }
+    // A range that no source names has no date: it only sums up the listed versions.
+    const alone = readRows([osv('MAL-1', 'p', { published: iso(OLD), versions: both, ranges: ranges({ introduced: '1.0.0' }), origins: [origin(both, OLD + 8 * DAY)] })], { since: OLD }).rows;
+    assert.deepEqual(alone.map(r => r.versionRange), ['= 1.0.0', '= 1.0.1']);
+    // An advisory about every version gains nothing with a range.
+    const whole = readRows([osv('MAL-1', 'p', { published: iso(OLD), versions: [], ranges: [...ALL, ...ranges({ introduced: '2.0.0' }, { fixed: '2.1.0' })], origins: [origin([], OLD, { ranges: ALL }), origin([], PUBLISHED, { ranges: ranges({ introduced: '2.0.0' }, { fixed: '2.1.0' }) })] })], { since: OLD }).rows;
+    assert.deepEqual(whole.map(r => [r.versionRange, r.named_at]), [['*', undefined]]);
+    // Even when the advisory was then restricted to that range.
+    const restricted = readRows([osv('MAL-1', 'p', { published: iso(OLD), versions: [], ranges: ranges({ introduced: '2.0.0' }, { fixed: '2.1.0' }), origins: [origin([], OLD, { ranges: ALL }), origin([], PUBLISHED, { ranges: ranges({ introduced: '2.0.0' }, { fixed: '2.1.0' }) })] })], { since: OLD }).rows;
+    assert.deepEqual(restricted.map(r => [r.versionRange, r.named_at]), [['?', undefined]]);
+  });
+
+  test('OSV: a range from 0 that comes with its versions does not hide a miss', () => {
+    const range = [{ type: 'SEMVER', events: [{ introduced: '0' }, { fixed: '2.1.0' }] }], versions = ['1.0.0', '2.0.0'];
+    const { rows } = readRows([osv('MAL-1', 'p', { versions, ranges: range, origins: [origin(versions, PUBLISHED, { ranges: range })] })]);
+    const r = summarize(rows, [suspect('p', { outcome: 'clean' }), suspect('p', { version: '3.0.0' })]);
+    assert.deepEqual([r.attacks[0].result, r.versions.total], ['scannedClean', 2]);
+  });
+
+  test('OSV: a range that an old advisory gained later does not make the date of another advisory older', () => {
+    const events = [{ introduced: '2.0.0' }, { fixed: '2.1.0' }], ranges = [{ type: 'SEMVER', events }], OLD = PUBLISHED - 90 * DAY;
+    const read = at => readRows([osv('MAL-1', 'p', { published: iso(OLD), ranges, origins: [origin(['1.0.0'], OLD), origin([], at, { ranges })] }), osv('MAL-2', 'p', { versions: ['3.0.0'], origins: [origin(['3.0.0'], PUBLISHED)] })]).rows;
+    const lead = at => { const a = summarize(read(at), [suspect('p', { version: '3.0.0' })], { since: PUBLISHED - DAY, until: PUBLISHED + DAY }).attacks[0]; return [a.result, a.reason, a.leadHours]; };
+    assert.deepEqual(lead(PUBLISHED), ['suspectBefore', undefined, 24]);
+    // Named before the suspect, the range may be about it.
+    assert.deepEqual(lead(PUBLISHED - 3 * DAY), ['suspectUncertain', 'versionRange', undefined]);
+  });
+
+  test('OSV: the total never goes down when an advisory gains a source or a range', () => {
+    let seed = 1;
+    const pick = list => list[(seed = seed * 48271 % 2147483647) % list.length];
+    const RANGES = [[{ introduced: '0' }], [{ introduced: '0.0.0' }], [{ introduced: '0' }, { fixed: '1.5.0' }], [{ introduced: '1.0.0' }, { fixed: '1.5.0' }], [{ introduced: '2.0.0' }, { fixed: '2.1.0' }],
+      [{ introduced: '2.0.0' }], [{ introduced: '2.0.0' }, { last_affected: '2.0.0' }], [{ introduced: '1.0.0' }, { fixed: '1.5.0' }, { introduced: '2.0.0' }]];
+    const recent = { since: PUBLISHED - DAY, until: PUBLISHED + DAY }, periods = [{}, recent, { since: PUBLISHED - 90 * DAY, until: PUBLISHED - 30 * DAY }];
+    const source = (versions, at, range) => origin(versions, at, range && { ranges: [{ type: 'SEMVER', events: range }] });
+    // Never named before, unless a source names every version. A first source without its date, or edited since, does not say it.
+    const news = [source(['7.0.0'], PUBLISHED), source([], PUBLISHED, [{ introduced: '7.0.0' }, { fixed: '7.1.0' }]), source(['1.0.0'], PUBLISHED, [{ introduced: '7.0.0' }])];
+    const advisories = [], checks = [];
+    const add = (published, sources, alone) => {
+      const name = `p${advisories.length}`;
+      advisories.push(osv(`MAL-${name}`, name, { published: iso(published), versions: [...new Set([...alone.versions, ...sources.flatMap(s => s.versions)])], ranges: [...alone.ranges, ...sources.flatMap(s => s.ranges || [])], origins: sources }));
+      return name;
+    };
+    for (let i = 0; i < 600; i++) {
+      const published = PUBLISHED - pick([0, 40, 80]) * DAY, sources = [], steps = [], gains = [];
+      // What no source names, and a source without a date.
+      const alone = { versions: pick([[], [], ['1.0.0']]), ranges: pick([[], [], [{ type: 'SEMVER', events: pick(RANGES) }]]) };
+      let at = published;
+      for (let n = 0; n < 5; n++) {
+        at += pick([0, 0.5 * HOUR, 2 * HOUR, DAY, 20 * DAY, 40 * DAY, 40 * DAY]); // added after the others
+        const versions = pick([[], ['1.0.0'], ['2.0.0'], ['1.0.0', '2.0.0']]);
+        sources.push(source(versions, at, versions.length ? pick([null, ...RANGES]) : pick(RANGES)));
+        if (!pick([1, 1, 1, 0])) delete sources.at(-1).modified_time;
+        steps.push(add(published, sources, alone));
+        const every = [alone, ...sources].some(s => s.ranges?.some(r => r.events.length === 1 && r.events[0].introduced === '0'));
+        const dated = sources.every(s => s.modified_time) && (published === PUBLISHED || Date.parse(sources[0].modified_time) < PUBLISHED - HOUR);
+        if (at <= PUBLISHED && !every && dated) gains.push(...news.map(more => add(published, [...sources, more], alone)));
+      }
+      const events = Array.from({ length: i % 3 }, () => ({ version: pick(['0.0.0', '1.0.0', '2.0.1', '3.0.0', '']), outcome: pick(['suspect', 'clean', 'dropped']), at: PUBLISHED + pick([-100, -1, 1]) * DAY }));
+      checks.push({ steps, gains, events });
+    }
+    const rows = new Map(advisories.map(a => [a.affected[0].package.name, []]));
+    for (const r of readRows(advisories, { since: -Infinity }).rows) rows.get(r.name).push(r);
+    const total = (name, events, period) => summarize(rows.get(name), events.map(e => suspect(name, e)), period).packages.total;
+    const of = name => JSON.stringify(advisories[Number(name.slice(1))]);
+    let grew = 0;
+    for (const { steps, gains, events } of checks) {
+      for (const period of periods) {
+        steps.reduce((last, name) => {
+          const now = total(name, events, period);
+          assert.ok(now >= last, `${last} -> ${now} ${JSON.stringify(period)} ${of(name)}`);
+          if (last === 0 && now && name !== steps[0]) grew++;
+          return now;
+        }, 0);
+      }
+      for (const name of gains) assert.equal(total(name, events, recent), 1, of(name));
+    }
+    assert.ok(grew > 20 && checks.some(c => c.gains.length), `${grew} totals that grow`);
   });
 
   test('OSV: an older advisory is read when the package is in the period', () => {

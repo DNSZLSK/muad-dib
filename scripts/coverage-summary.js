@@ -64,7 +64,8 @@ const classOfScan = e => e.outcome === 'dropped' ? 'abandoned' : classOfEvent({ 
  * does name it. `events`: everything recorded about the package.
  */
 function assess(rows, version, certain, events) {
-  const oldest = list => Math.min(...list.map(r => timeOf(r.published_at)));
+  // A range that may name the version cannot have done it before it was added to its advisory.
+  const oldest = list => Math.min(...list.map(r => r.doubt === 'versionRange' ? namedAt(r) : timeOf(r.published_at)));
   const published = oldest(rows), sure = oldest(rows.filter(r => !r.doubt)); // Infinity without a sure date
   // The line and the archive record are written before the review that can clear the scan.
   const cleared = events.filter(e => e.outcome === 'llm_benign' && e.version === version);
@@ -127,7 +128,7 @@ function summarize(advisories, events, { since = -Infinity, until = Infinity } =
   }
   const of = result => attacks.filter(a => a.result === result), leads = of('suspectBefore').map(a => a.leadHours).sort((a, b) => a - b);
   const facts = list => ({ origin: count(list, 'origin'), alertDecided: count(list, 'alertDecided') });
-  return { alreadyNamed, packages: byResult(attacks), versions: byResult(versions), medianLeadHours: leads.length ? leads[leads.length >> 1] : null,
+  return { alreadyNamed, packages: byResult(attacks), versions: byResult(versions), medianLeadHours: leads.length ? Math.round((leads[(leads.length - 1) >> 1] + leads[leads.length >> 1]) * 50) / 100 : null,
     before: facts(of('suspectBefore')), after: facts(of('suspectAfter')), uncertain: count(of('suspectUncertain'), 'reason'),
     // Packages without any other advisory.
     excluded: Object.fromEntries(Object.entries(excluded).map(([why, keys]) => [why, [...keys].filter(k => !byPackage.has(k)).length])), attacks };
