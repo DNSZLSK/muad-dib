@@ -680,6 +680,7 @@ if (command === 'version' || command === '--version' || command === '-v') {
   console.log(`    confirmed by the sandbox:     ${c.sandbox.confirmed}`);
   console.log(`    not confirmed by the sandbox: ${c.sandbox.unconfirmed}`);
   console.log(`    sandbox without a verdict:    ${c.sandbox.inconclusive}`);
+  if (c.quiet) console.log(`  Suspect, silent:    ${c.quiet} (second pass on PyPI, never alerted)`);
   console.log(`  Errors:             ${c.errors}`);
   if (c.unclassified) console.log(`  Not classified:     ${c.unclassified} (counted by an older version)`);
   console.log(`  FP rate:            ${globalFpRate}`);

@@ -462,6 +462,56 @@ async function runTarballArchiveTests() {
     });
   });
 
+  // The quiet PyPI archives (pypi-wide.js) next to an npm release with the same name and version.
+  const FILE = require.resolve('../../src/monitor/tarball-archive.js'), download = require('../../src/shared/download.js');
+  const quietBench = async fn => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'archive-quiet-')), before = require.cache[FILE], real = download.downloadToFile;
+    const env = { MUADDIB_ARCHIVE_DIR: process.env.MUADDIB_ARCHIVE_DIR };
+    process.env.MUADDIB_ARCHIVE_DIR = root;
+    download.downloadToFile = async (url, dest) => fs.writeFileSync(dest, 'bytes of ' + url);
+    delete require.cache[FILE];
+    try { return await fn(require(FILE), root); } finally {
+      download.downloadToFile = real;
+      if (before) require.cache[FILE] = before; else delete require.cache[FILE];
+      if (env.MUADDIB_ARCHIVE_DIR === undefined) delete process.env.MUADDIB_ARCHIVE_DIR; else process.env.MUADDIB_ARCHIVE_DIR = env.MUADDIB_ARCHIVE_DIR;
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  };
+  const NPM = { ecosystem: 'npm', rulesTriggered: ['A'] }, SILENT = { ecosystem: 'pypi', quiet: true, rulesTriggered: ['B'] };
+
+  await asyncTest('quiet archives: a PyPI and an npm release of the same name and version are both kept, in any order, the npm one where it was', async () => {
+    for (const score of [50, 5]) for (const npmFirst of [true, false]) await quietBench((m, root) => withFreeSpace(AMPLE, async () => {
+      const keep = [() => m.archiveSuspectTarball('demo', '1.0.0', 'https://npm/demo', { ...NPM, score }), () => m.archiveSuspectTarball('demo', '1.0.0', 'https://pypi/demo', { ...SILENT, score })];
+      for (const f of npmFirst ? keep : keep.reverse()) assert(await f() === true, `one of the two is not kept (score ${score}, npm first: ${npmFirst})`);
+      const day = m.getArchiveDateString(), dir = path.join(root, day), files = fs.readdirSync(dir).sort();
+      const ends = score === 50 ? ['.json', '.tgz'] : ['.json'];
+      assert(files.join() === [...ends.map(e => 'demo-1.0.0' + e), ...ends.map(e => 'pypi-quiet@demo-1.0.0' + e)].join(), files.join());
+      for (const [f, eco] of [['demo-1.0.0', 'npm'], ['pypi-quiet@demo-1.0.0', 'pypi']]) {
+        const card = JSON.parse(fs.readFileSync(path.join(dir, f + '.json'), 'utf8'));
+        assert(card.ecosystem === eco && !!card.quiet === (eco === 'pypi') && card.package === 'demo', JSON.stringify(card));
+        if (score === 50) assert(fs.readFileSync(path.join(dir, f + '.tgz'), 'utf8') === `bytes of https://${eco}/demo` && card.tarball_sha256 === m.sha256File(path.join(dir, f + '.tgz')), 'the bytes of the other one');
+      }
+      if (score === 50) assert(m.findArchivedTarball('demo', '1.0.0', [Date.now()]) === path.join(dir, 'demo-1.0.0.tgz'), 'the npm sandbox gets the PyPI archive');
+    }));
+  });
+
+  await asyncTest('quiet archives: no npm name leads to the name of a quiet one', async () => {
+    const { sanitizeForFilename } = require('../../src/monitor/tarball-archive.js');
+    for (const name of ['pypi-quiet@demo', '@pypi-quiet/demo', '@pypi-quiet@demo']) assert(!sanitizeForFilename(name).includes('@'), sanitizeForFilename(name));
+  });
+
+  await asyncTest('quiet archives: an old day with a quiet archive alone waits for its copy, then goes away', async () => {
+    await quietBench((m, root) => withFreeSpace(AMPLE, async () => {
+      await m.archiveSuspectTarball('demo', '1.0.0', 'https://pypi/demo', { ...SILENT, score: 50 });
+      const old = m.getArchiveDateString(new Date(Date.now() - 9 * 86400000)), dir = path.join(root, old);
+      fs.renameSync(path.join(root, m.getArchiveDateString()), dir);
+      const first = m.cleanupOldArchives(7);
+      assert(fs.existsSync(path.join(dir, 'pypi-quiet@demo-1.0.0.tgz')) && first.retainedUnpulled === 1, 'deleted before it was copied');
+      fs.writeFileSync(path.join(dir, '.pulled'), '');
+      assert(m.cleanupOldArchives(7).purged === 1 && !fs.existsSync(dir), 'kept after its copy');
+    }));
+  });
+
   test('cleanupOldArchives: un-pulled past the HARD ceiling IS dropped (bounded disk)', () => {
     withArchive((tmp, mod) => {
       process.env.MUADDIB_ARCHIVE_MAX_RETENTION_DAYS = '30';

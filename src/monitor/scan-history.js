@@ -28,6 +28,8 @@
 //   s  one finished scan                e  a version given up after too many interruptions
 //      alert: 1 or 0, the decision to alert on a suspect
 //      why: reason to alert (release-change.js), alone: 1 when nothing else would have sent it,
+//      out suspect_quiet: found by the second pass on a PyPI package only (pypi-wide.js), never an alert; `score` is the one
+//      of the first pass, ws: of the second one, would: 1 when it would have alerted; wide: why it was not done
 //      cmp: why the release could not be compared
 //   d  what a sandbox decided after the scan of that version: alert 1 or 0 (late-decision.js)
 //   m  one minute: arrivals, versions given up or refused, and per lane the unfinished versions
@@ -38,6 +40,7 @@ const fs = require('fs');
 const path = require('path');
 const { AsyncLocalStorage } = require('async_hooks');
 const { LATE_DECISION } = require('./late-decision');
+const { WIDE_NOT_DONE } = require('./scan-buckets.js');
 
 const MB = 1024 * 1024;
 const LIMITS = { keepDays: 30, dayBytes: 100 * MB, totalBytes: 1024 * MB, minFreeBytes: 5 * 1024 * MB,
@@ -74,7 +77,7 @@ let noteFailures = 0;
 let active = null;
 
 const UNCHECKED = 'release_change:';
-const uncheckedChange = notDone => Array.isArray(notDone) ? notDone.find(n => String(n).startsWith(UNCHECKED))?.slice(UNCHECKED.length) : undefined;
+const reasonAfter = (notDone, prefix) => Array.isArray(notDone) ? notDone.find(n => String(n).startsWith(prefix))?.slice(prefix.length) : undefined;
 
 /** Called for every scan ledger entry: keeps the last outcome of the version being scanned. Never throws. */
 function note(entry, outcome) {
@@ -85,7 +88,8 @@ function note(entry, outcome) {
     // Sibling versions can be recorded during the scan of another one.
     if (entry.version && entry.version !== scan.item.version) return;
     scan.verdict = { outcome, score: entry.score, inconclusive: entry.analysisStatus === 'INCONCLUSIVE',
-      alert: entry.alert, why: entry.alertReason, alone: entry.alertAlone, unchecked: uncheckedChange(entry.notDone) };
+      alert: entry.alert, why: entry.alertReason, alone: entry.alertAlone, unchecked: reasonAfter(entry.notDone, UNCHECKED),
+      wide: entry.wide, wideNotDone: reasonAfter(entry.notDone, WIDE_NOT_DONE) };
   } catch { noteFailures++; }
 }
 
@@ -151,6 +155,7 @@ function createScanHistory({ dir, pending = () => {}, ordered = true, now = Date
       out: result?.outcome || (failed ? 'error' : null), score: time(result?.score),
       ...(typeof result?.alert === 'boolean' && { alert: Number(result.alert) }),
       ...(result?.inconclusive && { inc: 1 }), ...(result?.why && { why: result.why }), ...(result?.alone && { alone: 1 }),
+      ...(result?.wide && { ws: time(result.wide.score), ...(result.wide.wouldAlert && { would: 1 }) }), ...(result?.wideNotDone && { wide: result.wideNotDone }),
       ...(result?.unchecked && { cmp: result.unchecked }), ...(direct && { direct: 1 }), ...(failed && { err: 1 }) });
   }
 
