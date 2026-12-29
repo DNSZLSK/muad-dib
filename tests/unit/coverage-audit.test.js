@@ -245,6 +245,21 @@ async function runCoverageAuditTests() {
     assert.equal((await audit(dir, cut(ROWS.npm), { all: true })).code, 1);
   }));
 
+  test('COVERAGE: 0.0.0 is not known to be above 0', () => {
+    for (const version of ['0.0.0', '0.0.0-abc']) {
+      assert.equal(classOf([advisory('p', { versionRange: '> 0' })], [event('p', { version })]), 'alertedUncertain');
+      assert.equal(classOf([advisory('p', { versionRange: '>= 0' })], [event('p', { version })]), 'alertedBefore');
+    }
+  });
+
+  test('COVERAGE: a wrong date is refused with its reason', () => {
+    for (const script of ['coverage-audit.js', 'coverage-summary.js']) {
+      const { status, stderr } = spawnSync(process.execPath, [path.join(__dirname, '../../scripts', script), '--since', 'nope'], { encoding: 'utf8' });
+      assert.equal(status, 2, stderr);
+      assert.match(stderr, /^\[coverage-[a-z]+\] no (rate|summary): .*date/);
+    }
+  });
+
   await asyncTest('COVERAGE: without any scan data there is no rate, without a history the ledger is used', () => withDir(async dir => {
     assert.equal((await audit(dir, ROWS)).code, 1);
     fs.writeFileSync(path.join(dir, 'ledger.jsonl'), lines([{ ts: iso(PUBLISHED - DAY), name: 'caught', version: '1.0.0', ecosystem: 'npm', outcome: 'suspect', score: 50, alert: true }]));

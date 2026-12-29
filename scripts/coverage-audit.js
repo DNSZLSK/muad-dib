@@ -59,9 +59,13 @@ const nameOf = (ecosystem, name) => ecosystem === 'pypi' ? name.toLowerCase().re
 const keyOf = (ecosystem, name) => `${ecosystem}/${nameOf(ecosystem, name)}`;
 const timeOf = v => { const t = typeof v === 'string' ? Date.parse(v) : v; return Number.isFinite(t) ? t : null; };
 
+const ZERO = /^[0.]+(?=[a-z+-]|$)/i; // 0.0.0, and what is built on it
+
 /** Is this version in the range of the advisory? null when that cannot be told. */
 function inRange(range, version) {
-  if (range === '*' || /^>=? 0(\.0)*$/.test(range)) return true;
+  if (range === '*' || range === '>= 0') return true;
+  // A pre-release of 0.0.0 comes before it, but the authors of the advisories may well mean it too.
+  if (/^>=? 0(\.0)*$/.test(range)) return ZERO.test(version) && !(range[1] === '=' && /^[0.]+$/.test(version)) ? null : true;
   const exact = /^= ([^\s,]+)$/.exec(range);
   return exact && version ? exact[1] === version : null;
 }
@@ -85,6 +89,19 @@ function classOfEvent(advisory, event) {
   return [WAITING.has(event.outcome) ? 'waiting' : 'noVerdict'];
 }
 
+/** Events by package. Without an ecosystem, the event may be about either package of that name. */
+function groupEvents(events) {
+  const byKey = new Map();
+  for (const e of events) {
+    for (const eco of e.ecosystem ? [e.ecosystem] : ['npm', 'pypi']) {
+      const key = keyOf(eco, e.name);
+      if (!byKey.has(key)) byKey.set(key, []);
+      byKey.get(key).push(e);
+    }
+  }
+  return byKey;
+}
+
 const emptyCounts = () => ({ total: 0, ...Object.fromEntries(CLASSES.map(c => [c, 0])) });
 
 /**
@@ -94,15 +111,7 @@ const emptyCounts = () => ({ total: 0, ...Object.fromEntries(CLASSES.map(c => [c
  *   `alert` is the decision taken by the scan, undefined when it was not recorded
  */
 function classifyCoverage(advisories, events) {
-  const byKey = new Map();
-  for (const e of events) {
-    // Without an ecosystem, the event may be about either package of that name.
-    for (const eco of e.ecosystem ? [e.ecosystem] : ['npm', 'pypi']) {
-      const key = keyOf(eco, e.name);
-      if (!byKey.has(key)) byKey.set(key, []);
-      byKey.get(key).push(e);
-    }
-  }
+  const byKey = groupEvents(events);
   const best = new Map();
   for (const a of advisories) {
     const key = keyOf(a.ecosystem, a.name);
@@ -189,7 +198,7 @@ function readArchive(dir) {
       // Older records have no ecosystem; a scope only exists on npm.
       const ecosystem = r.ecosystem || (r.package.startsWith('@') ? 'npm' : null);
       events.push({ ecosystem, name: r.package, version: r.version, at: timeOf(r.timestamp),
-        outcome: r.capture_reasons && !r.priority ? null : 'suspect', score: r.score, archived: true });
+        outcome: r.capture_reasons && !r.priority ? null : 'suspect', score: r.score, archived: true, rules: r.rules_triggered });
     }
   }
   return events;
@@ -231,26 +240,36 @@ function print(report) {
   console.log('');
 }
 
-/** Without every advisory list, or without scan data, there is no rate and the last report stays. */
-async function runAudit({ dataDir, archiveDir, historyDir, ledgerFile, fetchAll, args }) {
-  const stop = reason => { console.error(`[coverage-audit] no rate: ${reason}. The last report is kept.`); return 1; };
-
+/** Every GitHub advisory, npm and PyPI. `short(since)` names the list that stops before that date. Throws when one cannot be read. */
+async function readAdvisories(fetchAll, maxPages) {
   const rows = [], lists = [];
   for (const eco of ['npm', 'pypi']) {
     try {
-      const list = await fetchAll(eco, { maxPages: args.maxPages });
+      const list = await fetchAll(eco, { maxPages });
       lists.push({ eco, truncated: list.truncated, oldest: Math.min(...list.map(r => timeOf(r.published_at) ?? Infinity)) });
       rows.push(...list);
-    } catch (err) { return stop(`the ${eco} advisories could not be read (${err.message})`); }
+    } catch (err) { throw new Error(`the ${eco} advisories could not be read (${err.message})`, { cause: err }); }
   }
-  const wanted = new Set(rows.map(r => keyOf(r.ecosystem, r.name)));
-  const history = readHistory(historyDir, wanted), ledger = readLedger(ledgerFile, wanted);
-  const covered = history.covered || ledger.covered;
+  return { rows, short: since => lists.find(l => l.truncated && (since === null || !(l.oldest < since)))?.eco };
+}
+
+/** Everything the monitor recorded about the wanted packages. `covered` is null without a history and a ledger. `recordedFrom`: the first scan of either. */
+function readEvents({ dataDir, archiveDir, historyDir, ledgerFile }, wanted) {
+  const history = readHistory(historyDir, wanted), ledger = readLedger(ledgerFile, wanted), covered = history.covered || ledger.covered;
+  return { covered, recordedFrom: Math.min(history.covered?.from ?? Infinity, ledger.covered?.from ?? Infinity), events: covered && [...history.events, ...ledger.events, ...readAbandoned(path.join(dataDir, 'abandoned-scans'), wanted), ...readArchive(archiveDir)] };
+}
+
+/** Without every advisory list, or without scan data, there is no rate and the last report stays. */
+async function runAudit({ fetchAll, args, ...sources }) {
+  const stop = reason => { console.error(`[coverage-audit] no rate: ${reason}. The last report is kept.`); return 1; };
+
+  let rows, short;
+  try { ({ rows, short } = await readAdvisories(fetchAll, args.maxPages)); } catch (err) { return stop(err.message); }
+  const { covered, events } = readEvents(sources, new Set(rows.map(r => keyOf(r.ecosystem, r.name))));
   if (!covered) return stop('no scan history and no scan ledger');
 
   const since = args.all ? null : args.since ?? covered.from;
-  const short = lists.find(l => l.truncated && (since === null || !(l.oldest < since)));
-  if (short) return stop(`the ${short.eco} advisories stop before the start of the period (--max-pages)`);
+  if (short(since)) return stop(`the ${short(since)} advisories stop before the start of the period (--max-pages)`);
 
   const excluded = { withdrawn: 0, beforeWindow: 0, noDate: 0 };
   const advisories = rows.filter(r => {
@@ -259,7 +278,6 @@ async function runAudit({ dataDir, archiveDir, historyDir, ledgerFile, fetchAll,
     if (why) excluded[why]++;
     return !why;
   });
-  const events = [...history.events, ...ledger.events, ...readAbandoned(path.join(dataDir, 'abandoned-scans'), wanted), ...readArchive(archiveDir)];
   const generatedAt = new Date().toISOString(), window = since === null ? null : isoOf(since);
   const report = { generatedAt, window, covered: { ...covered, from: isoOf(covered.from), to: isoOf(covered.to) }, excluded,
     limits: [`A version published before ${isoOf(covered.from)} was not recorded: it counts as "no trace" and lowers the rate.`,
@@ -267,27 +285,27 @@ async function runAudit({ dataDir, archiveDir, historyDir, ledgerFile, fetchAll,
     ...classifyCoverage(advisories, events) };
 
   const { atomicWriteFileSync } = require('../src/monitor/state.js');
-  atomicWriteFileSync(path.join(dataDir, 'coverage-audit.json'), JSON.stringify(report, null, 2));
-  atomicWriteFileSync(path.join(dataDir, 'gt-proposals.json'), JSON.stringify({ generatedAt, window,
+  atomicWriteFileSync(path.join(sources.dataDir, 'coverage-audit.json'), JSON.stringify(report, null, 2));
+  atomicWriteFileSync(path.join(sources.dataDir, 'gt-proposals.json'), JSON.stringify({ generatedAt, window,
     note: 'To be reviewed one by one before any is added to tests/ground-truth/attacks.json.',
     candidates: report.packages.scannedClean }, null, 2));
   if (args.json) console.log(JSON.stringify(report, null, 2)); else print(report);
   return 0;
 }
 
-async function main() {
-  const args = parseArgs(process.argv);
+/** Where the monitor writes, and the GitHub advisories. */
+function defaultSources() {
   const { dataDir, dataPath } = require('../src/shared/data-dir.js');
   const { NPM_SEQ_FILE } = require('../src/monitor/state.js');
-  return runAudit({ args, dataDir: dataDir(),
+  return { dataDir: dataDir(),
     archiveDir: process.env.MUADDIB_ARCHIVE_DIR || path.join(__dirname, '..', 'archive'),
     historyDir: path.join(path.dirname(NPM_SEQ_FILE), 'scan-history'),
     ledgerFile: process.env.MUADDIB_SCAN_LEDGER_FILE || dataPath('scan-ledger.jsonl'),
-    fetchAll: require('../src/ioc/ghsa-poller.js').fetchAllGhsaMalware });
+    fetchAll: require('../src/ioc/ghsa-poller.js').fetchAllGhsaMalware };
 }
 
 if (require.main === module) {
-  main().then(code => process.exit(code)).catch(err => { console.error(`[coverage-audit] no rate: ${err.message}`); process.exit(2); });
+  Promise.resolve().then(() => runAudit({ args: parseArgs(process.argv), ...defaultSources() })).then(code => process.exit(code)).catch(err => { console.error(`[coverage-audit] no rate: ${err.message}`); process.exit(2); });
 }
 
-module.exports = { CLASSES, classifyCoverage, readArchive, readHistory, readLedger, runAudit };
+module.exports = { CLASSES, classifyCoverage, classOfEvent, defaultSources, eachLine, groupEvents, inRange, isoOf, keyOf, listDir, readAdvisories, readArchive, readEvents, readHistory, readLedger, runAudit, timeOf };

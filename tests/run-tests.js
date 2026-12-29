@@ -113,6 +113,7 @@ const { runReachabilityFunctionsTests } = require('./unit/reachability-functions
 const { runFeedHealthTests } = require('./unit/feed-health.test');
 const { runGhsaPollerTests } = require('./unit/ghsa-poller.test');
 const { runCoverageAuditTests } = require('./unit/coverage-audit.test');
+const { runCoverageSummaryTests } = require('./unit/coverage-summary.test');
 const { runDifferentiatorAuditTests } = require('./unit/differentiator-audit.test');
 const { runDeltaMultiplierTests } = require('./unit/delta-multiplier.test');
 const { runConfidenceTiersTests } = require('./unit/confidence-tiers.test');
@@ -446,6 +447,7 @@ runMain(async () => {
   await timed('feed-health', runFeedHealthTests);
   await timed('ghsa-poller', runGhsaPollerTests);
   await timed('coverage-audit', runCoverageAuditTests);
+  await timed('coverage-summary', runCoverageSummaryTests);
   await timed('differentiator-audit', runDifferentiatorAuditTests);
 
   // Delta-aware decay multiplier (FPR Improvement Plan - Chantier 3)
