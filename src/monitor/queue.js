@@ -1008,6 +1008,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
       checkIdentity(extractedDir);
     }
     if (extractReport && extractReport.partial) {
+      if (extractReport.damaged) meta.onDamaged?.(extractReport.damaged);
       const hostile = (extractReport.hostileMembers || []).length;
       console.log(`[MONITOR] EXTRACT_PARTIAL: ${name}@${version} - tar refused part of the archive, scanning the extracted members (${hostile} hostile member(s))`);
     }
@@ -2423,8 +2424,10 @@ async function scanResolved(item, stats, dailyAlerts, recentlyScanned, downloads
     if (triageMode === 'enforce') effectiveScanMode = triage.mode;
   }
 
+  let damaged = null; // compressed data that no installer accepts: scanned as far as it goes, and still a failure for a known malware
   const scanResult = await scanPackage(item.name, item.version, item.ecosystem, item.tarballUrl, {
     onReceived,
+    onDamaged: reason => { damaged = reason; },
     integrity: item.integrity,
     unpackedSize: item.unpackedSize || 0,
     registryScripts: item.registryScripts || null,
@@ -2440,7 +2443,7 @@ async function scanResolved(item, stats, dailyAlerts, recentlyScanned, downloads
   // race, retries, size-cap rejections - those inflate stats.scanned but
   // would distort the "% of publishes we covered" reading.
   stats.uniqueScanAttempts = (stats.uniqueScanAttempts || 0) + 1;
-  if (scanResult && scanResult.scanFailed) item._scanFailure = scanResult.scanFailed;
+  if (scanResult?.scanFailed || damaged) item._scanFailure = scanResult?.scanFailed || damaged;
   const sandboxResult = scanResult && scanResult.sandboxResult;
   const staticClean = scanResult && scanResult.staticClean;
 

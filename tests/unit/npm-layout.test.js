@@ -192,6 +192,60 @@ async function runNpmLayoutTests() {
       assert.deepEqual(fs.readdirSync(out), []);
     });
   });
+  // An archive that stops too early, at every byte. Four files, the last one named by a record; `starts`: where each member begins.
+  const cutParts = [real('package/package.json'), member('package/a.js', 'a'.repeat(600)), code, Buffer.concat([pax({ path: 'package/last.js' }), member('package/short', 'last')])];
+  const starts = cutParts.map((_, i) => Buffer.concat(cutParts.slice(0, i)).length), body = Buffer.concat(cutParts), uncut = Buffer.concat([body, ZERO, ZERO]);
+  const FILES = ['package.json', 'a.js', 'index.js', 'last.js'];
+  const everyCut = async (extract, expected) => {
+    for (let k = 1; k <= uncut.length; k++) {
+      if (k % 512 > 2 && k % 512 < 510 && k % 61) continue; // every byte around each block, one in 61 elsewhere
+      const whole = expected(k);
+      await withFile(zlib.gzipSync(uncut.subarray(0, k)), (file, out) => {
+        assert.equal(extract(file, out).partial, !whole, `cut at ${k}`);
+      });
+    }
+  };
+  const noTar = (file, out) => () => ({ dir: out, partial: false }); // `tar` alone may see nothing wrong
+  await asyncTest('NPM LAYOUT: an archive cut anywhere is partial, unless npm installs the same whole files', () =>
+    // Between two members npm has all it was given: the placeholders that npm publishes (0.0.0-stage) end there.
+    everyCut((file, out) => extractAsNpm(file, out, noTar(file, out)), k => starts.slice(1).includes(k) || k >= body.length));
+  await asyncTest('BOUNDED: an archive cut anywhere is partial', () =>
+    everyCut((file, out) => extractBounded(file, out, noTar(file, out)), k => k >= body.length + 512));
+  for (const name of ['extractAsNpm', 'extractBounded']) await asyncTest(`NPM LAYOUT: compressed data cut anywhere is never a complete extraction (${name})`, async () => {
+    const extract = { extractAsNpm, extractBounded }[name], gz = zlib.gzipSync(uncut);
+    // Most of these reads are a process: the ten last bytes (the trailer), and one byte in 25 before them.
+    for (let k = 1; k <= gz.length; k++) if (k > gz.length - 10 || k % 25 === 0) await withFile(gz.subarray(0, k), (file, out) => {
+      for (const memory of k % 25 ? [64 * MB] : [64 * MB, 10]) {
+        const dir = fs.mkdtempSync(path.join(out, 'd-'));
+        assert.equal(extract(file, dir, noTar(file, dir), { memory }).partial, k < gz.length, `cut at ${k}, memory ${memory}`);
+      }
+    });
+  });
+  await asyncTest('NPM LAYOUT: what comes before the cut is read, up to the last byte', () => {
+    const cut = starts[1] + 512 + 300, noise = require('node:crypto').randomBytes(3 * MB), large = zlib.gzipSync(Buffer.concat([...cutParts, member('package/noise', noise), ZERO, ZERO]));
+    return withFile(zlib.gzipSync(uncut.subarray(0, cut)), (file, out) => {
+      const r = extractAsNpm(file, out, noTar(file, out));
+      assert.deepEqual([manifest(r), fs.readFileSync(path.join(r.dir, 'a.js'), 'utf8'), r.partial], [REAL, 'a'.repeat(300), true]);
+      // The last bytes of a cut archive are read as its size: here they give one that fits in memory, for both ways to read.
+      let end = 2 * MB;
+      while (large.readUInt32LE(end - 4) > 64 * MB) end--;
+      fs.writeFileSync(file, large.subarray(0, end));
+      const sizes = [10, 64 * MB].map(memory => {
+        const part = extractAsNpm(file, out, noTar(file, out), { memory });
+        assert.deepEqual([part.partial, FILES.every(f => fs.existsSync(path.join(part.dir, f)))], [true, true]);
+        return fs.statSync(path.join(part.dir, 'noise')).size;
+      });
+      assert.ok(sizes[0] > 2 * MB - 64 * 1024 && sizes[0] === sizes[1], `read: ${sizes}`);
+    });
+  });
+  await asyncTest('NPM LAYOUT: a cut archive gives an incomplete scan, for npm and for the others', async () => {
+    const gz = zlib.gzipSync(uncut), cases = { header: zlib.gzipSync(uncut.subarray(0, starts[2] + 100)), padding: zlib.gzipSync(uncut.subarray(0, starts[3] - 100)), gzip: gz.subarray(0, gz.length - 4) };
+    for (const [k, bytes] of Object.entries(cases)) for (const ecosystem of ['npm', 'pypi']) await withFile(bytes, (file, out) => {
+      const r = extractArchiveDetailed(file, out, { ecosystem });
+      assert.equal(manifest(r), REAL);
+      assert.deepEqual(extractionFindings(r).map(t => t.type), ['archive_partial_extraction'], `${k}, ${ecosystem}`);
+    });
+  });
   // The other ecosystems (PyPI): the files `tar` extracts, under the same limit.
   const tarOnly = (file, out, limits) => {
     const dir = fs.mkdtempSync(path.join(out, 'x-'));

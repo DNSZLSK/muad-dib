@@ -33,9 +33,10 @@ const zlib = require('node:zlib');
 
 const CUT = 3; // exit code: the size was reached, the rest is not written
 const DAMAGED = 4;
+const SHORT = 5; // the compressed data stops too early, what comes before is written
 
 function gunzip() {
-  const out = zlib.createGunzip({ chunkSize: 256 * 1024, finishFlush: zlib.constants.Z_SYNC_FLUSH });
+  const out = zlib.createGunzip({ chunkSize: 256 * 1024 });
   return fs.createReadStream(null, { fd: 0 }).on('error', err => out.destroy(err)).pipe(out);
 }
 
@@ -51,6 +52,6 @@ async function main(limit, timeout, lenient) {
   if (exit && (await exit)[0] !== 0) process.exit(DAMAGED);
 }
 
-if (require.main === module) main(Number(process.argv[2]), Number(process.argv[3]), process.argv[4] === 'lenient').catch(() => process.exit(1));
+if (require.main === module) main(Number(process.argv[2]), Number(process.argv[3]), process.argv[4] === 'lenient').catch(err => process.exit(err.code === 'Z_BUF_ERROR' ? SHORT : 1));
 
-module.exports = { CUT, DAMAGED };
+module.exports = { CUT, DAMAGED, SHORT };

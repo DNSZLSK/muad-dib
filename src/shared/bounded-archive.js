@@ -30,22 +30,24 @@ const fs = require('node:fs');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const { MAX_EXTRACTED_SIZE } = require('./constants.js');
-const { CUT, DAMAGED } = require('./inflate-child.js');
+const { CUT, DAMAGED, SHORT } = require('./inflate-child.js');
 
 const MAX_IN_MEMORY = 16 * 1024 * 1024;         // a larger archive is decompressed to a file
 const INFLATE_TIMEOUT_MS = 45000;
 const CHUNK = 1024 * 1024;                       // the most that one read gives
+const CUT_SHORT = 'compressed data cut short';
 
 /**
  * Give `use` the uncompressed archive, as { length, read(offset, size), tar, cut, damaged }; at most `total` bytes of it.
  * What `read` gives, CHUNK bytes at most, holds until the next one. `tar` is the stdin of a program that reads it all.
- * An archive that cannot be decompressed to its end is refused, or with `lenient` read as far as it goes (`damaged`).
+ * An archive whose compressed data stops too early is read as far as it goes (`damaged`). One that is damaged is
+ * refused, or with `lenient` read as far as it goes too.
  */
 function withArchive(archivePath, destDir, { memory = MAX_IN_MEMORY, total = MAX_EXTRACTED_SIZE, lenient = false, onStart, onFile }, use) {
-  const whole = inflateInMemory(archivePath, Math.min(memory, total), lenient);
+  const { whole, short } = inflateInMemory(archivePath, Math.min(memory, total), lenient);
   if (whole) {
     try {
-      return use({ length: whole.length, read: (off, size) => whole.subarray(off, off + size), tar: { input: whole } });
+      return use({ length: whole.length, read: (off, size) => whole.subarray(off, off + size), tar: { input: whole }, damaged: short && CUT_SHORT });
     } finally { release(whole); }
   }
 
@@ -58,11 +60,11 @@ function withArchive(archivePath, destDir, { memory = MAX_IN_MEMORY, total = MAX
     onStart?.();
     const { status, error } = spawnSync(process.execPath, [path.join(__dirname, 'inflate-child.js'), String(total), String(INFLATE_TIMEOUT_MS), lenient ? 'lenient' : 'strict'],
       { stdio: [input, output, 'ignore'], timeout: INFLATE_TIMEOUT_MS, killSignal: 'SIGKILL' });
-    if (error || ![0, CUT, DAMAGED].includes(status)) throw unread(error || { message: `decompression stopped, ${status}` });
+    if (error || ![0, CUT, DAMAGED, SHORT].includes(status)) throw unread(error || { message: `decompression stopped, ${status}` });
     const length = fs.fstatSync(written).size;
     onFile?.(length);
     return use({ length, read: (off, size) => readFully(written, scratch.subarray(0, size), off), tar: { stdin: written },
-      cut: status === CUT && `more than ${total} bytes once decompressed`, damaged: status === DAMAGED && 'archive damaged' });
+      cut: status === CUT && `more than ${total} bytes once decompressed`, damaged: status === SHORT ? CUT_SHORT : status === DAMAGED && 'archive damaged' });
   } finally {
     for (const fd of fds) fs.closeSync(fd);
     fs.rmSync(file, { force: true });
@@ -71,16 +73,20 @@ function withArchive(archivePath, destDir, { memory = MAX_IN_MEMORY, total = MAX
 
 const unread = err => new Error(`archive not read (${err.code || err.message})`);
 
-/** The uncompressed archive, or null when it is larger than `max`, or damaged and `lenient`. */
+/** { whole, short }: the uncompressed archive, null when it is larger than `max`, or damaged and `lenient`. `short`: the data stops too early. */
 function inflateInMemory(archivePath, max, lenient) {
-  if (fs.statSync(archivePath).size > max) return null;
+  if (fs.statSync(archivePath).size > max) return { whole: null };
   const raw = fs.readFileSync(archivePath);
   // The declared size only chooses the size of the buffer: one that fits is neither grown nor copied.
   const declared = raw.length < 18 ? 0 : raw.readUInt32LE(raw.length - 4);
-  if (declared > max) return null;
+  if (declared > max) return { whole: null };
+  const inflate = more => zlib.gunzipSync(raw, { maxOutputLength: max, chunkSize: Math.max(declared + 1, 64 * 1024), ...more });
   try {
-    return zlib.gunzipSync(raw, { maxOutputLength: max, chunkSize: Math.max(declared + 1, 64 * 1024), finishFlush: zlib.constants.Z_SYNC_FLUSH });
-  } catch (err) { if (lenient || err.code === 'ERR_BUFFER_TOO_LARGE') return null; throw unread(err); } finally { release(raw); }
+    try { return { whole: inflate(), short: false }; } catch (err) {
+      if (err.code !== 'Z_BUF_ERROR') throw err;
+      return { whole: inflate({ chunkSize: 64 * 1024, finishFlush: zlib.constants.Z_SYNC_FLUSH }), short: true };
+    }
+  } catch (err) { if (lenient || err.code === 'ERR_BUFFER_TOO_LARGE') return { whole: null }; throw unread(err); } finally { release(raw); }
 }
 
 /** Free a large buffer now (Node 21 and later): each worker would keep tens of MB until its next garbage collection. */
