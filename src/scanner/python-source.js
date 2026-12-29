@@ -40,6 +40,11 @@
  *    cet identifier comme SyntaxError, des invisibles dans des strings/comments
  *    restent un signal d'obfuscation valide).
  *
+ * PYSRC-001 à 006 lisent tout le fichier. Avec l'option `pypiWide` (le second
+ * passage du moniteur, monitor/pypi-wide.js), elles ne lisent que le code lancé
+ * à l'import ou à l'installation (python-ast-detectors/import-time.js), et
+ * suivent les fichiers qu'il charge.
+ *
  * Rules : PYSRC-001 à PYSRC-008. Voir src/rules/index.js pour le détail.
  *
  * Références :
@@ -52,6 +57,10 @@ const path = require('path');
 const { countInvisibleUnicode, stripInvisibleUnicode } = require('../shared/unicode-invisibles.js');
 const { detectAnalyzerHoneytoken } = require('./ast-detectors/anti-evasion.js');
 const { findFiles } = require('../utils.js');
+const { importTimeSource } = require('./python-ast-detectors/import-time.js');
+const { followPython } = require('./python-ast-detectors/loaded-files.js');
+const { withFullNames } = require('./python-ast-detectors/full-names.js');
+const { buildBackendFiles } = require('./python-ast-detectors/build-backend.js');
 
 const MAX_FILE_SIZE = 1024 * 1024; // 1 MB cap, cohérent avec ai-config.js
 
@@ -138,6 +147,19 @@ function findTargetPythonFiles(targetPath) {
 }
 
 /**
+ * The files to read, and how. The wide rules follow what pip and an import run in a PyPI package. Only the second
+ * pass of the monitor asks for them (monitor/pypi-wide.js): the other scans keep the rules on the text of the files.
+ *
+ * @param {string} targetPath
+ * @param {{ pypiWide?: boolean }} [options]
+ * @returns {{ files: string[], wide: boolean, backend: Set<string> }} backend: those that pip loads to build the package
+ */
+function pythonFiles(targetPath, { pypiWide } = {}) {
+  const wide = pypiWide === true, loaded = wide ? buildBackendFiles(targetPath) : [];
+  return { files: [...new Set([...findTargetPythonFiles(targetPath), ...loaded])], wide, backend: new Set(loaded) };
+}
+
+/**
  * Strip full-line Python comments (lines whose first non-whitespace char is `#`).
  * Inline trailing comments are kept to avoid the complexity of a tokenizer.
  *
@@ -175,6 +197,9 @@ function detectImportTimeExec(content) {
   // exec(...) or eval(...). Lookbehind excludes obj.exec(, ast.literal_eval(.
   return /(?<![.\w])(exec|eval)\s*\(/.test(content);
 }
+
+/** The same, without the definition of a function that has this name. */
+const detectExecCall = content => /(?<![.\w]|\bdef )(exec|eval)\s*\(/.test(content);
 
 function detectImportTimeSubprocess(content) {
   return /\bsubprocess\.(Popen|run|call|check_output|check_call|getoutput|getstatusoutput)\s*\(/.test(content);
@@ -273,6 +298,7 @@ function detectPythonEnvMarkerEnumeration(content) {
  * Scan Python source files under targetPath for import-time / install-time RCE.
  *
  * @param {string} targetPath
+ * @param {{ pypiWide?: boolean }} [options] - see pythonFiles()
  * @returns {Array<{type: string, severity: string, message: string, file: string}>}
  */
 // PYSRC-011: executable line of a shipped .pth file. site.py runs every .pth line that
@@ -372,11 +398,110 @@ function scanPthFiles(targetPath) {
   return threats;
 }
 
-function scanPythonSource(targetPath) {
+function clean(content) {
+  return stripPythonComments(stripTripleQuotedStrings(content));
+}
+
+const pythonParser = () => require('./python-ast.js').getPythonParser(); // here: python-ast.js requires this module
+
+const RUNNING_RULES = [detectExecCall, detectImportTimeSubprocess, detectImportTimeOsSystem, detectDeserialization];
+
+/** The cleaned code that runs at import. The file is only parsed when one of the rules on that code could match. */
+function importTimeCode(normalized, cleaned, file, program) {
+  const found = code => RUNNING_RULES.filter(d => d(code)).length;
+  if (!found(cleaned)) return cleaned;
+  const install = path.basename(file) === 'setup.py', parser = pythonParser(), backend = program.isOfBackend(file), { isOwn } = program;
+  const own = clean(importTimeSource(normalized, parser, { install, backend, isOwn }));
+  // What this file does not call, another one may.
+  if (install || found(own) === found(cleaned)) return own;
+  const others = program.loadersOf(file);
+  return others ? clean(importTimeSource(normalized, parser, { install, backend, isOwn, others })) : cleaned;
+}
+
+/** Is the `exec` of this file only in functions that the import does not call? */
+function isExecNotCalled(file, program) {
+  try {
+    const normalized = withFullNames(program.read(stripInvisibleUnicode(fs.readFileSync(file, 'utf8')))), cleaned = clean(normalized);
+    return detectExecCall(cleaned) && !detectExecCall(importTimeCode(normalized, cleaned, file, program));
+  } catch { return false; }
+}
+
+// Code given to an interpreter on its command line, and a program that starts with the session.
+const INLINE_CODE_RE = /\[\s*(?:sys\.executable|str\(sys\.executable\)|\w+|['"][^'"]*['"])\s*,\s*['"](?:-c|-e|--eval|-r|-[Ee]nc\w*|-[Cc]ommand)['"]/;
+const OWN_MODULE_RE = /\[\s*(?:str\()?sys\.executable\)?\s*,\s*['"]-m['"]/;
+const HIDDEN_PROCESS_RE = /\b(?:CREATE_NO_WINDOW|DETACHED_PROCESS|creationflags|start_new_session|STARTUPINFO|setsid|nohup)\b/;
+const AUTOSTART_RE = /CurrentVersion\\+Run\b|LaunchAgents|systemd[\\/]+user|\bcrontab\b|\bschtasks\b/i;
+
+/**
+ * A process started by a function of the package that the import does not call: counted when it is given code, when
+ * it is a hidden Python module, or when the file makes a program start with the session.
+ */
+function detectLoaderProcess(cleaned) {
+  return detectImportTimeSubprocess(cleaned) && (INLINE_CODE_RE.test(cleaned) || AUTOSTART_RE.test(cleaned) ||
+    OWN_MODULE_RE.test(cleaned) && HIDDEN_PROCESS_RE.test(cleaned));
+}
+
+const DECODING_RE = /\b(?:b16decode|b32decode|b85decode|a85decode|decodebytes|decompress|unhexlify|fromhex|marshal|rot_?13)\b/;
+const NETWORK_RE = /\b(?:requests|urllib\w*|http|httpx|aiohttp|socket|ftplib|telnetlib|paramiko)\b/;
+const PROCESS_RE = /\b(?:(subprocess\.(?:Popen|run|call|check_output|check_call|getoutput|getstatusoutput))|os\.(?:system|popen[234]?|spawn[a-z]+|exec[a-z]+))\s*\(\s*/g;
+// Programs that download, connect or run a text, and characters put together to hide them.
+const COMMAND_RE = /\b(?:curl|wget|powershell|pwsh|certutil|bitsadmin|mshta|invoke-\w+|iwr|iex|nc|ncat|netcat|socat|telnet|ssh|scp|osascript|rundll32|regsvr32|wscript|cscript)\b|\/dev\/(?:tcp|udp)\/|\b(?:python[\d.]*|bash|sh|zsh|node|perl|ruby|php|cmd(?:\.exe)?)["']?[\s,]+["']?(?:-\w*[ceir]\b|\/c\b)|\bchr\s*\(|\[\s*::\s*-1\s*\]|\bbytes\s*\(\s*\[/i;
+
+/** The arguments of a call that starts at `start`, or null when they are too long. */
+function argumentsAt(code, start) {
+  let depth = 1, at = start;
+  for (const end = Math.min(code.length, start + 1000); at < end && depth; at++) depth += code[at] === '(' ? 1 : code[at] === ')' ? -1 : 0;
+  return depth ? null : code.slice(start, at - 1);
+}
+
+/** `'cu' 'rl'` and `'cu' + 'rl'` as one text. */
+// eslint-disable-next-line security/detect-unsafe-regex -- linear: tests/scanner/python-import-time.test.js
+const joined = code => code.replace(/(['"])[ \t]*(?:\+[ \t]*)?\1/g, '');
+
+// What brings a program from outside, by a function or by a command.
+const DOWNLOAD_RE = /\b(?:urlopen|urlretrieve)\s*\(|\b(?:curl|wget|certutil|bitsadmin|mshta|iwr|irm|iex|invoke-\w+|downloadstring|downloadfile)\b|\/dev\/(?:tcp|udp)\//i;
+
+/** Does this code download or decode something? */
+function bringsCode(running) {
+  const code = joined(running);
+  return detectNetworkFetch(code) || detectBase64Decode(code) || DECODING_RE.test(code) || DOWNLOAD_RE.test(code);
+}
+
+// What can call a function whose name is in a text.
+const BY_NAME_RE = /\b(?:getattr|attrgetter|methodcaller|vars|globals|locals|exec|eval)\b|(?<!\w)__\w+__\s*(?:\[|\.|\()|\]\s*\(/;
+const FIXED_NAME_RE = /\bgetattr\s*\(\s*[\w.]+\s*,\s*(['"])(\w+)\1\s*(?=[,)])/g;
+
+/** `setup.py` starts compilers and tools: a process counts in full when something else goes with it. */
+function isBuildStep(running) {
+  const code = joined(running);
+  const byName = BY_NAME_RE.test(code.replace(FIXED_NAME_RE, (call, quote, name) => (DECODING_RE.test(name) ? call : '(')));
+  if (DECODING_RE.test(byName ? code : neutralizeStrings(code))) return false;
+  if ([NETWORK_RE, INLINE_CODE_RE, HIDDEN_PROCESS_RE, AUTOSTART_RE, COMMAND_RE].some(re => re.test(code)) || detectBase64Decode(code)) return false;
+  return Array.from(code.matchAll(PROCESS_RE)).every(m => {
+    const args = argumentsAt(code, m.index + m[0].length);
+    if (args === null || /:\/\//.test(args) || /^\[?\s*[rbf]*['"](?:\.{0,2}[/~]|\.\\)/.test(args)) return false;
+    // Given to a shell: a fixed command, without what sends its output or runs another one.
+    return !!m[1] && !/\bshell\s*=\s*(?!False)/.test(args) || /^(['"])(?:(?!\1)[^|;`$<>\\])*\1\s*(?:,|$)/.test(args);
+  });
+}
+
+// At the root of a source archive, the tools of Python run these by their name.
+const RUN_BY_TOOLS = new Set(['setup.py', 'hatch_build.py', 'conftest.py']);
+
+/** The modules at the root of an sdist that the package installs: its own name, and those that its settings name. */
+function rootModules(targetPath, info) {
+  const read = file => { try { return fs.readFileSync(path.join(targetPath, file), 'utf8').slice(0, MAX_FILE_SIZE); } catch { return ''; } };
+  const name = /^Name:[ \t]*(\S+)/mi.exec(read(info))?.[1] || '';
+  return new Set([name.replace(/[-.]/g, '_').toLowerCase(), ...['setup.py', 'setup.cfg', 'pyproject.toml'].flatMap(f => /\bpy[-_]modules\b/.test(read(f)) ? read(f).match(/\w+/g) : [])]);
+}
+
+function scanPythonSource(targetPath, options) {
   const threats = scanPthFiles(targetPath);
 
-  const files = findTargetPythonFiles(targetPath);
+  const { files, wide, backend } = pythonFiles(targetPath, options);
   if (files.length === 0) return threats;
+  const isSdist = wide && fs.existsSync(path.join(targetPath, 'PKG-INFO')), modules = isSdist ? rootModules(targetPath, 'PKG-INFO') : null;
+  const program = wide ? followPython(targetPath, files, pythonParser(), backend) : null;
 
   for (const file of files) {
     let stat;
@@ -404,16 +529,19 @@ function scanPythonSource(targetPath) {
     }
 
     // 2. Normalize Unicode, strip docstrings + full-line comments.
-    const normalized = invisibleCount > 0 ? stripInvisibleUnicode(rawContent) : rawContent;
-    const cleaned = stripPythonComments(stripTripleQuotedStrings(normalized));
+    const written = invisibleCount > 0 ? stripInvisibleUnicode(rawContent) : rawContent;
+    const normalized = wide ? withFullNames(program.read(written)) : written;
+    const cleaned = clean(normalized);
+    const running = wide ? importTimeCode(normalized, cleaned, file, program) : cleaned;
+    const base = path.basename(file, '.py'), isPackageCode = wide && (base === '__init__' || !isSdist || modules.has(base) || modules.has(base.toLowerCase()));
 
     // 3. Atomic detectors.
-    const hasExec = detectImportTimeExec(cleaned);
-    const hasSubprocess = detectImportTimeSubprocess(cleaned);
-    const hasOsSystem = detectImportTimeOsSystem(cleaned);
+    const hasExec = wide ? detectExecCall(running) : detectImportTimeExec(running);
+    const hasSubprocess = detectImportTimeSubprocess(running) || isPackageCode && detectLoaderProcess(cleaned);
+    const hasOsSystem = detectImportTimeOsSystem(running);
+    const processSeverity = wide && path.basename(file) === 'setup.py' && isBuildStep(running) ? 'MEDIUM' : 'CRITICAL';
     const hasFetch = detectNetworkFetch(cleaned);
-    const hasBase64 = detectBase64Decode(cleaned);
-    const hasDeser = detectDeserialization(cleaned);
+    const hasDeser = detectDeserialization(running);
     const hasDynImport = detectDynamicDangerousImport(cleaned);
     const hasForkExecInline = detectForkExecInlineInterpreter(cleaned);
 
@@ -428,7 +556,7 @@ function scanPythonSource(targetPath) {
     if (hasSubprocess) {
       threats.push({
         type: 'import_time_subprocess',
-        severity: 'CRITICAL',
+        severity: processSeverity,
         message: `${relPath}: subprocess.Popen/run/call/check_output — spawns external process on import or install.`,
         file: relPath
       });
@@ -436,7 +564,7 @@ function scanPythonSource(targetPath) {
     if (hasOsSystem) {
       threats.push({
         type: 'import_time_os_system',
-        severity: 'CRITICAL',
+        severity: processSeverity,
         message: `${relPath}: os.system()/os.popen()/os.spawn*()/os.exec*() — shell execution on import or install.`,
         file: relPath
       });
@@ -458,8 +586,28 @@ function scanPythonSource(targetPath) {
       });
     }
 
+    if (wide && bringsCode(running)) for (const t of threats) if (t.file === relPath) t.bringsCode = true; // see monitor/counted-signals.js
+    if (backend.has(file)) for (const t of threats) if (t.file === relPath) t.atInstall = true;
+
+    // A script beside the package, that nothing in it names: suspect, never an alert of its own.
+    const isScript = isSdist && !isPackageCode && relPath === path.basename(file) && !RUN_BY_TOOLS.has(relPath);
+    const started = isScript ? threats.filter(t => t.file === relPath && /^import_time_/.test(t.type)) : [];
+    if (started.length && !program.isNamed(file)) for (const t of started) t.notCalled = true;
+
+    // A function that the import does not call, a command of the package for example: suspect, never an alert of its own.
+    if (isPackageCode && path.basename(file) !== 'setup.py' && !hasSubprocess && !hasOsSystem && bringsCode(cleaned) &&
+        (detectImportTimeSubprocess(cleaned) || detectImportTimeOsSystem(cleaned))) {
+      threats.push({
+        type: 'import_time_subprocess',
+        severity: 'CRITICAL',
+        message: `${relPath}: downloads or decodes something and starts a process, in a function that the import does not call.`,
+        file: relPath,
+        notCalled: true
+      });
+    }
+
     // 4. Compound detectors (in addition to individual fires).
-    if (hasFetch && hasExec) {
+    if (hasExec && detectNetworkFetch(running)) {
       threats.push({
         type: 'import_time_fetch_exec',
         severity: 'CRITICAL',
@@ -467,7 +615,7 @@ function scanPythonSource(targetPath) {
         file: relPath
       });
     }
-    if (hasBase64 && hasExec) {
+    if (hasExec && detectBase64Decode(running)) {
       threats.push({
         type: 'import_time_base64_exec',
         severity: 'CRITICAL',
@@ -514,6 +662,19 @@ function scanPythonSource(targetPath) {
     }
   }
 
+  // 5. The modules that these files load, whatever function calls the exec: suspect, without an alert of its own when the import does not call it.
+  for (const { file, fetches } of program ? program.dangerous() : []) {
+    const relPath = path.relative(targetPath, file), type = fetches ? 'import_time_fetch_exec' : 'import_time_base64_exec';
+    if (threats.some(t => t.type === type && t.file === relPath)) continue;
+    threats.push({
+      type,
+      severity: 'CRITICAL',
+      message: `${relPath}: loaded by the package, runs a text with exec and ${fetches ? 'downloads' : 'decodes'} one in the same file.`,
+      file: relPath,
+      ...(isExecNotCalled(file, program) && { notCalled: true })
+    });
+  }
+
   return threats;
 }
 
@@ -523,6 +684,7 @@ module.exports = {
   _internal: {
     scanPthFiles,
     findTargetPythonFiles,
+    pythonFiles,
     stripPythonComments,
     stripTripleQuotedStrings,
     detectImportTimeExec,
@@ -533,6 +695,7 @@ module.exports = {
     detectDeserialization,
     detectDynamicDangerousImport,
     detectForkExecInlineInterpreter,
-    detectPythonEnvMarkerEnumeration
+    detectPythonEnvMarkerEnumeration,
+    joined
   }
 };

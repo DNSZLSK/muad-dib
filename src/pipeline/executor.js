@@ -74,6 +74,7 @@ const { Spinner, listInstalledPackages, wasFilesCapped, getOverflowFiles, debugL
 const { getMaxFileSize } = require('../shared/constants.js');
 const { scanParanoid } = require('../scanner/paranoid.js');
 const { runTemporalAnalyses } = require('../temporal-runner.js');
+const { keepScan, reuseScan } = require('./kept-scan.js');
 
 /**
  * Match detected Python dependencies against PyPI IOCs.
@@ -237,6 +238,9 @@ async function execute(targetPath, options, pythonDeps, warnings) {
     }
   }
 
+  // Second pass of the monitor on a PyPI package: what the first one found in the content of the files.
+  const reused = options.previous ? reuseScan(options.previous, targetPath) : null;
+
   // Deobfuscation pre-processor (pass to AST/dataflow scanners unless disabled)
   const deobfuscateFn = options.noDeobfuscate ? null : deobfuscate;
 
@@ -266,7 +270,7 @@ async function execute(targetPath, options, pythonDeps, warnings) {
   // exceeds MAX_GRAPH_NODES. Separate from crossFileFlows because the latter
   // gets filtered/reshaped (line ~316 requires sourceFile && sinkFile).
   const moduleGraphThreats = [];
-  if (!options.noModuleGraph) {
+  if (!options.noModuleGraph && !reused) {
     // Incompleteness contract (architecture lot 1): the graph result is published
     // exactly once, by this function, after its last step. The previous
     // Promise.race let the losing work keep running and mutate crossFileFlows
@@ -407,6 +411,7 @@ async function execute(targetPath, options, pythonDeps, warnings) {
 
   const isQuick = options.scanMode === 'quick';
   function ifEnabled(name, fn) {
+    if (reused?.[name]) return Promise.resolve(reused[name]);
     if (isQuick && !QUICK_SCAN_ALLOWLIST.has(name)) return Promise.resolve([]);
     return fn();
   }
@@ -443,13 +448,13 @@ async function execute(targetPath, options, pythonDeps, warnings) {
     // in __init__.py / setup.py / top-level .py files. Runs always — not gated
     // on detectPythonProject() because an attacker can ship a malicious __init__.py
     // without a requirements.txt. Walker is cheap (just a depth-1 readdir).
-    ifEnabled('scanPythonSource', () => yieldThen(() => scanPythonSource(targetPath))),
+    ifEnabled('scanPythonSource', () => yieldThen(() => scanPythonSource(targetPath, options))),
     // PYAST-001..008 (v2.11.42+, npm/PyPI parity Phase 1). Full Python CST
     // analysis via tree-sitter-python WASM. Scope-aware module-level detection
     // of cmdclass override, exec, subprocess shell=True, pickle.loads,
     // __import__ dangerous, entry_points. Parser init happens at pre-analysis
     // stage above; this call is sync from the caller's POV.
-    ifEnabled('scanPythonAST', () => yieldThen(() => scanPythonAST(targetPath))),
+    ifEnabled('scanPythonAST', () => yieldThen(() => scanPythonAST(targetPath, options))),
     // ASI-001..004 (chantier 2026-06-20). Anti-scanner prompt injection in source text
     // (comments/strings). Regex-only, cheap; the attack lives in root entry files.
     ifEnabled('scanAntiScannerInjection', () => yieldThen(() => scanAntiScannerInjection(targetPath))),
@@ -507,7 +512,7 @@ async function execute(targetPath, options, pythonDeps, warnings) {
   }
 
   // Emit warning if file count cap was hit + quick-scan overflow files
-  const quickScanThreats = [];
+  const quickScanThreats = reused ? [...reused.quickScan] : [];
   if (wasFilesCapped()) {
     markIncomplete('files', 'file-cap', { limit: getMaxScanFiles() });
     warnings.push(`File count cap reached (${getMaxScanFiles()} files) — overflow files scanned in quick-scan mode (lifecycle + child_process only).`);
@@ -565,6 +570,19 @@ async function execute(targetPath, options, pythonDeps, warnings) {
     spinner.succeed(`[MUADDIB] Scanned ${targetPath}`);
   }
 
+  const graphThreats = reused ? reused.moduleGraph : [
+    ...crossFileFlows.filter(f => f && f.sourceFile && f.sinkFile).map(f => ({
+      type: f.type,
+      severity: f.severity,
+      message: `Cross-file dataflow: ${f.source} in ${f.sourceFile} → ${f.sink} in ${f.sinkFile}`,
+      file: f.sinkFile
+    })),
+    ...moduleGraphThreats
+  ];
+  if (options.keep) {
+    keepScan(options.keep, targetPath, { ...Object.fromEntries(SCANNER_NAMES.map((name, i) => [name, scanResult[i]])), quickScan: quickScanThreats, moduleGraph: graphThreats });
+  }
+
   const threats = [
     ...packageThreats,
     ...shellThreats,
@@ -589,13 +607,7 @@ async function execute(targetPath, options, pythonDeps, warnings) {
     ...pythonAstThreats,
     ...antiScannerThreats,
     ...binarySourceThreats,
-    ...crossFileFlows.filter(f => f && f.sourceFile && f.sinkFile).map(f => ({
-      type: f.type,
-      severity: f.severity,
-      message: `Cross-file dataflow: ${f.source} in ${f.sourceFile} → ${f.sink} in ${f.sinkFile}`,
-      file: f.sinkFile
-    })),
-    ...moduleGraphThreats,
+    ...graphThreats,
     // Archive-level findings from the caller's extraction (monitor/evaluate): a partial tar
     // extraction and the members tar refused. Only these two types are accepted.
     ...(Array.isArray(options.extractionFindings) ? options.extractionFindings : [])

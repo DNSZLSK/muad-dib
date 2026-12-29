@@ -29,6 +29,8 @@
  * Communication:
  *   parentPort.postMessage({ type: 'result', data: scanResult })
  *   parentPort.postMessage({ type: 'error', message: string })
+ * With workerData.keep, the worker waits after its result for { type: 'again', dir } or { type: 'stop' }, and answers
+ * { type: 'again', data } or 'error' (monitor/pypi-wide.js).
  */
 
 const { parentPort, workerData, threadId } = require('worker_threads');
@@ -63,6 +65,20 @@ require('../monitor/npm-requests.js').watch((kind, what) => parentPort.postMessa
 const { watermarkLimitMb, watermarkBreached, combinedWorkerMemBytes } = require('./watermark.js');
 const HEAP_WATERMARK_MB = watermarkLimitMb();
 const HEAP_WATERMARK_CHECK_MS = 1000;
+
+/** The next order of the parent. The port is unref'd by http-limiter.js: it holds the worker during this wait only. */
+function nextOrder() {
+  return new Promise(resolve => {
+    const onMessage = msg => {
+      if (msg?.type !== 'again' && msg?.type !== 'stop') return;
+      parentPort.off('message', onMessage);
+      parentPort.unref();
+      resolve(msg);
+    };
+    parentPort.on('message', onMessage);
+    parentPort.ref();
+  });
+}
 
 (async () => {
   // Off-heap attribution samples (worker-mem.jsonl): heapUsed/external/
@@ -131,8 +147,13 @@ const HEAP_WATERMARK_CHECK_MS = 1000;
     // (e.g. trusted-dep-diff requires package name + version to query the registry).
     // It is spread INTO the pipeline options, but `_capture: true` always wins so
     // the worker keeps returning the result object — never prints.
-    const result = await run(workerData.extractedDir, { ...scanContext, _capture: true });
+    const kept = workerData.keep ? {} : null;
+    const result = await run(workerData.extractedDir, { ...scanContext, ...(kept && { keep: kept }), _capture: true });
     parentPort.postMessage({ type: 'result', data: result });
+    const order = kept && await nextOrder();
+    if (order?.type === 'again') {
+      parentPort.postMessage({ type: 'again', data: await run(order.dir, { ...scanContext, pypiWide: true, previous: kept, _capture: true }) });
+    }
   } catch (err) {
     parentPort.postMessage({ type: 'error', message: err.message || String(err) });
   } finally {

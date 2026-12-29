@@ -149,9 +149,12 @@ async function process(threats, targetPath, options, pythonDeps, warnings, scann
   }
 
   // Reachability analysis: determine which files are reachable from entry points
+  // For the second pass on a PyPI package (monitor/pypi-wide.js), package.json is a file like another one: it does not
+  // say what pip runs, nor which package this is.
+  const { pypiWide } = options;
   let reachableFiles = null;
   let reachableFunctions = null; // FPR plan C2 : intra-file fn-level reachability
-  if (!options.noReachability) {
+  if (!options.noReachability && !pypiWide) {
     try {
       const reachability = computeReachableFiles(targetPath);
       if (!reachability.skipped) {
@@ -214,7 +217,9 @@ async function process(threats, targetPath, options, pythonDeps, warnings, scann
   // perf-critical batch), set MUADDIB_NO_REGISTRY_FETCH=1 — this disables the
   // 3 metadata-dependent gates (METADATA_FACTOR, MATURE_CAP, DELTA_MODE) in
   // one shot. Individual gates can still be turned off via their own =0 flag.
-  if (
+  if (pypiWide) {
+    // No npm package to ask about: the name in package.json may be the one of any other package.
+  } else if (
     packageName &&
     _pkgMeta &&
     options &&
@@ -454,7 +459,7 @@ async function process(threats, targetPath, options, pythonDeps, warnings, scann
   // adds one can only raise workflow findings, never lower anything. The monitor scans
   // downloaded archives: always package context there.
   const repositoryCheckout = !options.monitorMode && fs.existsSync(path.join(targetPath, '.git'));
-  applyFPReductions(deduped, reachableFiles, packageName, packageDeps, reachableFunctions, { repositoryCheckout });
+  applyFPReductions(deduped, reachableFiles, pypiWide ? null : packageName, pypiWide ? null : packageDeps, reachableFunctions, { repositoryCheckout });
 
   // FPR plan Chantier 3 - delta-aware decay. Threats present in the last 3
   // published versions (and not HC/IOC) decay to LOW. Default ON since v2.11.9.
@@ -641,7 +646,7 @@ async function process(threats, targetPath, options, pythonDeps, warnings, scann
 
   // v2.10.97: contextual FP post-filter — deterministic score caps for
   // packages matching well-known FP clusters (100% precision, 302 human labels).
-  const fpCaps = applyContextualFPCaps(result, _pkgMeta);
+  const fpCaps = applyContextualFPCaps(result, pypiWide ? null : _pkgMeta);
   if (fpCaps.length > 0) {
     debugLog('[FP-CAP] ' + (packageName || targetPath) + ': ' +
       fpCaps.map(c => c.feature + (c.cap > 0 ? '→MAX' + c.cap : '→suppress')).join(', ') +
@@ -714,7 +719,7 @@ async function process(threats, targetPath, options, pythonDeps, warnings, scann
   // blocks scoring. Write whenever delta-mode is enabled (default ON) AND we
   // have a concrete package@version pair.
   if (
-    globalThis.process.env.MUADDIB_DELTA_MODE !== '0' &&
+    !pypiWide && globalThis.process.env.MUADDIB_DELTA_MODE !== '0' &&
     packageName && packageVersion
   ) {
     try {
