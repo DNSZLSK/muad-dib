@@ -253,10 +253,10 @@ async function readAdvisories(fetchAll, maxPages) {
   return { rows, short: since => lists.find(l => l.truncated && (since === null || !(l.oldest < since)))?.eco };
 }
 
-/** Everything the monitor recorded about the wanted packages. `covered` is null without a history and a ledger. */
+/** Everything the monitor recorded about the wanted packages. `covered` is null without a history and a ledger. `recordedFrom`: the first scan of either. */
 function readEvents({ dataDir, archiveDir, historyDir, ledgerFile }, wanted) {
   const history = readHistory(historyDir, wanted), ledger = readLedger(ledgerFile, wanted), covered = history.covered || ledger.covered;
-  return { covered, events: covered && [...history.events, ...ledger.events, ...readAbandoned(path.join(dataDir, 'abandoned-scans'), wanted), ...readArchive(archiveDir)] };
+  return { covered, recordedFrom: Math.min(history.covered?.from ?? Infinity, ledger.covered?.from ?? Infinity), events: covered && [...history.events, ...ledger.events, ...readAbandoned(path.join(dataDir, 'abandoned-scans'), wanted), ...readArchive(archiveDir)] };
 }
 
 /** Without every advisory list, or without scan data, there is no rate and the last report stays. */

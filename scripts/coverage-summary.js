@@ -31,8 +31,10 @@ const MIN_FREE_BYTES = 5 * 1024 ** 3;
 const SAME_SCAN_MS = 10 * 60 * 1000;         // the sandbox runs between the archive record and the alert line
 
 const MISSED = CLASSES.slice(CLASSES.indexOf('scannedClean')).flatMap(c => c === 'noVerdict' ? ['abandoned', c] : c); // noVerdict: failed or filtered
-// Best first. `versionUncertain`: recorded, not suspect, and nothing says if the advisory is about that version.
-const RESULTS = ['suspectBefore', 'suspectAfter', 'suspectUncertain', ...MISSED].toSpliced(-2, 0, 'versionUncertain');
+// Best first. `notJudgeable` is last: a package with a miss is a miss. Its reasons: see notJudged, and `versionUncertain`
+// (recorded, not suspect, and nothing says if the advisory is about that version).
+const RESULTS = ['suspectBefore', 'suspectAfter', 'suspectUncertain', ...MISSED, 'notJudgeable'];
+const REASONS = ['versionUncertain', 'olderAdvisory', 'beforeHistory'];
 
 const LIST_TYPES = ['known_malicious_package', 'pypi_malicious_package', 'dependency_ioc_match', 'known_malicious_hash', 'ioc_match', 'ioc_string_match',
   'stub_with_string_ioc', 'shai_hulud_marker', 'sandbox_known_exfil_domain'];
@@ -60,10 +62,29 @@ const isSuspect = e => e.outcome === 'suspect' || e.outcome === 'confirmed';
 const classOfScan = e => e.outcome === 'dropped' ? 'abandoned' : classOfEvent({ versionRange: '*' }, e)[0];
 
 /**
- * What happened to one version. `rows`: every advisory that may name it, for the date. `certain`: one of the period
- * does name it. `events`: everything recorded about the package.
+ * Why a version without a trace says nothing about the monitor, or null when it is a miss. `olderAdvisory`: named before
+ * the period. `beforeHistory`: named before the first scan recorded. A new advisory about a new version is judged,
+ * whatever older ones say of the package. `asking`: the advisories of the period that ask about this version.
  */
-function assess(rows, version, certain, events) {
+function notJudged(rows, asking, version, { since, historyFrom }) {
+  const names = r => inRange(r.versionRange, version) === true;
+  const reasonOf = naming => {
+    // Only added to an advisory: the version may be as old as it is. With an advisory of its own, the addition has its date.
+    const onlyAdded = naming.every(r => r.doubt === 'versionAddedLater');
+    const date = Math.min(...naming.map(r => onlyAdded ? timeOf(r.published_at) : namedAt(r)));
+    if (date >= historyFrom && (onlyAdded || date >= since)) return null;
+    return date < since ? 'olderAdvisory' : 'beforeHistory';
+  };
+  // Each advisory asks its own question. A range is only the same as itself; `?` is not even that.
+  const reasons = asking.map(a => reasonOf(rows.filter(r => r === a || names(r) || (r.versionRange === a.versionRange && a.versionRange !== '?'))));
+  return reasons.includes(null) ? null : REASONS.find(r => reasons.includes(r));
+}
+
+/**
+ * What happened to one version. `rows`: every advisory that may name it, for the date. `certain`: one of the period
+ * does name it. `events`: everything recorded about the package. `unjudged`: see notJudged, asked without a trace only.
+ */
+function assess(rows, version, certain, events, unjudged) {
   // A range that may name the version cannot have done it before it was added to its advisory.
   const oldest = list => Math.min(...list.map(r => r.doubt === 'versionRange' ? namedAt(r) : timeOf(r.published_at)));
   const published = oldest(rows), sure = oldest(rows.filter(r => !r.doubt)); // Infinity without a sure date
@@ -72,9 +93,12 @@ function assess(rows, version, certain, events) {
   const mine = events.filter(e => e.version && e.version === version && !((e.line || e.archived) && cleared.some(c => sameScan(c, e))));
   const suspects = mine.filter(isSuspect), base = { version, publishedAt: isoOf(published) };
   if (!suspects.length) {
+    const unsure = !certain && mine.length > 0;
+    if (unsure && events.some(e => !e.version && isSuspect(e))) return { ...base, result: 'suspectUncertain', reason: 'versionRange' };
     // A package can be given up, or wait, before its version is read.
     const unread = events.filter(e => !e.version).map(classOfScan).map(c => c === 'abandoned' || c === 'waiting' ? c : 'noVerdict');
-    const seen = !certain && mine.length ? ['versionUncertain'] : [...unread, ...mine.map(classOfScan)];
+    const seen = [...unread, ...mine.map(classOfScan)], reason = unsure ? 'versionUncertain' : seen.length ? null : unjudged();
+    if (reason) return { ...base, result: 'notJudgeable', reason };
     return { ...base, result: RESULTS.find(c => seen.includes(c)) || (events.length ? 'otherVersion' : 'noTrace') };
   }
   const known = suspects.filter(e => e.ecosystem && Number.isFinite(e.at)).sort((a, b) => a.at - b.at), first = known[0];
@@ -96,8 +120,9 @@ const byResult = list => ({ total: list.length, ...Object.fromEntries(RESULTS.ma
  * advisories name, and with its first suspect when two are equal. An older advisory only makes the date older.
  * @param {Array<{ecosystem,name,versionRange,published_at,withdrawn,doubt,named_at}>} advisories
  * @param {Array} events  see classifyCoverage; `line`: an alert line, `rules`: what it reported
+ * @param {{since,until,historyFrom}} period  `historyFrom`: the start of the scan history
  */
-function summarize(advisories, events, { since = -Infinity, until = Infinity } = {}) {
+function summarize(advisories, events, { since = -Infinity, until = Infinity, historyFrom = -Infinity } = {}) {
   const excluded = { withdrawn: new Set(), noDate: new Set() }, byPackage = new Map(), seen = groupEvents(events), versions = [], attacks = [];
   let alreadyNamed = 0;
   for (const a of advisories) {
@@ -114,21 +139,21 @@ function summarize(advisories, events, { since = -Infinity, until = Infinity } =
     const found = seen.get(key) || [], scanned = found.map(e => e.version).filter(Boolean);
     const named = [...scanned, ...rows.map(r => /^= (\S+)$/.exec(r.versionRange)?.[1]).filter(Boolean)];
     // Each advisory of the period counts: one that names no version we know still stands for a version (null).
-    const names = new Set(current.flatMap(r => {
-      const list = [...named.filter(v => inRange(r.versionRange, v)), ...scanned.filter(v => inRange(r.versionRange, v) === null)];
-      return list.length ? list : [null];
-    }));
+    const versionsOf = r => [...named.filter(v => inRange(r.versionRange, v)), ...scanned.filter(v => inRange(r.versionRange, v) === null)];
+    const names = new Set(current.flatMap(r => versionsOf(r).length ? versionsOf(r) : [null]));
     const results = [...names].map(version => {
       const naming = rows.filter(r => inRange(r.versionRange, version) !== false)
         .map(r => inRange(r.versionRange, version) ? r : { ...r, doubt: 'versionRange' });
-      return { package: key, ...assess(naming, version, current.some(r => inRange(r.versionRange, version)), found) };
+      const asking = current.filter(r => version ? inRange(r.versionRange, version) : !versionsOf(r).length);
+      return { package: key, ...assess(naming, version, current.some(r => inRange(r.versionRange, version)), found, () => notJudged(rows, asking, version, { since, historyFrom })) };
     });
     versions.push(...results);
-    attacks.push(results.reduce((a, b) => (RESULTS.indexOf(a.result) - RESULTS.indexOf(b.result) || (timeOf(a.firstSuspectAt) ?? 0) - (timeOf(b.firstSuspectAt) ?? 0)) <= 0 ? a : b));
+    attacks.push(results.reduce((a, b) => (RESULTS.indexOf(a.result) - RESULTS.indexOf(b.result) || REASONS.indexOf(a.reason) - REASONS.indexOf(b.reason) || (timeOf(a.firstSuspectAt) ?? 0) - (timeOf(b.firstSuspectAt) ?? 0)) <= 0 ? a : b));
   }
   const of = result => attacks.filter(a => a.result === result), leads = of('suspectBefore').map(a => a.leadHours).sort((a, b) => a - b);
   const facts = list => ({ origin: count(list, 'origin'), alertDecided: count(list, 'alertDecided') });
-  return { alreadyNamed, packages: byResult(attacks), versions: byResult(versions), medianLeadHours: leads.length ? Math.round((leads[(leads.length - 1) >> 1] + leads[leads.length >> 1]) * 50) / 100 : null,
+  // The groups: suspectBefore, suspectAfter, suspectUncertain, missed and notJudgeable. Every package is in one of them.
+  return { alreadyNamed, packages: byResult(attacks), versions: byResult(versions), missed: attacks.filter(a => MISSED.includes(a.result)).length, notJudgeable: count(of('notJudgeable'), 'reason'), medianLeadHours: leads.length ? Math.round((leads[(leads.length - 1) >> 1] + leads[leads.length >> 1]) * 50) / 100 : null,
     before: facts(of('suspectBefore')), after: facts(of('suspectAfter')), uncertain: count(of('suspectUncertain'), 'reason'),
     // Packages without any other advisory.
     excluded: Object.fromEntries(Object.entries(excluded).map(([why, keys]) => [why, [...keys].filter(k => !byPackage.has(k)).length])), attacks };
@@ -157,8 +182,8 @@ function print(r) {
     console.log(`    found by     : ${list(r[when].origin)}\n    alert decided: ${list(r[when].alertDecided)}`);
   }
   console.log(`\n  Classified suspect, not comparable with the advisory: ${p.suspectUncertain} (${list(r.uncertain)})`);
-  console.log(`\n  Recorded, not suspect, but the advisory may be about another version: ${p.versionUncertain}`);
-  console.log(`\n  Missed: ${MISSED.reduce((n, c) => n + p[c], 0)}\n${MISSED.map(c => `    ${c.padEnd(13)}: ${p[c]}`).join('\n')}\n`);
+  console.log(`\n  Missed: ${r.missed}\n${MISSED.map(c => `    ${c.padEnd(13)}: ${p[c]}`).join('\n')}`);
+  console.log(`\n  Not judgeable: ${p.notJudgeable} (${list(r.notJudgeable)})\n`);
   console.log(`  Not counted: ${r.excluded.withdrawn} withdrawn, ${r.excluded.noDate} without a date\n`);
   for (const limit of r.limits) console.log(`  ${limit}`);
 }
@@ -186,16 +211,18 @@ async function runSummary({ fetchAll, fetchOsv: download, args: { since, until, 
       } catch (err) { return stop(`the OSV ${eco} list could not be read (${err.message})`); }
     }
     const wanted = new Set(rows.map(r => keyOf(r.ecosystem, r.name)));
-    const { covered, events } = readEvents(sources, wanted);
+    const { covered, recordedFrom, events } = readEvents(sources, wanted);
     if (!covered) return stop('no scan history and no scan ledger');
     const lines = readAlertLines(sources.dataDir, wanted, since - LOOK_BACK_MS);
-    const report = { generatedAt: isoOf(Date.now()), since: isoOf(since), until: isoOf(until), covered: { ...covered, from: isoOf(covered.from), to: isoOf(covered.to) }, unreadable,
+    const report = { generatedAt: isoOf(Date.now()), since: isoOf(since), until: isoOf(until), covered: { ...covered, from: isoOf(covered.from), to: isoOf(covered.to) }, recordedFrom: isoOf(recordedFrom), unreadable,
       limits: ['"alert decided" is the decision of the scan. It does not say whether a message was sent.',
-        `"noTrace": not scanned, or published before the scan history (${isoOf(covered.from)}).`,
+        `"noTrace": not scanned, or published before the scan history (${isoOf(recordedFrom)}).`,
+        '"Not judgeable": nothing was recorded, and the version was named before the scan history ("beforeHistory") or by an advisory older than the period ("olderAdvisory"); or a version was recorded, and the advisory may be about another one ("versionUncertain").',
+        'A suspect counts whatever its date, a miss does not: they give no detection rate.',
         ...(github.short(null) ? ['Not every GitHub advisory was read (--max-pages): an older date may be missing, and a lead may be too long.'] : []),
         ...(unreadable ? [`${unreadable} OSV advisories could not be read.`] : []),
         ...(lines.length ? [] : ['No alert line about these packages: "found by" may be unknown.'])],
-      ...summarize(rows, [...events, ...lines], { since, until }) };
+      ...summarize(rows, [...events, ...lines], { since, until, historyFrom: recordedFrom }) };
     require('../src/monitor/state.js').atomicWriteFileSync(path.join(sources.dataDir, 'coverage-summary.json'), JSON.stringify(report, null, 2));
     if (json) console.log(JSON.stringify(report, null, 2)); else print(report);
     return 0;
