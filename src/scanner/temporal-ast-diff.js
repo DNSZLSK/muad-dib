@@ -24,7 +24,7 @@ const os = require('os');
 const walk = require('acorn-walk');
 const { findJsFiles, forEachSafeFile, debugLog } = require('../utils.js');
 const { fetchPackageMetadata, getLatestVersions } = require('../temporal-analysis.js');
-const { downloadToFile, extractTarGz, sanitizePackageName } = require('../shared/download.js');
+const { downloadToFile, extractArchiveDetailed, sanitizePackageName } = require('../shared/download.js');
 const { acquireRegistrySlot, releaseRegistrySlot } = require('../shared/http-limiter.js');
 
 const { safeParse } = require('../shared/constants.js');
@@ -122,7 +122,7 @@ function _fetchVersionMetadataHttp(packageName, version) {
  * @param {string} packageName - npm package name (scoped or unscoped)
  * @param {string} version - Exact version string (e.g. "4.17.21")
  * @param {object} [document] - Registry document: its archive address saves a request
- * @returns {Promise<{dir: string, cleanup: Function}>}
+ * @returns {Promise<{dir: string, partial: boolean, cleanup: Function}>}
  */
 async function fetchPackageTarball(packageName, version, document = null) {
   let tarballUrl = document?.versions?.[version]?.dist?.tarball;
@@ -136,7 +136,7 @@ async function fetchPackageTarball(packageName, version, document = null) {
   if (!fs.existsSync(tmpBase)) fs.mkdirSync(tmpBase, { recursive: true });
   const tmpDir = fs.mkdtempSync(path.join(tmpBase, `${safeName}-${version}-`));
 
-  let extractedDir;
+  let report;
   try {
     const tgzPath = path.join(tmpDir, 'package.tar.gz');
     // Tarball downloads go through the shared semaphore (npm CDN)
@@ -146,7 +146,9 @@ async function fetchPackageTarball(packageName, version, document = null) {
     } finally {
       releaseRegistrySlot();
     }
-    extractedDir = extractTarGz(tgzPath, tmpDir);
+    try {
+      report = extractArchiveDetailed(tgzPath, tmpDir, { format: 'targz', ecosystem: 'npm' });
+    } catch (err) { throw Object.assign(err, { archiveNotRead: true }); }
   } catch (err) {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (e) { debugLog('tmpDir cleanup failed:', e.message); }
     throw err;
@@ -156,7 +158,7 @@ async function fetchPackageTarball(packageName, version, document = null) {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (e) { debugLog('tmpDir cleanup failed:', e.message); }
   };
 
-  return { dir: extractedDir, cleanup };
+  return { dir: report.dir, partial: report.partial, cleanup };
 }
 
 /**
@@ -271,7 +273,8 @@ function extractPatternsFromSource(source, patterns) {
  * @param {string} packageName - npm package name
  * @param {string} versionA - Older version
  * @param {string} versionB - Newer version
- * @returns {Promise<{added: string[], removed: string[]}>}
+ * @returns {Promise<{added: string[], removed: string[], partial: boolean}>}
+ *   partial = one of the archives was not read to its end
  *   added   = patterns in versionB but NOT in versionA (new dangerous capabilities)
  *   removed = patterns in versionA but NOT in versionB
  */
@@ -293,7 +296,7 @@ async function compareAstPatterns(packageName, versionA, versionB, document = nu
     const added = [...patternsB].filter(p => !patternsA.has(p));
     const removed = [...patternsA].filter(p => !patternsB.has(p));
 
-    return { added, removed };
+    return { added, removed, partial: !!(resultA.partial || resultB.partial) };
   } finally {
     if (cleanupA) cleanupA();
     if (cleanupB) cleanupB();
@@ -342,6 +345,7 @@ async function detectSuddenAstChanges(packageName, document = null) {
     latestVersion: newestEntry.version,
     previousVersion: previousEntry.version,
     suspicious: findings.length > 0,
+    partial: diff.partial,
     findings,
     metadata: {
       latestPublishedAt: newestEntry.publishedAt,

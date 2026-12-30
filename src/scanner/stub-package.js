@@ -46,6 +46,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { readManifestFile } = require('../shared/package-manifest.js');
 
 const STUB_BYTES_THRESHOLD = 500;
 
@@ -108,7 +109,7 @@ function analyzePackageDir(pkgDir) {
   if (!fs.existsSync(manifestPath)) return null;
   let pkgJson;
   try {
-    pkgJson = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    pkgJson = readManifestFile(manifestPath);
   } catch {
     return null;
   }

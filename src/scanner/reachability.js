@@ -25,6 +25,7 @@
  */
 const fs = require('fs');
 const path = require('path');
+const { readManifestFile } = require('../shared/package-manifest.js');
 const { resolveLocal, extractLocalImports, parseFile, toRel, isFileExists } = require('./module-graph');
 const { markIncomplete } = require('../shared/completeness.js');
 
@@ -210,7 +211,7 @@ function runScriptNames(cmd) {
 function getInstallHookEntryPoints(packagePath) {
   let pkg;
   try {
-    pkg = JSON.parse(fs.readFileSync(path.join(packagePath, 'package.json'), 'utf8'));
+    pkg = readManifestFile(path.join(packagePath, 'package.json'));
   } catch {
     return [];
   }
@@ -245,7 +246,7 @@ function getEntryPoints(packagePath) {
   const pkgJsonPath = path.join(packagePath, 'package.json');
   let pkg;
   try {
-    pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
+    pkg = readManifestFile(pkgJsonPath);
   } catch {
     return [];
   }

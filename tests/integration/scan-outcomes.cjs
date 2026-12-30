@@ -30,6 +30,7 @@ const WORKER = `
   if (typeof a === 'string') parentPort.postMessage({ type: 'error', message: a });
   else {
     const n = s => a.threats.filter(t => t.severity === s).length;
+    if (workerData.scanContext.extractionFindings) a.partial = true; // as the real scan does
     parentPort.postMessage({ type: 'result', data: { threats: a.threats, analysis: { incomplete: a.partial ? [{ component: 'moduleGraph', reason: 'timeout' }] : [] },
       summary: { total: a.threats.length, critical: n('CRITICAL'), high: n('HIGH'), medium: n('MEDIUM'), low: n('LOW'), riskScore: a.score || 0,
         riskLevel: a.score ? 'HIGH' : 'SAFE', analysisStatus: a.partial ? 'INCONCLUSIVE' : 'COMPLETE' } } });
@@ -40,6 +41,9 @@ const DRIVER = `
   const fs = require('node:fs'), path = require('node:path'), dir = process.argv[1];
   const src = f => require(path.resolve('src', f));
   src('monitor/state').getParisHour = () => 12; // no daily report before 8 o'clock
+  // Small archives are extracted in this thread, with this limit. The extraction pool keeps the real one.
+  if (process.env.SMALL_ARCHIVES) src('shared/constants').MAX_EXTRACTED_SIZE = 8e6;
+  const realDownload = src('shared/download').downloadToFile;
   let download = async (url, dest) => fs.copyFileSync(path.join(dir, url.match(/one-pkg-(.+)\\.tgz/)[1] + '.tgz'), dest);
   src('shared/download').downloadToFile = (url, dest) => download(url, dest);
   // Only one clean sample in a hundred is written: count the calls.
@@ -160,7 +164,7 @@ const NOT_ALIKE = {
 
 module.exports = async function scanOutcomeTests() {
   const each = list => `const out = {}; for (const v of ${JSON.stringify(list)}) out[v] = await scan(v); return out;`;
-  const [seen, large, refused, unbuilt, boxed, temporal, others, interrupted, shown] = await Promise.all([
+  const [seen, large, refused, damaged, unbuilt, boxed, temporal, others, interrupted, shown] = await Promise.all([
     drive(each(Object.keys(ANSWERS))),
     drive(`const large = { unpackedSize: 20 * 1024 * 1024 }; const read = await scan('1.0.0', large);
       quickFails = true;
@@ -168,11 +172,43 @@ module.exports = async function scanOutcomeTests() {
     // Archives over the limit: known from the registry, once received, refused while received, refused when opened.
     drive(`const out = { announced: await scan('1.0.0', { unpackedSize: 60 * 1024 * 1024 }) };
       download = async (url, dest) => { fs.writeFileSync(dest, ''); fs.truncateSync(dest, 51 * 1024 * 1024); }; out.received = await scan('1.0.1');
-      download = async () => { throw new Error('Package too large: 60000000 bytes (max 52428800)'); }; out.stopped = await scan('1.1.0');
+      // The real download, from a server that announces too much or sends too much.
+      download = realDownload; const https = require('node:https'), { PassThrough } = require('node:stream');
+      const serve = (headers, bytes) => { https.get = (url, options, done) => { const req = new (require('node:events'))(); req.destroy = () => {};
+        setImmediate(() => { const res = Object.assign(new PassThrough(), { statusCode: 200, headers }); done(res); res.on('error', () => {}); res.end(Buffer.alloc(bytes)); }); return req; }; };
+      serve({ 'content-length': '60000000' }, 0); out.stopped = await scan('1.1.0');
+      serve({}, 51 * 1024 * 1024); out['stopped on the way'] = await scan('1.1.0');
       const Zip = require('adm-zip'), zip = new Zip(); zip.addFile('one.txt', Buffer.alloc(51 * 1024 * 1024)); const wheel = path.join(dir, 'one.whl'); zip.writeZip(wheel);
       download = async (url, dest) => fs.copyFileSync(wheel, dest);
       out.opened = await scan('1.1.1', { ecosystem: 'pypi', tarballUrl: 'https://files.pythonhosted.org/one_pkg-1.1.1-py3-none-any.whl', integrity: null });
-      return out;`),
+      // Archives that pass the limit once decompressed. An sdist declares its size at its end; the second one goes through the extraction pool.
+      const { execFileSync } = require('node:child_process'), { randomBytes } = require('node:crypto');
+      const packed = (name, ...parts) => { const d = path.join(dir, name, 'one_pkg-1.1.0'); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, 'package.json'), '{}');
+        fs.writeFileSync(path.join(d, 'PKG-INFO'), 'Metadata-Version: 2.1\\nName: one-pkg\\nVersion: 1.1.0\\n'); fs.writeFileSync(path.join(dir, name, 'answer'), '1.0.0');
+        parts.forEach((p, i) => fs.writeFileSync(path.join(d, 'z' + i), p)); execFileSync('tar', ['czf', name + '.tgz', '-C', name, 'answer', ...['PKG-INFO', 'package.json', ...parts.keys().map(i => 'z' + i)].map(f => 'one_pkg-1.1.0/' + f)], { cwd: dir }); return path.join(dir, name + '.tgz'); };
+      const says = (n, file) => { const b = fs.readFileSync(file); b.writeUInt32LE(n, b.length - 4); fs.writeFileSync(file, b); return file; };
+      const cut = file => { const b = fs.readFileSync(file).subarray(0, 1e5); b.writeUInt32LE(0x7fffffff, b.length - 4); fs.writeFileSync(file, b); return file; };
+      const pooled = path.join(dir, 'pooled.whl'), large = new Zip(); large.addFile('a', randomBytes(2e6)); large.addFile('b', Buffer.alloc(51 * 1024 * 1024)); large.writeZip(pooled);
+      for (const [k, file, eco] of [['npm archive', packed('big', Buffer.alloc(9e6)), 'npm'], ['sdist', packed('lie', Buffer.alloc(9e6)), 'pypi'],
+        ['sdist that says little', says(100, packed('little', Buffer.alloc(9e6))), 'pypi'], ['wheel, pool', pooled, 'pypi'],
+        // Small, whatever its last bytes say.
+        ['small, says a lot', says(0x7fffffff, packed('said', 'x')), 'pypi'], ['small, cut', cut(packed('cut', randomBytes(2e5))), 'pypi']]) {
+        download = async (url, dest) => fs.copyFileSync(file, dest);
+        out[k] = await scan('1.1.0', { ecosystem: eco, integrity: eco === 'pypi' ? 'sha256-' + require('node:crypto').createHash('sha256').update(fs.readFileSync(file)).digest('base64') : null, ...(eco === 'pypi' && { tarballUrl: 'https://files.pythonhosted.org/one_pkg-1.1.0' + (file === pooled ? '-py3-none-any.whl' : '.tar.gz') }) });
+      }
+      return out;`, { SMALL_ARCHIVES: '1', MUADDIB_INLINE_EXTRACT_MB: '1' }),
+    drive(`const zlib = require('node:zlib'), out = {}, sent = []; q._deps.sendWebhook = async (u, p) => { sent.push(p.embeds[0].title); };
+      fs.writeFileSync(path.join(dir, '1.0.0/package/last'), require('node:crypto').randomBytes(20000));
+      fs.writeFileSync(path.join(dir, '1.0.0/package/PKG-INFO'), 'Metadata-Version: 2.1\\nName: one-pkg\\nVersion: 1.0.0\\n');
+      const tar = require('node:child_process').execFileSync('tar', ['cf', '-', ...['package.json', 'answer', 'PKG-INFO', 'last'].map(f => 'package/' + f)], { cwd: path.join(dir, '1.0.0') });
+      const gz = zlib.gzipSync(tar), last = tar.lastIndexOf('ustar') - 257;
+      for (const [k, b] of [['whole', gz], ['header', zlib.gzipSync(tar.subarray(0, last + 100))], ['data', gz.subarray(0, gz.length - 4)], ['half', gz.subarray(0, gz.length - 10000)]]) for (const eco of ['npm', 'pypi']) {
+        download = async (url, dest) => fs.writeFileSync(dest, b); sent.length = 0;
+        const hash = a => a + '-' + require('node:crypto').createHash(a).update(b).digest('base64');
+        const r = await scan('1.0.0', { ecosystem: eco, isIOCMatch: true, integrity: hash(eco === 'npm' ? 'sha512' : 'sha256'), ...(eco === 'pypi' && { tarballUrl: 'https://files.pythonhosted.org/one_pkg-1.0.0.tar.gz' }) });
+        out[k + ', ' + eco] = { ...r, sent: [...sent] };
+      }
+      return out;`, { MUADDIB_WEBHOOK_URL: 'https://discord.com/api/webhooks/1/x' }),
     drive(`unbuilt = true; ${each(['1.0.0', '1.0.1', '1.1.0', '1.4.0', '1.4.1', '1.5.0'])}`),
     drive(`const out = { 'other content': await scan('1.0.0', { integrity: sha('1.1.0') }) }; for (box of ['none', 'nothing', 'found']) { out[box] = await scan('1.4.0'); out['first, ' + box] = await scan('1.0.0', { firstPublish: true, _cacheTrigger: { shouldCache: true, reason: 'first_publish', retentionDays: 1 } }); }
       box = 'nothing'; out['first, other content'] = await scan('1.0.0', { integrity: sha('1.1.0'), firstPublish: true, _cacheTrigger: { shouldCache: true, reason: 'first_publish', retentionDays: 1 } }); out.cleared = await scan('1.5.0');
@@ -275,13 +311,29 @@ module.exports = async function scanOutcomeTests() {
     assert.equal(r.alerted.outcome, 'suspect');
   });
   await check('an archive too large to be read is incomplete, and in the ledger', refused, r => {
-    for (const k of ['announced', 'received', 'stopped', 'opened']) {
+    for (const k of ['announced', 'received', 'stopped', 'stopped on the way', 'opened', 'npm archive', 'sdist', 'sdist that says little', 'wheel, pool']) {
       assert.deepEqual([r[k].outcome, r[k].source, r[k].memory], ['size_skip', 'archive_too_large', { scanned: 1, clean: 0, incomplete: 1, suspect: 0 }], k);
       counted(r[k], { incomplete: 1 });
       // Not a failure of the monitor, but the package still has no verdict.
       assert.equal(r[k].failures, 0, k);
-      assert.match(r[k].failure, /too large|exceeds/, k);
+      assert.ok(r[k].failure, k);
     }
+  });
+  await check('an archive that stops too early is incomplete, never clean', damaged, r => {
+    for (const eco of ['npm', 'pypi']) {
+      assert.deepEqual([r['whole, ' + eco].outcome, r['whole, ' + eco].sent], ['clean', []], eco);
+      for (const k of ['header, ' + eco, 'data, ' + eco, 'half, ' + eco]) {
+        assert.deepEqual([r[k].outcome, r[k].memory], ['incomplete', { scanned: 1, clean: 0, incomplete: 1, suspect: 0 }], k);
+        counted(r[k], { incomplete: 1 });
+      }
+    }
+  });
+  await check('a known malicious package whose compressed data is cut keeps its alert', damaged, r => {
+    for (const k of ['data, npm', 'data, pypi', 'half, npm', 'half, pypi']) assert.deepEqual(r[k].sent.map(t => /Known Malicious Package/.test(t)), [true], k);
+  });
+  await check('a small archive is never one too large, whatever size it declares', refused, r => {
+    const of = k => [r[k].outcome, r[k].source === 'archive_too_large'];
+    assert.deepEqual({ says: of('small, says a lot'), cut: of('small, cut') }, { says: ['incomplete', false], cut: ['incomplete', false] }); // read, and nothing found by the worker above
   });
   await check('every place shows the same counts, and they add up to the total', shown, r => {
     for (const [place, counts] of Object.entries(r.places)) {
@@ -293,7 +345,7 @@ module.exports = async function scanOutcomeTests() {
     assert.doesNotMatch(r.whole, /Not classified/);
     assert.deepEqual(new Set(r.live), new Set([r.live[2]]));
   });
-  const cases = Object.entries({ seen, large, refused, temporal, 'without a sample': unbuilt, sandbox: boxed, 'other paths': others, interrupted })
+  const cases = Object.entries({ seen, large, refused, damaged, temporal, 'without a sample': unbuilt, sandbox: boxed, 'other paths': others, interrupted })
     .flatMap(([group, from]) => from.error ? [[group, from]] : Object.entries(from.value).map(([k, r]) => [group + ', ' + k, r]));
   await check('each scan is counted once, with the same result in memory, the statistics, the ledger and the history', { value: cases }, list => {
     const wrong = {};

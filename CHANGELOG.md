@@ -37,6 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Archives and `package.json` read the way npm does (`src/shared/npm-layout.js`, `src/shared/package-manifest.js`).** The scan covers the files npm installs from an archive, and every scanner reads `package.json` with the same reader. The decompressed size of npm and PyPI archives is bounded. An archive refused for its size, or read only in part, is reported as incomplete.
+
 - **Monitor: a training sample that cannot be built no longer costs the scan its line (`src/monitor/queue.js`).** The scan ledger and the scan history are written in every case. Its `sandbox` field now says `run` for every scan that ran it.
 - **Monitor: every scan is counted once, the same way in every report (`src/monitor/scan-buckets.js`).** Clean, incomplete, suspect or error. A scan that did not read the whole package is no longer clean, and a failed one is no longer a suspect.
 - **Monitor: requests for a scoped package are counted under the right kind (`src/monitor/npm-requests.js`).** An encoded `@` made a package document count as a version.

@@ -1431,7 +1431,7 @@ async function evaluateCorpusDir(corpusDir, options = {}) {
     let archiveThreats;
     try {
       fs.mkdirSync(scratch, { recursive: true });
-      const report = extractArchiveDetailed(archivePath, scratch);
+      const report = extractArchiveDetailed(archivePath, scratch, { ecosystem: /\.tgz$/i.test(archivePath) ? 'npm' : null });
       extractedDir = report.dir;
       archiveThreats = extractionFindings(report);
     } catch (err) {

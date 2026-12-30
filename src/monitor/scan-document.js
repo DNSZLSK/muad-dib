@@ -118,7 +118,7 @@ function createScanDocument(name, { signal = null, kept = null, retryMs = RETRY_
       const results = await Promise.all(CHECKS.map(async ([check, enabled, run]) => {
         if (!enabled()) return null;
         const result = missing ? null : await run(name, dailyAlerts, history).catch(() => null);
-        if (!result) skipped.add(check);
+        if (!result || result.partial) skipped.add(check);
         return result;
       }));
       if (skipped.size) console.log(`[MONITOR] NOT DONE: ${name}@${version}: ${[...skipped].join(', ')}${missing ? ` (${missing})` : ''}`);
@@ -180,6 +180,7 @@ async function releaseAlone(name, version, get) {
 function checksNotDone(document, result) {
   if (!document) return [];
   if (result?.analysis?.incomplete?.some(e => e.component === 'scanTrustedDepDiff')) document.skip('dependencies');
+  for (const e of result?.analysis?.incomplete || []) if (e.component === 'packageJson') document.skip(`package_json:${e.reason}`);
   return document.notDone();
 }
 
@@ -192,11 +193,6 @@ function isComplete(result) {
 function countIncomplete(stats, updateScanStats) {
   stats.incomplete = (stats.incomplete || 0) + 1;
   updateScanStats('incomplete');
-}
-
-/** Was the archive refused for its size, during the download or when it was opened? */
-function isTooLarge(err) {
-  return /^(Package too large|Zip extract refused: total uncompressed size)/.test(err?.message || '');
 }
 
 /** Count an archive too large to be read. Without a verdict, the caller still treats it as a scan that failed. */
@@ -217,4 +213,4 @@ function countClean(stats, result, updateScanStats) {
   return `INCOMPLETE (not done: ${result._notDone?.length ? result._notDone.join(', ') : 'analysis'})`;
 }
 
-module.exports = { createScanDocument, releaseAlone, lastPublished, checksNotDone, isComplete, countIncomplete, countClean, isTooLarge, countTooLarge };
+module.exports = { createScanDocument, releaseAlone, lastPublished, checksNotDone, isComplete, countIncomplete, countClean, countTooLarge };

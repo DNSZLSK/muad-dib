@@ -19,6 +19,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { readManifestFile } = require('../shared/package-manifest.js');
 
 // Lazy import: npm-registry transitively requires acorn. Keeping it lazy lets
 // pure sync helpers (findTyposquatMatch, levenshteinDistance) load before
@@ -337,7 +338,7 @@ async function scanTyposquatting(targetPath) {
 
   let packageJson;
   try {
-    packageJson = JSON.parse(fs.readFileSync(packageJsonPath, 'utf8'));
+    packageJson = readManifestFile(packageJsonPath);
   } catch {
     return threats;
   }

@@ -22,7 +22,8 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const AdmZip = require('adm-zip');
-const { MAX_TARBALL_SIZE, DOWNLOAD_TIMEOUT, MAX_EXTRACTED_SIZE } = require('./constants.js');
+const { MAX_TARBALL_SIZE, DOWNLOAD_TIMEOUT } = require('./constants.js');
+const { tooLarge } = require('./too-large.js');
 const { registryAuthHeaders } = require('./registry-auth.js');
 const { auditTarGz } = require('./tar-audit.js');
 
@@ -213,7 +214,7 @@ function downloadToFile(url, destPath, timeoutMs = DOWNLOAD_TIMEOUT) {
           const contentLength = parseInt(res.headers['content-length'], 10);
           if (contentLength && contentLength > MAX_TARBALL_SIZE) {
             res.resume();
-            return reject(new Error(`Package too large: ${contentLength} bytes (max ${MAX_TARBALL_SIZE})`));
+            return reject(tooLarge(`Package too large: ${contentLength} bytes (max ${MAX_TARBALL_SIZE})`));
           }
           const fileStream = fs.createWriteStream(destPath);
           let downloadedBytes = 0;
@@ -223,7 +224,7 @@ function downloadToFile(url, destPath, timeoutMs = DOWNLOAD_TIMEOUT) {
               res.destroy();
               fileStream.destroy();
               try { fs.unlinkSync(destPath); } catch {}
-              reject(new Error(`Package too large: ${downloadedBytes}+ bytes (max ${MAX_TARBALL_SIZE})`));
+              reject(tooLarge(`Package too large: ${downloadedBytes}+ bytes (max ${MAX_TARBALL_SIZE})`));
             }
           });
           res.pipe(fileStream);
@@ -267,57 +268,22 @@ function detectArchiveFormat(archivePath) {
   return 'unknown';
 }
 
-// SECURITY (M4 — audit 2026-07): PARTIAL tar-bomb mitigation.
-// Reads the gzip ISIZE trailer (last 4 bytes = uncompressed size mod 2^32) in O(1) memory,
-// synchronously, so _extractTarGzImpl can reject a declared-oversize archive BEFORE spawning
-// `tar` (rejecting pre-spawn matters: worker.terminate() can orphan a running tar child that
-// keeps writing to disk). LIMITATION — this is a PARTIAL mitigation, NOT a hard cap: because
-// ISIZE is mod 2^32, a bomb forged to a multiple of 4GB + (<1GB) wraps under the cap and evades
-// this hint; that narrow residual falls back to the 60s tar timeout. A complete cap requires
-// streaming decompression, which would make extraction async and ripple to all sync callers —
-// tracked as separate tech debt, deliberately not done here.
-function readGzipUncompressedHint(tgzPath) {
-  let fd;
-  try {
-    fd = fs.openSync(tgzPath, 'r');
-    const { size } = fs.fstatSync(fd);
-    if (size < 18) return null; // too small to be a valid gzip member
-    const magic = Buffer.alloc(2);
-    fs.readSync(fd, magic, 0, 2, 0);
-    if (magic[0] !== 0x1f || magic[1] !== 0x8b) return null; // not gzip — let tar error naturally
-    const isize = Buffer.alloc(4);
-    fs.readSync(fd, isize, 0, 4, size - 4);
-    return isize.readUInt32LE(0);
-  } catch {
-    return null; // unreadable hint — never block extraction on a hint failure
-  } finally {
-    if (fd !== undefined) { try { fs.closeSync(fd); } catch { /* ignore */ } }
-  }
-}
-
 /**
  * Extract a tar.gz tarball with the system `tar` binary. Used for npm
  * tarballs and PyPI sdists. Internal implementation — call extractArchive
  * for new code; extractTarGz remains as a thin wrapper for the existing
  * scanner/temporal-ast-diff.js callsite.
+ * `uncompressed` ({ input: Buffer } or { stdin: fd }): the archive, decompressed under the size limit (bounded-archive.js).
  */
-function _extractTarGzImpl(tgzPath, destDir) {
-  // SECURITY (M4): reject a declared-oversize gzip before `tar` ever runs. PARTIAL mitigation
-  // (bypassable by a 4GB-multiple + <1GB forged bomb) — see readGzipUncompressedHint.
-  const uncompressedHint = readGzipUncompressedHint(tgzPath);
-  if (uncompressedHint !== null && uncompressedHint > MAX_EXTRACTED_SIZE) {
-    throw new Error(
-      `Tar extract refused: declared uncompressed size ${uncompressedHint} exceeds ${MAX_EXTRACTED_SIZE} (possible decompression bomb)`
-    );
-  }
+function _extractTarGzImpl(tgzPath, destDir, uncompressed) {
   // Use cwd + relative paths so C: never appears in tar arguments
   // (GNU tar treats C: as remote host, bsdtar doesn't support --force-local)
   const tgzDir = path.dirname(path.resolve(tgzPath));
-  const tgzName = path.basename(tgzPath);
   const relDest = path.relative(tgzDir, path.resolve(destDir)) || '.';
   let tarError = null;
   try {
-    execFileSync('tar', ['xzf', tgzName, '-C', relDest, '--no-same-owner'], { cwd: tgzDir, timeout: 60_000, stdio: 'pipe' });
+    execFileSync('tar', ['xf', '-', '-C', relDest, '--no-same-owner'],
+      { cwd: tgzDir, timeout: 60_000, input: uncompressed.input, stdio: [uncompressed.stdin ?? 'pipe', 'pipe', 'pipe'] });
   } catch (err) {
     // SECURITY (partial-extraction evasion, 2026-11-14): GNU tar and bsdtar extract every
     // member they accept and exit non-zero on the ones they refuse ('..' names, writes through
@@ -327,7 +293,8 @@ function _extractTarGzImpl(tgzPath, destDir) {
     // Still thrown: timeout/signal (status null), tar missing, or nothing extracted at all.
     if (typeof err.status !== 'number' || !_hasAnyEntry(destDir)) throw err;
     const stderr = err.stderr ? err.stderr.toString('utf8') : '';
-    tarError = (stderr.trim() || err.message || 'tar exited non-zero').slice(0, 500);
+    // tar stops at the end of the archive and closes its input (EOF on Windows): nothing is missing.
+    if (!['EPIPE', 'EOF'].includes(err.code) || err.status !== 0) tarError = (stderr.trim() || err.message || 'tar exited non-zero').slice(0, 500);
   }
   const dir = _tarPackageRoot(destDir);
   if (tarError === null) return { dir, partial: false };
@@ -391,7 +358,7 @@ function _extractZipImpl(zipPath, destDir) {
   for (const entry of entries) {
     totalUncompressed += (entry.header && entry.header.size) || 0;
     if (totalUncompressed > MAX_TARBALL_SIZE) {
-      throw new Error(
+      throw tooLarge(
         `Zip extract refused: total uncompressed size ${totalUncompressed} exceeds ${MAX_TARBALL_SIZE}`
       );
     }
@@ -434,6 +401,7 @@ function extractArchive(archivePath, destDir, options = {}) {
 /**
  * Same as extractArchive, but returns the extraction report so the caller can scan a
  * partial extraction and attach its findings (see extractionFindings).
+ * With `options.ecosystem` 'npm', `dir` holds the files npm installs (npm-layout.js).
  * Zip archives keep the all-or-nothing refusal: pip refuses to install a wheel with an
  * escaping entry, so a refused wheel is not an installable evasion.
  *
@@ -443,7 +411,12 @@ function extractArchive(archivePath, destDir, options = {}) {
  */
 function extractArchiveDetailed(archivePath, destDir, options = {}) {
   const format = options.format || detectArchiveFormat(archivePath);
-  if (format === 'targz') return _extractTarGzImpl(archivePath, destDir);
+  if (format === 'targz') {
+    const { extractAsNpm, extractBounded } = require('./npm-layout.js');
+    const runTar = uncompressed => _extractTarGzImpl(archivePath, destDir, uncompressed);
+    if (options.ecosystem === 'npm') return extractAsNpm(archivePath, destDir, runTar);
+    return extractBounded(archivePath, destDir, runTar);
+  }
   if (format === 'zip') return { dir: _extractZipImpl(archivePath, destDir), partial: false };
   throw new Error(`Unsupported archive format for ${path.basename(archivePath)}`);
 }
@@ -513,7 +486,7 @@ function extractArchiveOffThread(archivePath, destDir, options = {}) {
     worker.once('message', (msg) => finish(() => {
       worker.terminate();
       if (msg && msg.ok) resolve(msg.dir);
-      else reject(new Error((msg && msg.error) || 'extractArchiveOffThread: worker reported failure'));
+      else reject(Object.assign(new Error((msg && msg.error) || 'extractArchiveOffThread: worker reported failure'), msg?.code && { code: msg.code }));
     }));
     worker.once('error', (err) => finish(() => { worker.terminate(); reject(err); }));
     worker.once('exit', (code) => finish(() =>
@@ -527,7 +500,7 @@ function extractArchiveOffThread(archivePath, destDir, options = {}) {
  * import it by name. New code should call extractArchive instead.
  */
 function extractTarGz(tgzPath, destDir) {
-  return _extractTarGzImpl(tgzPath, destDir).dir;
+  return extractArchiveDetailed(tgzPath, destDir, { format: 'targz', ecosystem: 'npm' }).dir;
 }
 
 /**
@@ -555,7 +528,6 @@ module.exports = {
   extractionFindings,
   extractArchiveOffThread,
   detectArchiveFormat,
-  _readGzipUncompressedHint: readGzipUncompressedHint,
   sanitizePackageName,
   isAllowedDownloadRedirect,
   normalizeHostname,

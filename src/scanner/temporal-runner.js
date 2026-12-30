@@ -21,6 +21,7 @@ const { detectSuddenLifecycleChange } = require('../temporal-analysis.js');
 const { detectSuddenAstChanges } = require('../temporal-ast-diff.js');
 const { detectPublishAnomaly } = require('../publish-anomaly.js');
 const { detectMaintainerChange } = require('../maintainer-change.js');
+const { markIncomplete } = require('../shared/completeness.js');
 
 /**
  * Run all temporal analyses (lifecycle, AST diff, publish anomaly, maintainer change).
@@ -78,6 +79,7 @@ async function runTemporalAnalyses(targetPath, options, pkgNames) {
           batch.map(name => detectSuddenAstChanges(name))
         );
         for (const r of results) {
+          if (r.reason?.archiveNotRead || r.value?.partial) markIncomplete('temporalAst', 'archive-not-read');
           if (r.status !== 'fulfilled' || !r.value.suspicious) continue;
           const det = r.value;
           for (const f of det.findings) {

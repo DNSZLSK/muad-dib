@@ -32,7 +32,7 @@
  * blocks only the WORKER loop; the parent's loop stays live so those defenses run.
  *
  * Contract: workerData = { archivePath, destDir, format }. Posts exactly one
- * message — { ok: true, dir } on success, { ok: false, error } on failure — and
+ * message — { ok: true, dir } on success, { ok: false, error, code } on failure — and
  * never throws to the thread (the parent also handles a worker 'error', but an
  * explicit message keeps the failure path uniform). All extraction hardening
  * (zip-slip, zip-bomb uncompressed-size cap) lives in extractArchive and runs here.
@@ -45,5 +45,5 @@ try {
   const dir = extractArchive(workerData.archivePath, workerData.destDir, opts);
   parentPort.postMessage({ ok: true, dir });
 } catch (err) {
-  parentPort.postMessage({ ok: false, error: err && err.message ? err.message : String(err) });
+  parentPort.postMessage({ ok: false, error: err && err.message ? err.message : String(err), code: err?.code });
 }

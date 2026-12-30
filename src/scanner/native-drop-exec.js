@@ -59,6 +59,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { readManifestFile } = require('../shared/package-manifest.js');
 
 let acorn = null;
 let walk = null;
@@ -424,7 +425,7 @@ function correlateInstallNativeDropExec(threats, targetPath) {
   try {
     const p = path.join(targetPath, 'package.json');
     if (!fs.existsSync(p)) return null;
-    pkg = JSON.parse(fs.readFileSync(p, 'utf8'));
+    pkg = readManifestFile(p);
   } catch { return null; }
 
   const scripts = pkg && pkg.scripts;

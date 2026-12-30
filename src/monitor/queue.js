@@ -27,6 +27,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { readManifestFile } = require('../shared/package-manifest.js');
 const os = require('os');
 const { Worker } = require('worker_threads');
 const { verifyBytes, verifyManifest } = require('./artifact-identity');
@@ -109,7 +110,8 @@ const {
 const { getNpmLatestTarball, getPyPITarballUrl, isPrereleaseVersion } = require('./ingestion.js');
 const { setAside } = require('./pypi-release-retry.js');
 const { isNotServed, triesOf, versionLimit } = require('./npm-release-retry.js');
-const { createScanDocument, checksNotDone, isComplete, countIncomplete, countClean, isTooLarge, countTooLarge } = require('./scan-document.js');
+const { createScanDocument, checksNotDone, isComplete, countIncomplete, countClean, countTooLarge } = require('./scan-document.js');
+const { isTooLarge } = require('../shared/too-large.js');
 const { checkRelease, withReason } = require('./release-change.js');
 const { keptDocuments } = require('./kept-documents.js');
 const { isTaken, scanOnce } = require('./scan-marks.js');
@@ -235,11 +237,11 @@ const INLINE_EXTRACT_MAX_BYTES = (parseInt(process.env.MUADDIB_INLINE_EXTRACT_MB
 // the (default 0) inline window; the tiny inline path stays available for operators.
 // Resolves to the extraction report ({ dir, partial, ... }): a partial tar extraction is
 // scanned, not dropped (partial-extraction evasion, 2026-11-14).
-function extractGated(archivePath, destDir, compressedSize) {
+function extractGated(archivePath, destDir, compressedSize, ecosystem) {
   if (compressedSize > INLINE_EXTRACT_MAX_BYTES) {
-    return extractInPool(archivePath, destDir, { detailed: true });
+    return extractInPool(archivePath, destDir, { detailed: true, ecosystem });
   }
-  return Promise.resolve(extractArchiveDetailed(archivePath, destDir));
+  return Promise.resolve(extractArchiveDetailed(archivePath, destDir, { ecosystem }));
 }
 
 // First-publish sandbox: max pending sandbox items before deferring first-publish clean scans
@@ -951,7 +953,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
         let bypassQuickScan = false;
         try {
           const _crumb = beginOp('extract:quickscan', { name, version, unpackedSizeMb: Math.round(unpackedSize / 1024 / 1024) });
-          try { extractReport = await extractGated(tgzPath, tmpDir, fileSize); } finally { endOp(_crumb); }
+          try { extractReport = await extractGated(tgzPath, tmpDir, fileSize, ecosystem); } finally { endOp(_crumb); }
           extractedDir = extractReport.dir;
           checkIdentity(extractedDir);
 
@@ -1001,11 +1003,12 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
 
     if (!extractedDir) {
       const _crumb = beginOp('extract:prework', { name, version, unpackedSizeMb: Math.round((meta.unpackedSize || 0) / 1024 / 1024) });
-      try { extractReport = await extractGated(tgzPath, tmpDir, fileSize); } finally { endOp(_crumb); }
+      try { extractReport = await extractGated(tgzPath, tmpDir, fileSize, ecosystem); } finally { endOp(_crumb); }
       extractedDir = extractReport.dir;
       checkIdentity(extractedDir);
     }
     if (extractReport && extractReport.partial) {
+      if (extractReport.damaged) meta.onDamaged?.(extractReport.damaged);
       const hostile = (extractReport.hostileMembers || []).length;
       console.log(`[MONITOR] EXTRACT_PARTIAL: ${name}@${version} - tar refused part of the archive, scanning the extracted members (${hostile} hostile member(s))`);
     }
@@ -1417,7 +1420,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
         // one package.json read + a scan-memory lookup.
         let shardManifest = null;
         try {
-          shardManifest = JSON.parse(fs.readFileSync(path.join(extractedDir, 'package.json'), 'utf8'));
+          shardManifest = readManifestFile(path.join(extractedDir, 'package.json'));
         } catch { /* unreadable manifest → classifyNativeShard treats it as non-shard */ }
         const { isShard: isNativeShard, hasLifecycleScripts: shardHasLifecycle } =
           classifyNativeShard(name, fileCountTotal, shardManifest);
@@ -2421,8 +2424,10 @@ async function scanResolved(item, stats, dailyAlerts, recentlyScanned, downloads
     if (triageMode === 'enforce') effectiveScanMode = triage.mode;
   }
 
+  let damaged = null; // compressed data that no installer accepts: scanned as far as it goes, and still a failure for a known malware
   const scanResult = await scanPackage(item.name, item.version, item.ecosystem, item.tarballUrl, {
     onReceived,
+    onDamaged: reason => { damaged = reason; },
     integrity: item.integrity,
     unpackedSize: item.unpackedSize || 0,
     registryScripts: item.registryScripts || null,
@@ -2438,7 +2443,7 @@ async function scanResolved(item, stats, dailyAlerts, recentlyScanned, downloads
   // race, retries, size-cap rejections - those inflate stats.scanned but
   // would distort the "% of publishes we covered" reading.
   stats.uniqueScanAttempts = (stats.uniqueScanAttempts || 0) + 1;
-  if (scanResult && scanResult.scanFailed) item._scanFailure = scanResult.scanFailed;
+  if (scanResult?.scanFailed || damaged) item._scanFailure = scanResult?.scanFailed || damaged;
   const sandboxResult = scanResult && scanResult.sandboxResult;
   const staticClean = scanResult && scanResult.staticClean;
 

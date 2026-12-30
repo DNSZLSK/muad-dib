@@ -893,7 +893,7 @@ function _resolveLifecycleScopeGate(compound, threats, targetPath) {
   try {
     const pkgPath = pathMod.join(targetPath, 'package.json');
     if (fs.existsSync(pkgPath)) {
-      const pkgData = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      const pkgData = require('./shared/package-manifest.js').readManifestFile(pkgPath);
       const scripts = pkgData.scripts || {};
       const LIFECYCLE_NAMES = ['preinstall', 'install', 'postinstall', 'preuninstall', 'postuninstall', 'prepare'];
       for (const name of LIFECYCLE_NAMES) {

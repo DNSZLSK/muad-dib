@@ -19,6 +19,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const { readManifestFile } = require('../shared/package-manifest.js');
 const { getRule, getRuleDomain } = require('../rules/index.js');
 const { getPlaybook } = require('../response/playbooks.js');
 const { computeReachableFiles, computeReachableFunctions } = require('../scanner/reachability.js');
@@ -183,7 +184,7 @@ async function process(threats, targetPath, options, pythonDeps, warnings, scann
   try {
     const pkgPath = path.join(targetPath, 'package.json');
     if (fs.existsSync(pkgPath)) {
-      const pkgData = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      const pkgData = readManifestFile(pkgPath);
       packageName = pkgData.name || null;
       packageDeps = pkgData.dependencies || null;
       packageVersion = (typeof pkgData.version === 'string') ? pkgData.version : null;
@@ -408,7 +409,7 @@ async function process(threats, targetPath, options, pythonDeps, warnings, scann
       try {
         const pkgPath = path.join(targetPath, 'package.json');
         if (fs.existsSync(pkgPath)) {
-          const pkgData = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+          const pkgData = readManifestFile(pkgPath);
           const scripts = pkgData.scripts || {};
           const LIFECYCLE_NAMES = ['preinstall', 'install', 'postinstall', 'preuninstall', 'postuninstall', 'prepare'];
           for (const name of LIFECYCLE_NAMES) {

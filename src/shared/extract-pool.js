@@ -45,8 +45,8 @@
  *  - POOL_SIZE workers max, spawned lazily on demand; idle workers are `unref`'d
  *    so the pool never keeps the process alive on its own.
  *  - One job per worker; excess jobs wait in a FIFO bounded to MAX_PENDING —
- *    past the cap a job rejects immediately (the caller treats it as an extract
- *    failure → size_skip, ledgered) so a slow extractor cannot grow memory
+ *    past the cap a job rejects immediately (the caller treats it as a failed
+ *    scan, ledgered as an error) so a slow extractor cannot grow memory
  *    without bound.
  *  - Per-job timeout terminates and drops a wedged worker and rejects that job —
  *    a pathological archive cannot pin a slot forever.
@@ -99,7 +99,8 @@ function _removeWorker(entry) {
 function _spawnWorker() {
   const { Worker } = require('worker_threads');
   const entry = { worker: null, busy: false, job: null };
-  const w = new Worker(WORKER_FILE);
+  // Short-lived objects only: a larger young generation is memory kept by each worker, for no gain.
+  const w = new Worker(WORKER_FILE, { resourceLimits: { maxYoungGenerationSizeMb: 4 } });
   entry.worker = w;
   // Idle workers must not keep the process alive; an in-flight job is kept alive
   // by the caller's awaited Promise, not by the worker handle.
@@ -117,7 +118,7 @@ function _onMessage(entry, msg) {
   entry.job = null;
   if (job && msg && msg.id === job.id) {
     if (msg.ok) _settle(job, null, msg.dir, msg.report);
-    else _settle(job, new Error(msg.error || 'extract-pool: worker reported failure'));
+    else _settle(job, Object.assign(new Error(msg.error || 'extract-pool: worker reported failure'), msg.code && { code: msg.code }));
   }
   _dispatch();
 }
@@ -154,7 +155,7 @@ function _assign(entry, job) {
     _dispatch();
   }, JOB_TIMEOUT_MS);
   if (job.timer && typeof job.timer.unref === 'function') job.timer.unref();
-  entry.worker.postMessage({ id: job.id, archivePath: job.archivePath, destDir: job.destDir, format: job.format });
+  entry.worker.postMessage({ id: job.id, archivePath: job.archivePath, destDir: job.destDir, format: job.format, ecosystem: job.ecosystem });
 }
 
 function _dispatch() {
@@ -194,6 +195,7 @@ function extractInPool(archivePath, destDir, options = {}) {
       archivePath,
       destDir,
       format: (options && options.format) || null,
+      ecosystem: (options && options.ecosystem) || null,
       detailed: !!(options && options.detailed),
       resolve,
       reject,

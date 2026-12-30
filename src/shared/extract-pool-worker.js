@@ -31,7 +31,7 @@
  * caller. Never throws to the thread — failures come back as { ok:false, error }.
  *
  * Message in:  { id, archivePath, destDir, format? }
- * Message out: { id, ok:true, dir } | { id, ok:false, error }
+ * Message out: { id, ok:true, dir } | { id, ok:false, error, code }
  */
 
 const { parentPort } = require('worker_threads');
@@ -40,10 +40,10 @@ const { extractArchiveDetailed } = require('./download.js');
 parentPort.on('message', (job) => {
   if (!job || typeof job.id === 'undefined') return;
   try {
-    const opts = job.format ? { format: job.format } : {};
+    const opts = { ...(job.format && { format: job.format }), ecosystem: job.ecosystem };
     const report = extractArchiveDetailed(job.archivePath, job.destDir, opts);
     parentPort.postMessage({ id: job.id, ok: true, dir: report.dir, report });
   } catch (err) {
-    parentPort.postMessage({ id: job.id, ok: false, error: err && err.message ? err.message : String(err) });
+    parentPort.postMessage({ id: job.id, ok: false, error: err && err.message ? err.message : String(err), code: err?.code });
   }
 });

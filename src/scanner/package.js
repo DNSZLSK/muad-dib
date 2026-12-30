@@ -22,6 +22,7 @@ const path = require('path');
 const { loadCachedIOCs } = require('../ioc/updater.js');
 const installCommand = require('./install-command.js');
 const { markIncomplete } = require('../shared/completeness.js');
+const { readManifestFile, unreadableReason } = require('../shared/package-manifest.js');
 
 const SUSPICIOUS_SCRIPTS = [
   'preinstall',
@@ -81,16 +82,17 @@ async function scanPackageJson(targetPath) {
 
   let pkg;
   try {
-    pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    pkg = readManifestFile(pkgPath);
   } catch (e) {
+    // Never a clean scan: its commands and dependencies are unknown. The checks of the other files go on.
     console.log('[WARN] Failed to parse package.json: ' + e.message);
-    return threats;
+    markIncomplete('packageJson', unreadableReason(e));
+    pkg = {};
   }
   // Type guards (seeded fuzz, 2026-11-13): one hand-written non-string value used to throw here,
   // and the crash dropped every finding of this scanner, including a `postinstall: curl | sh`
   // next to it (score 75 -> 0). npm tooling never writes such values and npm drops non-string
   // scripts at install time, so they are skipped, never allowed to stop the scan of the others.
-  if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) pkg = {};
   const scripts = (pkg.scripts && typeof pkg.scripts === 'object') ? pkg.scripts : {};
 
   // Scan lifecycle scripts
