@@ -115,6 +115,16 @@ async function runCoverageSummaryTests() {
     assert.equal(one(advisory('p', { doubt: 'versionAddedLater' }), suspect('p', { outcome: 'clean' })).result, 'scannedClean');
   });
 
+  test('SUMMARY: a suspect of the silent mode is neither a suspect that counts nor a miss', () => {
+    const quiet = more => suspect('p', { ecosystem: 'pypi', outcome: 'suspect_quiet', alert: undefined, ...more }), pypi = advisory('p', { ecosystem: 'pypi' });
+    const r = summarize([pypi], [quiet()]);
+    assert.deepEqual([r.attacks[0].result, r.missed, r.packages.suspectBefore, r.medianLeadHours], ['suspectQuiet', 0, 0, null]);
+    // Better than another scan of the version without a finding, and not as good as a suspect.
+    assert.equal(one(pypi, [quiet({ outcome: 'clean' }), quiet()]).result, 'suspectQuiet');
+    assert.equal(one(pypi, [quiet(), quiet({ outcome: 'suspect', alert: true })]).result, 'suspectBefore');
+    assert.equal(one(pypi, quiet({ version: '2.0.0' })).result, 'otherVersion');
+  });
+
   test('SUMMARY: classified suspect and decision to alert are two facts', () => {
     const decided = (...events) => { const a = one(advisory('p'), events); return [a.result, a.alertDecided]; };
     assert.deepEqual(decided(suspect('p')), ['suspectBefore', 'before']);
@@ -273,9 +283,9 @@ async function runCoverageSummaryTests() {
     for (let i = 0; i < 1500; i++) {
       const rows = Array.from({ length: 1 + i % 5 }, () => advisory(pick(['p', 'q']), { versionRange: pick(['*', '?', '> 0', '= 1.0.0', '= 2.0.0', '>= 2.0.0, < 2.0.2']), published_at: iso(PUBLISHED + pick([-90, -2, -1, 0, 2]) * DAY),
         ...pick([{}, {}, { doubt: 'noReliableDate' }, { doubt: 'versionAddedLater', named_at: PUBLISHED + pick([-20, -2, 0]) * DAY }]) }));
-      const events = Array.from({ length: i % 4 }, () => suspect(pick(['p', 'q']), { version: pick(['1.0.0', '2.0.0', '3.0.0', '']), outcome: pick(['suspect', 'clean', 'dropped', 'error']), at: PUBLISHED + pick([-100, -1, 1]) * DAY }));
+      const events = Array.from({ length: i % 4 }, () => suspect(pick(['p', 'q']), { version: pick(['1.0.0', '2.0.0', '3.0.0', '']), outcome: pick(['suspect', 'suspect_quiet', 'clean', 'dropped', 'error']), at: PUBLISHED + pick([-100, -1, 1]) * DAY }));
       const r = summarize(rows, events, HISTORY), text = JSON.stringify({ rows, events }), p = r.packages;
-      assert.equal(p.suspectBefore + p.suspectAfter + p.suspectUncertain + r.missed + p.notJudgeable, p.total, text);
+      assert.equal(p.suspectBefore + p.suspectAfter + p.suspectUncertain + p.suspectQuiet + r.missed + p.notJudgeable, p.total, text);
       assert.equal(sum(r.notJudgeable), p.notJudgeable, text);
       assert.equal(new Set(r.attacks.map(a => a.package)).size, p.total, text);
       for (const a of r.attacks.filter(x => x.result === 'notJudgeable')) {

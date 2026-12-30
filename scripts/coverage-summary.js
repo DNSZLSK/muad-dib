@@ -31,9 +31,10 @@ const MIN_FREE_BYTES = 5 * 1024 ** 3;
 const SAME_SCAN_MS = 10 * 60 * 1000;         // the sandbox runs between the archive record and the alert line
 
 const MISSED = CLASSES.slice(CLASSES.indexOf('scannedClean')).flatMap(c => c === 'noVerdict' ? ['abandoned', c] : c); // noVerdict: failed or filtered
-// Best first. `notJudgeable` is last: a package with a miss is a miss. Its reasons: see notJudged, and `versionUncertain`
+// Best first. `suspectQuiet`: found by the second pass of the monitor, that never alerts (pypi-wide.js): not a suspect that
+// counts, not a miss. `notJudgeable` is last: a package with a miss is a miss. Its reasons: see notJudged, and `versionUncertain`
 // (recorded, not suspect, and nothing says if the advisory is about that version).
-const RESULTS = ['suspectBefore', 'suspectAfter', 'suspectUncertain', ...MISSED, 'notJudgeable'];
+const RESULTS = ['suspectBefore', 'suspectAfter', 'suspectUncertain', 'suspectQuiet', ...MISSED, 'notJudgeable'];
 const REASONS = ['versionUncertain', 'olderAdvisory', 'beforeHistory'];
 
 const LIST_TYPES = ['known_malicious_package', 'pypi_malicious_package', 'dependency_ioc_match', 'known_malicious_hash', 'ioc_match', 'ioc_string_match',
@@ -152,7 +153,7 @@ function summarize(advisories, events, { since = -Infinity, until = Infinity, hi
   }
   const of = result => attacks.filter(a => a.result === result), leads = of('suspectBefore').map(a => a.leadHours).sort((a, b) => a - b);
   const facts = list => ({ origin: count(list, 'origin'), alertDecided: count(list, 'alertDecided') });
-  // The groups: suspectBefore, suspectAfter, suspectUncertain, missed and notJudgeable. Every package is in one of them.
+  // The groups: suspectBefore, suspectAfter, suspectUncertain, suspectQuiet, missed and notJudgeable. Every package is in one of them.
   return { alreadyNamed, packages: byResult(attacks), versions: byResult(versions), missed: attacks.filter(a => MISSED.includes(a.result)).length, notJudgeable: count(of('notJudgeable'), 'reason'), medianLeadHours: leads.length ? Math.round((leads[(leads.length - 1) >> 1] + leads[leads.length >> 1]) * 50) / 100 : null,
     before: facts(of('suspectBefore')), after: facts(of('suspectAfter')), uncertain: count(of('suspectUncertain'), 'reason'),
     // Packages without any other advisory.
@@ -182,6 +183,7 @@ function print(r) {
     console.log(`    found by     : ${list(r[when].origin)}\n    alert decided: ${list(r[when].alertDecided)}`);
   }
   console.log(`\n  Classified suspect, not comparable with the advisory: ${p.suspectUncertain} (${list(r.uncertain)})`);
+  console.log(`\n  Suspect in silent mode only, never alerted: ${p.suspectQuiet}`);
   console.log(`\n  Missed: ${r.missed}\n${MISSED.map(c => `    ${c.padEnd(13)}: ${p[c]}`).join('\n')}`);
   console.log(`\n  Not judgeable: ${p.notJudgeable} (${list(r.notJudgeable)})\n`);
   console.log(`  Not counted: ${r.excluded.withdrawn} withdrawn, ${r.excluded.noDate} without a date\n`);
