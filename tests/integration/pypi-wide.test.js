@@ -118,7 +118,7 @@ async function play(mode, cases = CASES, env = {}) {
       ({ stdout: output } = await promisify(execFile)(process.execPath, ['-e', DRIVER, dir, JSON.stringify(cases)], { cwd: ROOT, encoding: 'utf8', timeout: 80_000, maxBuffer: 64 << 20,
         env: { ...clean, ...(mode !== undefined && { MUADDIB_PYPI_WIDE: mode }), HOME: sub('home'), USERPROFILE: path.join(dir, 'home'), TMPDIR: sub('tmp'), TEMP: path.join(dir, 'tmp'), TMP: path.join(dir, 'tmp'),
           MUADDIB_DATA_DIR: sub('data'), MUADDIB_LOG_DIR: sub('logs'), MUADDIB_ARCHIVE_DIR: sub('archive'), MUADDIB_SCAN_LEDGER_FILE: path.join(dir, 'data', 'scan-ledger.jsonl'),
-          MUADDIB_EVAL_SAMPLE_RATE: '0', MUADDIB_ARCHIVE_MIN_FREE_GB: '1', MUADDIB_LLM_ENABLED: 'false', MUADDIB_WEBHOOK_URL: 'https://discord.com/api/webhooks/1/x', MUADDIB_MONITOR_SANDBOX: 'false',
+          MUADDIB_EVAL_SAMPLE_RATE: '0', MUADDIB_EVAL_NEAR_MISS_RATE: '0', MUADDIB_ARCHIVE_MIN_FREE_GB: '1', MUADDIB_LLM_ENABLED: 'false', MUADDIB_WEBHOOK_URL: 'https://discord.com/api/webhooks/1/x', MUADDIB_MONITOR_SANDBOX: 'false',
           MUADDIB_SCAN_WORKER_PATH: path.join(ROOT, 'tests/fixtures/pypi-wide-worker.js'), MUADDIB_TEST_WIDE: JSON.stringify(cases), MUADDIB_TEST_CALLS: path.join(dir, 'calls.txt'), ...env } }));
     } catch (err) { throw new Error(`${err.message}\n${String(err.stdout).slice(-1500)}\n${String(err.stderr).slice(-1500)}`); }
     const line = output.split('\n').find(l => l.startsWith('OUT '));
