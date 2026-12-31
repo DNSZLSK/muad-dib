@@ -65,11 +65,13 @@ const MAX_FILE_SIZE = 1024 * 1024; // 1 MB cap, identique python-source.js
 const WASM_PATH = path.join(__dirname, '..', 'vendor', 'tree-sitter-python.wasm');
 
 // Dirs to skip — identical set to python-source.js. The walker reuses
-// findTargetPythonFiles() from python-source.js below.
+// pythonFiles() from python-source.js below.
 const { _internal: pysrcInternal } = require('./python-source.js');
-const { findTargetPythonFiles } = pysrcInternal;
+const { pythonFiles } = pysrcInternal;
 const { networkDestinationsAllBenign } = require('../sdk-destination.js');
 const { scanPyprojectCmdclass } = require('./python-ast-detectors/pyproject-cmdclass.js');
+const { followPython } = require('./python-ast-detectors/loaded-files.js');
+const { withFullNames } = require('./python-ast-detectors/full-names.js');
 
 // ---------------------------------------------------------------------------
 // Async tree-sitter init (lazy, cached).
@@ -125,13 +127,18 @@ async function initPythonParser() {
 // returns [] silently.
 // ---------------------------------------------------------------------------
 
-function scanPythonAST(targetPath) {
+/**
+ * @param {string} targetPath
+ * @param {{ pypiWide?: boolean }} [options] - see pythonFiles()
+ */
+function scanPythonAST(targetPath, options) {
   // pyproject.toml cmdclass needs no Python parser: run it even if the WASM init failed.
   const threats = scanPyprojectCmdclass(targetPath);
   if (!parserInstance) return threats; // init didn't run or failed, Python AST part skipped
 
-  const files = findTargetPythonFiles(targetPath);
+  const { files, wide } = pythonFiles(targetPath, options);
   if (files.length === 0) return threats;
+  const program = wide ? followPython(targetPath, files, parserInstance) : null;
 
   for (const file of files) {
     let stat;
@@ -150,7 +157,8 @@ function scanPythonAST(targetPath) {
     // (PEP 3131), but it can hide payload content in strings/comments and
     // mislead the human reviewer. We strip ONLY if any invisibles present.
     const invisibleCount = countInvisibleUnicode(content);
-    const source = invisibleCount > 0 ? stripInvisibleUnicode(content) : content;
+    const written = invisibleCount > 0 ? stripInvisibleUnicode(content) : content;
+    const source = wide ? withFullNames(program.read(written)) : written;
 
     let tree;
     try {
@@ -176,10 +184,17 @@ function scanPythonAST(targetPath) {
       // walk by handle-call-expression.js / handle-assignment.js, read in the finalize below.
       hasCryptoEncryptPy: false,
       hasNetworkWritePy: false,
-      hasSensitiveHarvestPy: false
+      hasSensitiveHarvestPy: false,
+      wide,
+      pathImports: wide ? 0 : -1
     };
 
     walk(tree.rootNode, ctx, visitors);
+
+    // Every `__import__` of the file only looks at a path: see monitor/counted-signals.js.
+    if (ctx.pathImports > 0 && ctx.pathImports === source.split('__import__').length - 1) {
+      for (const t of threats) if (t.file === ctx.relFile && t.type === 'pyast_dynamic_dangerous_import') t.pathOnly = true;
+    }
 
     // crypto_exfil finalize (same-file compound): secret harvest + encryption (RSA/AES) +
     // network write, to a destination that is NOT entirely first-party/trusted. Mirror of the
@@ -200,8 +215,12 @@ function scanPythonAST(targetPath) {
   return threats;
 }
 
+/** The parser, or null before initPythonParser() has succeeded. */
+const getPythonParser = () => parserInstance;
+
 module.exports = {
   initPythonParser,
+  getPythonParser,
   scanPythonAST,
   // Exposed for tests + audit hook.
   _internal: {

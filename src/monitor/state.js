@@ -31,6 +31,7 @@ const { dataPath, logPath } = require('../shared/data-dir.js');
 const { isEvalRandomSample } = require('./eval-sample.js');
 const scanHistory = require('./scan-history');
 const { LATE_DECISION, createAlertCounter } = require('./late-decision');
+const { QUIET } = require('./scan-buckets.js');
 
 // Event-loop stall attribution (event-loop-monitor.js): the periodic JSONL
 // compactions below are O(file-size) SYNCHRONOUS rewrites that run on the monitor
@@ -1093,6 +1094,8 @@ const SCAN_LEDGER_OUTCOMES = new Set([
   'static_timeout', 'size_skip', 'dropped', 'spilled', 'deferred_capacity', 'error', 'interrupted', 'unknown',
   // 'incomplete' = scanned, nothing to report, but a check could not be made (notDone). Never clean.
   'incomplete',
+  // The second pass on a PyPI package found what the first one did not (pypi-wide.js): not an alert.
+  QUIET,
   // Not a scan: what a sandbox decided after it (late-decision.js).
   LATE_DECISION
 ]);
@@ -1160,6 +1163,8 @@ function appendScanLedger(e) {
       // Checks that lacked their data (scan-document.js).
       ...(e.notDone?.length ? { notDone: e.notDone } : {}),
       ...(typeof e.alert === 'boolean' ? { alert: e.alert } : {}),
+      // The second pass on a PyPI package (pypi-wide.js, wideRecord); the other fields are those of the first one when it is quiet.
+      ...(e.wide ? { wide: e.wide } : {}),
       // Why the release is alerted whatever its reputation (release-change.js); alertAlone: nothing else would have sent it.
       ...(e.alertReason ? { alertReason: e.alertReason, ...(e.alertAlone && { alertAlone: true }) } : {}),
       // Why the scanned archive could not be tied to the requested release (artifact-identity.js).
@@ -1363,7 +1368,7 @@ function computeLedgerRollup(sinceTs, opts = {}) {
   // the in-memory stats counters). clean buckets all the benign terminal verdicts;
   // errors only the ledgerized failure outcomes (HTTP/tar failures live in the
   // in-memory errorsByType breakdown, not the ledger).
-  let hClean = 0, hErrors = 0, hIncomplete = 0;
+  let hClean = 0, hErrors = 0, hIncomplete = 0, hQuiet = 0;
   const hByTier = { t1: 0, t1a: 0, t1b: 0, t2: 0, t3: 0 };
   let earliest = null, latest = null;
   // Two sets so `vanished` is correct regardless of drop/scan ordering in the file.
@@ -1422,6 +1427,8 @@ function computeLedgerRollup(sinceTs, opts = {}) {
         else if (t === '1') hByTier.t1++;
         else if (t === '2') hByTier.t2++;
         else if (t === '3') hByTier.t3++;
+      } else if (outcome === QUIET) {
+        hQuiet++;
       } else if (CLEAN_LEDGER_OUTCOMES.has(outcome)) {
         hClean++;
       } else if (outcome === 'error' || outcome === 'static_timeout') {
@@ -1468,6 +1475,7 @@ function computeLedgerRollup(sinceTs, opts = {}) {
       clean: hClean,
       incomplete: hIncomplete,
       suspect,
+      ...(hQuiet && { quiet: hQuiet }),
       errors: hErrors,
       byTier: hByTier
     },
@@ -1504,6 +1512,7 @@ function updateScanStats(result) {
   else if (result === 'sandbox_inconclusive') data.stats.sandbox_inconclusive++;
   else if (result === 'sandbox_unconfirmed') { data.stats.sandbox_unconfirmed++; }
   // A check without its npm data (scan-document.js), not a sandbox without a verdict.
+  else if (result === 'quiet') data.stats.quiet = (data.stats.quiet || 0) + 1;
   else if (result === 'incomplete') data.stats.incomplete = (data.stats.incomplete || 0) + 1;
   else if (result === 'error') data.stats.errors = (data.stats.errors || 0) + 1;
 
@@ -1522,6 +1531,7 @@ function updateScanStats(result) {
   else if (result === 'confirmed') dayEntry.confirmed++;
   else if (result === 'sandbox_inconclusive') { dayEntry.sandbox_inconclusive = (dayEntry.sandbox_inconclusive || 0) + 1; }
   else if (result === 'sandbox_unconfirmed') { dayEntry.sandbox_unconfirmed = (dayEntry.sandbox_unconfirmed || 0) + 1; }
+  else if (result === 'quiet') { dayEntry.quiet = (dayEntry.quiet || 0) + 1; }
   else if (result === 'incomplete') { dayEntry.incomplete = (dayEntry.incomplete || 0) + 1; }
   else if (result === 'error') { dayEntry.errors = (dayEntry.errors || 0) + 1; }
 
@@ -1546,6 +1556,7 @@ function loadDailyStats(stats, dailyAlerts) {
       stats.clean = data.clean || 0;
       stats.incomplete = data.incomplete || 0;
       stats.suspect = data.suspect || 0;
+      stats.quiet = data.quiet || 0;
       if (data.suspectByTier) {
         stats.suspectByTier.t1 = data.suspectByTier.t1 || 0;
         stats.suspectByTier.t1a = data.suspectByTier.t1a || 0;
@@ -1600,6 +1611,7 @@ function saveDailyStats(stats, dailyAlerts) {
       clean: stats.clean,
       incomplete: stats.incomplete || 0,
       suspect: stats.suspect,
+      ...(stats.quiet && { quiet: stats.quiet }),
       suspectByTier: { ...stats.suspectByTier },
       errors: stats.errors,
       errorsByType: { ...stats.errorsByType },

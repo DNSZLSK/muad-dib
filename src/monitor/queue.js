@@ -110,6 +110,8 @@ const {
 const { getNpmLatestTarball, getPyPITarballUrl, isPrereleaseVersion } = require('./ingestion.js');
 const { setAside } = require('./pypi-release-retry.js');
 const { isNotServed, triesOf, versionLimit } = require('./npm-release-retry.js');
+const { QUIET } = require('./scan-buckets.js');
+const { holdWorker, secondPass, wideRecord, countQuiet } = require('./pypi-wide.js');
 const { createScanDocument, checksNotDone, isComplete, countIncomplete, countClean, countTooLarge } = require('./scan-document.js');
 const { isTooLarge } = require('../shared/too-large.js');
 const { checkRelease, withReason } = require('./release-change.js');
@@ -447,6 +449,7 @@ function recordTrainingSample(result, params) {
       analysisStatus: result._identityIssue ? 'INCONCLUSIVE' : (result.summary ? result.summary.analysisStatus : undefined),
       identity: result._identityIssue,
       notDone: result._notDone,
+      wide: params.wide,
       ...(params.label === 'suspect' && { alertReason: result._alertReason, alertAlone: result._alertAlone, alert: params.alert }),
       types: [...new Set((result.threats || []).map(t => t.type))],
       sandbox: result._sandboxRan ? 'run' : 'none',
@@ -695,13 +698,13 @@ function shouldSkipSandbox(ctx) {
  *   and a monitorMode flag to perform registry queries.
  * @returns {Promise<object>} Scan result (same shape as run(_, {_capture:true}))
  */
-function runScanInWorker(extractedDir, timeoutMs, scanContext = null, signal = null) {
+function runScanInWorker(extractedDir, timeoutMs, scanContext = null, signal = null, held = null) {
   return new Promise((resolve, reject) => {
     const workerOpts = {
       // rateBrain: opts the worker's http-limiter into proxy mode (tokens and
       // 429s flow through the main-thread brain). ONLY scan workers get this —
       // any other Worker keeps a local bucket and can never hang on a missing brain.
-      workerData: { extractedDir, scanContext: scanContext || {}, rateBrain: true }
+      workerData: { extractedDir, scanContext: scanContext || {}, rateBrain: true, ...(held && { keep: true }) }
     };
     // Per-worker V8 memory limits (OOM durable fix): the 2026-06 RSS spikes
     // (8.2-8.8GB with heap ~550MB) are off-heap allocations inside scan workers —
@@ -778,7 +781,14 @@ function runScanInWorker(extractedDir, timeoutMs, scanContext = null, signal = n
       // and leave the scan pending until the outer abort (the trap this
       // dispatch replaced). Unknown types are deliberately ignored.
       if (!msg || typeof msg.type !== 'string') return;
-      if (msg.type === 'result') { done(() => resolve(msg.data)); return; }
+      if (msg.type === 'result') {
+        done(() => {
+          // Kept for a second pass (pypi-wide.js): still a live worker, until it exits.
+          if (held) { _liveWorkers.set(worker, { name: _sc.name, version: _sc.version, ecosystem: _sc.ecosystem }); held.take(worker); }
+          resolve(msg.data);
+        });
+        return;
+      }
       if (msg.type === 'error') { done(() => reject(new Error(msg.message))); return; }
       const handler = _workerMessageHandlers.get(msg.type);
       if (handler) {
@@ -789,6 +799,7 @@ function runScanInWorker(extractedDir, timeoutMs, scanContext = null, signal = n
     worker.on('error', (err) => done(() => reject(err)));
 
     worker.on('exit', (code) => {
+      _liveWorkers.delete(worker);
       // 'exit' fires exactly once per worker (even after terminate/error), so
       // it is the one reliable place to close the spawn/exit RSS pair.
       appendWorkerMem({
@@ -1089,6 +1100,8 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
     }
 
     let result;
+    let second = null;
+    const held = ecosystem === 'pypi' ? holdWorker() : null;
     let staticStart = 0;
     try {
       // scanContext: feeds monitor-side info (name/version/ecosystem) and the
@@ -1122,13 +1135,19 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
       const archiveThreats = extractionFindings(extractReport);
       if (archiveThreats.length > 0) scanContext.extractionFindings = archiveThreats;
       staticStart = Date.now();
-      result = await runScanInWorker(extractedDir, STATIC_SCAN_TIMEOUT_MS, scanContext, signal);
+      result = await runScanInWorker(extractedDir, STATIC_SCAN_TIMEOUT_MS, scanContext, signal, held);
       // Static scan time on the same clock as the STATIC_SCAN_TIMEOUT_MS kill (worker spawn
       // to result), recorded in the scan ledger: the distribution any static-scan time bound
       // must be calibrated on (download, extraction and sandbox are excluded).
       result._staticMs = Date.now() - staticStart;
       if (result && result.summary && typeof result.summary.riskScore === 'number') {
         evalCapture.score = result.summary.riskScore;
+      }
+      // PyPI: a second pass when this one reports nothing (pypi-wide.js). It never throws, and this result is kept.
+      if (held) {
+        second = await secondPass({ release: { name, version }, first: result, dir: tmpDir, archive: tgzPath, isToolingOnly: isBundledToolingOnly, signal,
+          scan: (dir, time) => held.scan(dir, time, signal) });
+        if (second?.mode === 'alert') result = Object.assign(second.result, { _staticMs: result._staticMs });
       }
     } catch (staticErr) {
       if (/static scan timeout/i.test(staticErr.message)) {
@@ -1150,6 +1169,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
       }
       throw staticErr;
     } finally {
+      held?.release();
       // Single release point — success, static timeout, EMERGENCY terminate
       // and abort all funnel through here exactly once (heavySlotHeld guard).
       if (memTicket) { releaseMemoryTicket(memTicket); memTicket = null; }
@@ -1179,6 +1199,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
     if (identityIssue) result._identityIssue = identityIssue;
     await checkRelease(document, version, extractedDir, result);
     result._notDone = checksNotDone(document, result);
+    if (second?.notDone) result._notDone.push(second.notDone);
     // A release with a reason to alert is not one with findings in bundled tools only.
     const toolingOnly = !result._alertReason && isBundledToolingOnly(result.threats);
 
@@ -1200,6 +1221,24 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
       isSandboxEnabled() && sandboxAvailable &&
       require('./npm-reader-runtime').backlogSize(scanQueue) < FIRST_PUBLISH_SANDBOX_MAX_QUEUE;
 
+    // Before the verdicts of the first pass, which had nothing to report. The scores and signals recorded are its own.
+    // An archive not proven to be this release keeps its own way out, below: a failed scan, with its fallback alert.
+    if (second?.mode === 'quiet' && !identityIssue) {
+      const found = second.result, wide = wideRecord(second, shouldSendWebhook(found));
+      stats.scanned++;
+      stats.totalTimeMs += Date.now() - startTime;
+      countQuiet(stats, updateScanStats);
+      console.log(`[MONITOR] SUSPECT QUIET (second pass, no alert): ${name}@${version} (score ${wide.firstScore} -> ${wide.score}) ${formatFindings(found)}`);
+      if (!meta.fastTrack) {
+        archiveSuspectTarball(name, version, tarballUrl, {
+          score: wide.score, ecosystem, priority: QUIET, quiet: true, llmVerdict: null,
+          rulesTriggered: found.threats.map(t => t.ruleId || t.type).filter(Boolean)
+        }).catch(err => console.warn(`[Archive] Failed for ${name}@${version}: ${err.message}`));
+      }
+      recordTrainingSample(result, { name, version, ecosystem, label: QUIET, wide, registryMeta: meta, unpackedSize: meta.unpackedSize, npmRegistryMeta, fileCountTotal, hasTests });
+      return { sandboxResult: null, staticClean: true, unclassified: true, quiet: true };
+    }
+
     // Would-be CLEAN verdicts on an archive that is not proven to be this release.
     const inconclusiveIdentity = (sandboxResult = null) => {
       stats.scanned++;
@@ -1208,6 +1247,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
       updateScanStats('error');
       console.log(`[MONITOR] INCONCLUSIVE (identity: ${identityIssue}): ${name}@${version} (${result.summary.total} finding(s))`);
       appendScanLedger({ name, version, ecosystem, outcome: 'error', analysisStatus: 'INCONCLUSIVE', identity: identityIssue,
+        ...(second?.notDone && { notDone: [second.notDone] }), ...(second?.mode && { wide: wideRecord(second, shouldSendWebhook(second.result)) }),
         score: result.summary.riskScore, maxSeverity: result.summary.riskLevel, types: [...new Set((result.threats || []).map(t => t.type))],
         firstPublish: !!isFirstPublish, staticMs: result._staticMs, sandbox: result._sandboxRan ? 'run' : 'none', source: identityIssue });
       return { scanFailed: identityIssue, unclassified: true, sandboxResult, staticClean: false };
@@ -1715,7 +1755,7 @@ async function scanPackage(name, version, ecosystem, tarballUrl, registryMeta, s
         }
 
         // After the review: one ledger line per scan, with its final outcome.
-        recordTrainingSample(result, { name, version, ecosystem, label: 'suspect', tier, alert: recordedAlert(shouldSendWebhook(adjustedResult, sandboxResult), name, version), sandboxResult, registryMeta: meta, unpackedSize: meta.unpackedSize, npmRegistryMeta, fileCountTotal, hasTests });
+        recordTrainingSample(result, { name, version, ecosystem, label: 'suspect', tier, wide: second?.mode && wideRecord(second, shouldSendWebhook(adjustedResult, sandboxResult)), alert: recordedAlert(shouldSendWebhook(adjustedResult, sandboxResult), name, version), sandboxResult, registryMeta: meta, unpackedSize: meta.unpackedSize, npmRegistryMeta, fileCountTotal, hasTests });
         await trySendWebhook(name, version, ecosystem, adjustedResult, sandboxResult, llmResult);
         const staticScore = result.summary.riskScore || 0;
         const hasHCThreats = hasHighConfidenceThreat(result);
@@ -1877,6 +1917,7 @@ async function processQueueItem(item, stats, dailyAlerts, recentlyScanned, downl
   // Prevents zombie scans from continuing expensive work (HTTP, sandbox) in the background.
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), SCAN_TIMEOUT_MS);
+  controller.signal.endsAt = Date.now() + SCAN_TIMEOUT_MS;
   delete item._scanFailure;
   try {
     await Promise.race([

@@ -21,6 +21,7 @@
 
 const { levenshteinDistance, findPyPITyposquatMatch } = require('../scanner/typosquat.js');
 const { loadCachedIOCs } = require('../ioc/updater.js');
+const { countedSignals } = require('./counted-signals.js');
 
 // --- Popular npm names (used for quick typosquat check) ---
 
@@ -197,7 +198,7 @@ function hasLifecycleWithIntent(result) {
 
 /**
  * Classify a scan result into suspect tiers.
- * @param {Object} result - scan result with threats and summary
+ * @param {Object} result - scan result with threats and summary; `_wide`: the second pass on a PyPI package (pypi-wide.js)
  * @returns {{ suspect: boolean, tier: '1a'|'1b'|2|3|null }}
  *   - tier '1a': mandatory sandbox (HC malice types, TIER1_TYPES non-LOW, lifecycle + intent compound)
  *   - tier '1b': conditional sandbox (HIGH/CRITICAL severity without HC type -- bundler FP zone)
@@ -239,7 +240,8 @@ function isSuspectClassification(result) {
   // lifecycle+intent already returned tier 1a above, and Track R floors confirmed
   // malice at 20, so detection is preserved; lone-heuristic packages fall through to
   // the 2+-distinct-type tier 2/3 logic (and to CLEAN when they carry one finding).
-  const _hcSevere = result.threats.filter(t => t.severity === 'HIGH' || t.severity === 'CRITICAL');
+  const counted = result._wide ? countedSignals(result.threats) : result.threats;
+  const _hcSevere = counted.filter(t => t.severity === 'HIGH' || t.severity === 'CRITICAL');
   const _highCritTypes = new Set(_hcSevere.map(t => t.type));
   const _hasCompound = result.threats.some(t => t.compound === true);
   const _score = (result.summary && typeof result.summary.riskScore === 'number') ? result.summary.riskScore : 0;
@@ -247,7 +249,7 @@ function isSuspectClassification(result) {
     return { suspect: true, tier: '1b' };
   }
 
-  const distinctTypes = new Set(result.threats.map(t => t.type));
+  const distinctTypes = new Set(counted.map(t => t.type));
   if (distinctTypes.size < 2) {
     return { suspect: false, tier: null };
   }

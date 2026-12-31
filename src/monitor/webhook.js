@@ -68,6 +68,7 @@ const {
   hasHighOrCritical,
   formatErrorBreakdown
 } = require('./classify.js');
+const { staysQuiet } = require('./quiet-signals.js');
 
 // --- Mutable state ---
 
@@ -147,6 +148,9 @@ function shouldSendWebhook(result, sandboxResult) {
 
   // 2. Real sandbox detection (> 30) — always send
   if (sandboxScore > 30) return true;
+
+  // 2b. The second pass on a PyPI package has signals that never alert on their own (quiet-signals.js).
+  if (result?._wide && !(sandboxScore > 15) && staysQuiet(result.threats || [], { name: result._wide.name, score: staticScore, threshold, factor: reputationFactor })) return false;
 
   // 3. Sandbox clean (0) or timeout noise (1-15): suppress unless static is strong.
   // Dormant malware can be statically suspicious but dynamically clean.
@@ -1266,7 +1270,7 @@ function buildDailyReportEmbed(stats, dailyAlerts, ledgerRollup) {
   // counts, pypi*, avg scan time) stays on the in-memory counters + daily-stats.json:
   // best-effort since the last reset, may under-count after a restart.
   const headline = (ledger && ledger.headline && ledger.headline.scanned > 0) ? ledger.headline : null;
-  const { scanned: hScanned, clean: hClean, incomplete: hIncomplete, suspect: hSuspect, errors: hErrors } = headline || runningCounts(stats);
+  const { scanned: hScanned, clean: hClean, incomplete: hIncomplete, suspect: hSuspect, quiet: hQuiet, errors: hErrors } = headline || runningCounts(stats);
 
   // Prefer in-memory dailyAlerts for top suspects (richer data), fallback to disk
   const top3 = dailyAlerts.length > 0
@@ -1399,6 +1403,8 @@ function buildDailyReportEmbed(stats, dailyAlerts, ledgerRollup) {
         { name: 'Clean', value: `${hClean}`, inline: true },
         { name: 'Incomplete', value: `${hIncomplete}`, inline: true },
         { name: 'Suspects', value: `${hSuspect}`, inline: true },
+        // A count, never a name: these packages are not alerts (pypi-wide.js).
+        ...(hQuiet ? [{ name: 'Suspects PyPI silencieux', value: `${hQuiet}`, inline: true }] : []),
         { name: 'Errors', value: `${hErrors}`, inline: true },
         // Downloads and packages never scanned included.
         { name: 'Failures by cause', value: formatErrorBreakdown(stats.errors, stats.errorsByType), inline: true },
@@ -1512,6 +1518,7 @@ async function sendDailyReport(stats, dailyAlerts, recentlyScanned, downloadsCac
     clean: counts.clean,
     incomplete: counts.incomplete,
     suspect: counts.suspect,
+    ...(counts.quiet && { quiet: counts.quiet }),
     failedScans: counts.errors,
     errors: stats.errors,
     errorsByType: { ...stats.errorsByType },
@@ -1542,6 +1549,7 @@ async function sendDailyReport(stats, dailyAlerts, recentlyScanned, downloadsCac
   stats.clean = 0;
   stats.incomplete = 0;
   stats.suspect = 0;
+  stats.quiet = 0;
   stats.suspectByTier.t1 = 0;
   stats.suspectByTier.t1a = 0;
   stats.suspectByTier.t1b = 0;

@@ -69,6 +69,17 @@ const DESERIALIZATION_CALLEES = new Set([
   'shelve.open'  // shelve.open returns an unpickling object
 ]);
 
+const MAX_PATH_IMPORTS = 20;                     // looking at what is around a node is slow in a long file
+const PATH_FUNCTIONS = new Set(['exists', 'isfile', 'isdir', 'join', 'dirname', 'basename', 'abspath', 'realpath', 'normpath', 'getsize', 'getmtime', 'expanduser']);
+
+/** `__import__('os').path.exists(...)`: the import is only used to call a function on paths. */
+function onlyLooksAtPath(node, name) {
+  const taken = n => (n?.parent?.type === 'attribute' && n.parent.childForFieldName('object').id === n.id ? n.parent : null);
+  const module = taken(node), fn = module && taken(module);
+  return name === 'os' && !!fn && module.childForFieldName('attribute').text === 'path' && PATH_FUNCTIONS.has(fn.childForFieldName('attribute').text) &&
+    fn.parent?.type === 'call' && fn.parent.childForFieldName('function').id === fn.id;
+}
+
 const DANGEROUS_DYNAMIC_IMPORTS = new Set([
   'subprocess',
   'os',
@@ -243,6 +254,7 @@ function handleCallExpression(node, ctx, scopeDepth) {
     const firstArg = firstPositionalArg(node);
     const name = stringLiteralValue(firstArg);
     if (name && DANGEROUS_DYNAMIC_IMPORTS.has(name)) {
+      if (ctx.pathImports >= 0) ctx.pathImports = ctx.pathImports < MAX_PATH_IMPORTS && onlyLooksAtPath(node, name) ? ctx.pathImports + 1 : -1;
       ctx.threats.push({
         type: 'pyast_dynamic_dangerous_import',
         severity: 'HIGH',

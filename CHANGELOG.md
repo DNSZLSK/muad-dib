@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Monitor: second analysis of the PyPI packages, in silent mode (`src/monitor/pypi-wide.js`, `MUADDIB_PYPI_WIDE`).** When the scan of a PyPI package has nothing to report, a second analysis reads it again with other Python rules. What it finds is recorded as `suspect_quiet` in the scan ledger, the scan history and the reports, without an alert. `off` removes this analysis, `alert` makes its suspects ordinary ones.
 - **Coverage summary of a period (`scripts/coverage-summary.js`).** Compares the packages named by the GitHub and OSV malware advisories with what the monitor recorded: classified suspect before or after the advisory, with the lead, missed or not judgeable, with the reason. The decision to alert is reported apart, and so are the versions whose advisory date is not reliable.
 
 - **Monitor: alert on what a release changes at install time (`src/monitor/release-change.js`).** A new or modified install command, or an added dependency with a finding of its own, is alerted whatever the reputation of the package. The scan ledger and the scan history keep the reason, and say when the comparison could not be made.

@@ -10,7 +10,7 @@
   "scannerFiles": 38,
   "astDetectors": 16,
   "moduleGraph": 9,
-  "pythonAstDetectors": 7,
-  "testFiles": 208,
+  "pythonAstDetectors": 12,
+  "testFiles": 214,
   "tests": 4545
 }

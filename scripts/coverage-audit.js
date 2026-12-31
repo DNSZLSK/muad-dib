@@ -29,6 +29,7 @@
 const fs = require('fs');
 const path = require('path');
 const { LATE_DECISION, settleLateDecisions } = require('../src/monitor/late-decision.js');
+const { QUIET } = require('../src/monitor/scan-buckets.js');
 
 const GAP_MS = 5 * 60 * 1000; // the history writes one line per minute
 const DAY_FILE = /^\d{4}-\d{2}-\d{2}\.jsonl$/;
@@ -38,7 +39,7 @@ const PARTIAL = new Set(['incomplete', 'size_skip', 'static_timeout', 'sandbox_i
 const WAITING = new Set(['spilled', 'deferred_capacity']);
 
 // Best first: a package takes the first class that one of its events reaches.
-const CLASSES = ['alertedBefore', 'alertedAfter', 'alertedUncertain', 'decisionUnknown', 'suspectNoAlert', 'scannedClean',
+const CLASSES = ['alertedBefore', 'alertedAfter', 'alertedUncertain', 'decisionUnknown', 'suspectNoAlert', 'suspectQuiet', 'scannedClean',
   'notFullyRead', 'noVerdict', 'waiting', 'otherVersion', 'noTrace'];
 
 const LABELS = {
@@ -47,6 +48,7 @@ const LABELS = {
   alertedUncertain: 'alerted, date, version or ecosystem unknown',
   decisionUnknown: 'suspect, decision to alert unknown',
   suspectNoAlert: 'suspect, not alerted',
+  suspectQuiet: 'suspect in silent mode, never alerted',
   scannedClean: 'scanned clean (missed)',
   notFullyRead: 'not read entirely',
   noVerdict: 'no verdict (dropped, given up, failed)',
@@ -84,6 +86,7 @@ function classOfEvent(advisory, event) {
   }
   if (version === null || !event.ecosystem) return ['noVerdict'];
   if (suspect) return [event.alert === false ? 'suspectNoAlert' : 'decisionUnknown'];
+  if (event.outcome === QUIET) return ['suspectQuiet'];
   if (CLEAN.has(event.outcome)) return [event.inconclusive ? 'notFullyRead' : 'scannedClean'];
   if (PARTIAL.has(event.outcome)) return ['notFullyRead'];
   return [WAITING.has(event.outcome) ? 'waiting' : 'noVerdict'];
@@ -198,7 +201,7 @@ function readArchive(dir) {
       // Older records have no ecosystem; a scope only exists on npm.
       const ecosystem = r.ecosystem || (r.package.startsWith('@') ? 'npm' : null);
       events.push({ ecosystem, name: r.package, version: r.version, at: timeOf(r.timestamp),
-        outcome: r.capture_reasons && !r.priority ? null : 'suspect', score: r.score, archived: true, rules: r.rules_triggered });
+        outcome: r.capture_reasons && !r.priority ? null : r.quiet ? QUIET : 'suspect', score: r.score, archived: true, rules: r.rules_triggered });
     }
   }
   return events;

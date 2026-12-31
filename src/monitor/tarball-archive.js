@@ -111,6 +111,11 @@ function sanitizeForFilename(name) {
   return name.replace(/^@/, '').replace(/\//g, '__').replace(/[^a-zA-Z0-9._-]/g, '_');
 }
 
+// Before the name of an archive found by the second pass on a PyPI package (pypi-wide.js). No sanitized name has an `@`:
+// an npm release of the same name and version never meets it. In the day directory itself, not under it: the
+// retention and the copy to the workstation look there before they delete a day.
+const QUIET_PREFIX = 'pypi-quiet@';
+
 /**
  * Compute SHA-256 hash of a file.
  */
@@ -129,6 +134,7 @@ function sha256File(filePath) {
  * @param {string} tarballUrl - Registry URL to download the tarball from
  * @param {object} scanResult - Scan result object from the pipeline
  * @param {number} scanResult.score - Risk score
+ * @param {boolean} [scanResult.quiet] - Kept apart, under QUIET_PREFIX
  * @param {string} scanResult.priority - Priority tier (e.g. "P1", "P2")
  * @param {Array} [scanResult.rulesTriggered] - Array of triggered rule IDs
  * @param {string} [scanResult.llmVerdict] - LLM detective verdict if available
@@ -159,7 +165,7 @@ async function archiveSuspectTarball(packageName, version, tarballUrl, scanResul
   // The version comes from the registry like the name: sanitize it too instead of trusting the
   // registry's own validation (semver forbids "/" on npm, but this archive also receives PyPI
   // packages and any future feed), then refuse any path that would leave the day directory.
-  const basename = `${safeName}-${sanitizeForFilename(String(version))}`;
+  const basename = `${scanResult.quiet ? QUIET_PREFIX : ''}${safeName}-${sanitizeForFilename(String(version))}`;
   const tgzPath = path.join(dayDir, `${basename}.tgz`);
   const jsonPath = path.join(dayDir, `${basename}.json`);
   if (path.dirname(tgzPath) !== dayDir || path.dirname(jsonPath) !== dayDir) {
@@ -199,6 +205,7 @@ async function archiveSuspectTarball(packageName, version, tarballUrl, scanResul
       package: packageName,
       version,
       ecosystem: scanResult.ecosystem || null,
+      ...(scanResult.quiet && { quiet: true }),
       timestamp: new Date().toISOString(),
       score: scanResult.score || 0,
       priority: scanResult.priority || null,
@@ -221,6 +228,7 @@ async function archiveSuspectTarball(packageName, version, tarballUrl, scanResul
     package: packageName,
     version,
     ecosystem: scanResult.ecosystem || null,
+    ...(scanResult.quiet && { quiet: true }), // found by the second pass on a PyPI package, never an alert
     timestamp: new Date().toISOString(),
     score: scanResult.score || 0,
     priority: scanResult.priority || null,

@@ -86,9 +86,11 @@ function extractDictStringKeys(dictNode) {
   return keys;
 }
 
+const SETUP = new Set(['setup', 'setuptools.setup', 'distutils.core.setup']);
+
 function handleSetupCall(node, ctx, scopeDepth) {
   const callee = calleeDottedName(node);
-  if (callee !== 'setup') return;
+  if (ctx.wide ? !SETUP.has(callee) : callee !== 'setup') return;
   if (scopeDepth !== 0) return;
   // Only treat as a "setuptools setup()" if the file is named setup.py.
   // Inside __init__.py or other modules, a function called setup() is more

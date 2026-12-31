@@ -105,6 +105,26 @@ async function runCoverageAuditTests() {
     assert.equal(classOf(advisory('p'), event('p', { score: 90, alert: false })), 'suspectNoAlert');
   });
 
+  test('COVERAGE: a suspect in silent mode is counted apart, and is never a detection', () => withDir(dir => {
+    const quiet = { outcome: 'suspect_quiet', score: 0, alert: undefined }, at = PUBLISHED - DAY, wanted = new Set(['pypi/p']), pypi = advisory('p', { ecosystem: 'pypi' });
+    const r = classifyCoverage([advisory('p')], [event('p', quiet)]);
+    assert.deepEqual([r.suspectQuiet, r.alertedBefore, r.suspectNoAlert, r.decisionUnknown, r.scannedClean, r.operationalTPR], [1, 0, 0, 0, 0, 0]);
+    assert.equal(classOf(advisory('p'), [event('p', quiet), event('p', { outcome: 'clean', score: 0, alert: undefined })]), 'suspectQuiet');
+    assert.equal(classOf(advisory('p'), [event('p', quiet), event('p')]), 'alertedBefore');
+    // The three places that it is recorded in.
+    const day = path.join(dir, 'archive', '2026-06-09'), history = path.join(dir, 'history'), ledger = path.join(dir, 'ledger.jsonl');
+    fs.mkdirSync(day, { recursive: true }); fs.mkdirSync(history);
+    const record = more => fs.writeFileSync(path.join(day, 'p-1.0.0.json'), JSON.stringify({ package: 'p', version: '1.0.0', ecosystem: 'pypi', timestamp: iso(at), score: 50, priority: 'suspect_quiet', ...more }));
+    fs.writeFileSync(ledger, lines([{ ts: iso(at), ecosystem: 'pypi', name: 'p', version: '1.0.0', outcome: 'suspect_quiet', score: 0, wide: { score: 50, wouldAlert: true } }]));
+    fs.writeFileSync(path.join(history, '2026-06-09.jsonl'), lines([{ k: 's', at, eco: 'pypi', name: 'p', v: '1.0.0', out: 'suspect_quiet', score: 0, ws: 50, would: 1 }]));
+    record({ quiet: true });
+    for (const events of [readLedger(ledger, wanted).events, readHistory(history, wanted).events, readArchive(path.join(dir, 'archive'))]) assert.equal(classOf(pypi, events), 'suspectQuiet');
+    record({ quiet: true, capture_reasons: ['random'] });
+    assert.equal(classOf(pypi, readArchive(path.join(dir, 'archive'))), 'suspectQuiet', 'also kept for evaluation');
+    record({});
+    assert.equal(classOf(pypi, readArchive(path.join(dir, 'archive'))), 'decisionUnknown', 'the suspects of the first pass');
+  }));
+
   test('COVERAGE: a suspect without a recorded decision is never a detection', () => {
     for (const more of [{ score: 90 }, { score: null }, { score: 90, outcome: 'confirmed' }]) {
       const r = classifyCoverage([advisory('p')], [event('p', { ...more, alert: undefined })]);
