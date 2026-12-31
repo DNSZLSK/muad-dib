@@ -642,7 +642,7 @@ GlassWorm campaign (March 2026, 433+ packages): Unicode invisible characters + B
   - F6 `obfuscation_without_vector` → cap 35
   - F7 `placeholder_anti_dep_confusion` → cap 20
 - When several caps apply, `Math.min()` wins (tightest cap). F5 always applies separately.
-- Validated on 302-package human-reviewed corpus (198 FP + 104 malware): **67/198 FP capped (33.8 %)**, **0/104 malware impacted**. The 131 remaining FP CRITICAL packages don't match any of the 7 clusters and need a different approach (compound scoring dedup roadmap).
+- Validated on a 302-package corpus reviewed by Claude Code agents (198 FP + 104 malware): **67/198 FP capped (33.8 %)**, **0/104 malware impacted**. The 131 remaining FP CRITICAL packages don't match any of the 7 clusters and need a different approach (compound scoring dedup roadmap).
 - Tests: 3258 → **3280** passed, 0 failed. Positive + negative tests for each of the 7 caps + composition test (F1+F3 simultaneously → cap = min(30, 30) = 30) + regression test on 67 adversarial samples (zero cap applied).
 - Monitor emits `summary.contextualCaps[]` field listing applied caps.
 
@@ -673,7 +673,7 @@ Apres v2.10.93 qui ajoutait les rules ltidi/csec/OAST/self_destruct_eval, un res
 Rescan empirique v2.10.93 → v2.10.94 : ltidi cmp-api-stub 35 → 50, csec-crypto-toolkit 19 → **88**, apache-arrow-14 50 → 75, koa-v3 9 → 75. Tests: 3230 → **3232** passed, 0 failed. 2 nouveaux tests `function_runtime_args`. Rules: 207 → **209** (204 RULES + 5 PARANOID).
 
 ### v2.10.93 — Security review 2026-04-10 to 04-17 : ltidi + csec + OAST remediation
-- Review manuelle de 22 858 tarballs sur 8 jours, 37 malwares confirmés dont 10 sous le seuil de triage (ADR_THRESHOLD=20). Deux campagnes bypassaient entièrement la détection :
+- Scan de 22 858 tarballs sur 8 jours, ~72 packages relus par des agents d'après leur rapport, 37 malwares confirmés dont 10 sous le seuil de triage (ADR_THRESHOLD=20). Deux campagnes bypassaient entièrement la détection :
 - **ltidi dependency chain attack** (9 packages, score 10) : stub packages sans install hooks, charge utile dans la dépendance `ltidisafe` hébergée sur `ltidi.storage.googleapis.com` comme tarball HTTPS. Payload confirmée par téléchargement et analyse : DNS exfil de hostname/homedir/username via sous-domaines hex `*.v519dosgqsrbgub2skqpw9azyq4oseg3.oastify.com`.
 - **csec credential stealer** (3 packages, score 19) : variante de la campagne `plain-crypto-js` documentée par Resecurity (mars 2026). XOR avec clé `OrDeR_7077` + `new Function(decoded)` + `unlinkSync(__filename)` pour effacer les traces. Exfiltre `.env` sur 6 niveaux parents, tokens (GITHUB_TOKEN/NPM_TOKEN/AWS_*), clés SSH, `.npmrc`, `.aws/credentials` vers `csec-supply-chain-attack.vercel.app`.
 - **package.js — `dependency_url_suspicious` escalation** : severity CRITICAL quand l'URL est une tarball (`.tgz`/`.tar.gz`/`.tar.bz2`/`.zip`) ET l'hôte n'est PAS sur une allowlist (`github.com`, `codeload.github.com`, `objects.githubusercontent.com`, `gitlab.com`, `bitbucket.org`, `registry.npmjs.org`, `registry.yarnpkg.com`). Les tarballs de cloud storage (GCS, S3, Azure blob) bypassent l'audit npm registry et correspondent au pattern ltidi.
@@ -704,7 +704,7 @@ Rescan empirique v2.10.93 → v2.10.94 : ltidi cmp-api-stub 35 → 50, csec-cryp
 - Lifecycle guard, score-0 investigation script, LLM triage design doc
 - Honey environment: canary tokens, Docker camouflage
 - Tests: 2533 → **2643** across 57 files. Rules: 158 → **162** (157 RULES + 5 PARANOID)
-- Wild TPR: **92.8%** (13538/14587). FPR curated: **11.0%** (58/529)
+- Wild TPR: **92.8%** (13538/14587) at score >= 1, **69.9%** (10202/14587) at score >= 20. FPR curated: **11.0%** (58/529)
 
 ### v2.10.1 — Security Audit v3
 - 6 bypasses closed, 5 new detection rules

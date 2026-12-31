@@ -544,9 +544,9 @@ Run `muaddib evaluate` to re-measure at any time.
 The metrics reported above should be interpreted with the following caveats:
 
 - **TPR scope:** Ground-truth replay on the 94 in-scope samples of the 96-sample ground truth (non-regression, see above). 4 misses include 3 browser-only attacks (lottie-player, polyfill-io, trojanized-jquery - DOM patterns outside MUAD'DIB's Node.js static analyzer scope). 2 samples are out-of-scope by design (`min_threats: 0`, protestware).
-- **FPR dataset:** Measured on 545 scanned of 548 curated popular npm packages — not a random sample. FPR varies significantly by package size: small packages (<10 JS files) have lower FPR than very large packages (100+ files). The v2.11.48 FPR of 1.10% (down from 15.6% at v2.10.95) reflects the F1-F14 contextual FP caps shipped between v2.10.97 and v2.11.31; Track D (v2.11.48) added 3 rules without creating new FPs.
-- **FPR random sample:** Measured separately on 200 random npm packages (2.50% v2.11.48).
-- **FPR PyPI:** First honest measurement at v2.11.48 — 9.68% on 124 scanned of 132. Track D fixed the PyPI downloader (removed `pip --no-binary :all:` + added `.whl` extraction), bringing 42 previously-skipped giants (numpy/pandas/django/matplotlib/...) into scope. The previous 6.10% (v2.11.47, 82/132) was biased — small pure-Python packages only. All 12 current FPs cluster at score 25-35: this is the cap-PyPI-35 artifact, not new rule misfires. Lifting the cap (Track E) will drop FPR PyPI to ~0%. 8 residual fails are >500MB packages (torch, tensorflow, scipy, opencv-python, ansible, playwright) hitting the 30s `PACK_TIMEOUT_MS`.
+- **FPR dataset:** Measured on v2.11.48, not re-measured since, on 545 scanned of 548 curated popular npm packages — not a random sample. FPR varies significantly by package size: small packages (<10 JS files) have lower FPR than very large packages (100+ files). The v2.11.48 FPR of 1.10% (down from 15.6% at v2.10.95) reflects the F1-F14 contextual FP caps shipped between v2.10.97 and v2.11.31; Track D (v2.11.48) added 3 rules without creating new FPs.
+- **FPR random sample:** Measured separately on 200 random npm packages (2.50% on v2.11.48, not re-measured since).
+- **FPR PyPI:** Withdrawn, new measurement in progress. The v2.11.48 measurement did not read PyPI packages correctly.
 - **ADR methodology:** As of v2.6.5+, ADR uses a global threshold (score >= 20) aligned with the benign threshold. Earlier versions used per-sample tuned thresholds which inflated the ADR metric. Current ADR: 96.26% (103/107).
 - **Node.js + PyPI scope:** MUAD'DIB now covers npm and PyPI (PYSRC/PYAST scanners added v2.11.41-45). Browser-only attacks, native binary payloads, and phishing pages remain out of scope.
 - **Static analysis limitations:** Dynamic obfuscation, encrypted payloads that require runtime keys, and multi-stage attacks fetching payloads from external servers may evade static detection.
@@ -555,7 +555,7 @@ The metrics reported above should be interpreted with the following caveats:
 
 Validated against the [DataDog Malicious Software Packages Dataset](https://github.com/DataDog/malicious-software-packages-dataset) (17,922 real malware npm packages).
 
-**Wild TPR: 92.5% (13,486/14,587 in-scope)**
+**At least one finding (score >= 1): 92.5% (13,486/14,587 in-scope).** A package counts as soon as it scores 1, so this is not an alert rate. At score >= 20, the v2.10.5 run gives 69.9% (10,202/14,587).
 
 - Total packages: 17,922
 - Out-of-scope (no JS files): 3,335 skipped

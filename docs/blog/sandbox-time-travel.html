@@ -10,10 +10,10 @@
   <meta property="og:type" content="article">
   <meta property="og:title" content="Le sandbox qui voyage dans le temps">
   <meta property="og:description" content="Monkey-patching des APIs de temps pour détecter les malwares qui attendent 72h avant de voler des credentials.">
-  <meta property="og:image" content="../img/og-default.png">
+  <meta property="og:image" content="https://dnszlsk.github.io/muad-dib/img/og-default.png">
   <meta property="og:site_name" content="MUAD'DIB">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:image" content="../img/og-default.png">
+  <meta name="twitter:image" content="https://dnszlsk.github.io/muad-dib/img/og-default.png">
   <link rel="stylesheet" href="../style.css">
   <link rel="stylesheet" href="../vendor/github-dark.min.css">
   <script src="../vendor/highlight.min.js"></script>
@@ -44,6 +44,10 @@
     </div>
 
     <div class="article-content">
+
+      <div class="update-notice">
+        <strong>Mise à jour du 31 décembre 2026 :</strong> j'avais écrit que la sandbox testait chaque paquet à trois moments, tout de suite, à +72 h et à +7 jours. En novembre, on a découvert que les deux derniers passages s'arrêtaient avant de charger le paquet, et qu'ils répondaient « propre » quand même. Le défaut venait de <a href="canisterworm-libfaketime.html">libfaketime, ajouté le 23 mars</a>, et il est corrigé dans la version 2.12.5.
+      </div>
 
       <p>MITRE ATT&CK T1497.003 - Time Based Évasion Checks - est dans le top 10 des techniques d'évasion en 2026. L'idée est simple : le malware attend 72 heures avant de voler les credentials. Le sandbox Docker a un timeout de 120 secondes. Le payload ne s'exécute jamais pendant l'analyse.</p>
 
@@ -174,12 +178,12 @@ DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/canary</code></pre>
         <tr><th>Métrique</th><th>Avant</th><th>Après</th></tr>
         <tr><td>Règles sandbox</td><td>8</td><td><strong>14</strong> (+6)</td></tr>
         <tr><td>Tests</td><td>1471</td><td><strong>1522</strong> (+51)</td></tr>
-        <tr><td>Détection time-bombs</td><td>impossible</td><td><strong>3 points dans le temps</strong></td></tr>
+        <tr><td>Détection time-bombs</td><td>impossible</td><td>prévue à trois dates simulées</td></tr>
       </table>
 
       <h2>Leçon</h2>
 
-      <p>Les malwares modernes ne s'exécutent pas immédiatement. Ils attendent que le scanner ait fini son analyse, que l'environnement CI/CD soit passé, que l'attention du développeur se soit relâchée. L'accélération du temps dans le sandbox transforme un <code>setTimeout(fn, 72h)</code> en <code>setTimeout(fn, 0)</code> - le malware croit que 3 jours se sont écoulés, et déclenche son payload pendant l'analyse.</p>
+      <p>Les malwares modernes ne s'exécutent pas immédiatement. Ils attendent que le scanner ait fini son analyse, que l'environnement CI/CD soit passé, que l'attention du développeur se soit relâchée. L'accélération du temps dans le sandbox vise à transformer un <code>setTimeout(fn, 72h)</code> en <code>setTimeout(fn, 0)</code> - le malware croit que 3 jours se sont écoulés, et déclenche son payload pendant l'analyse.</p>
 
       <p>Le monkey-patching cohérent est essentiel. Si <code>Date.now()</code> dit +72h mais que <code>process.uptime()</code> dit 2 secondes, un malware sophistiqué détecte l'inconsistance. Toutes les APIs de temps doivent raconter la même histoire.</p>
 

@@ -721,17 +721,19 @@ Each run uses `runSingleSandbox()` with a 60s timeout. Early exit on score >= 80
 
 ---
 
-## 14. Current Metrics (v2.11.48 — full re-measurement 2026-05-26)
+## 14. Last Measured Metrics (v2.11.48 — full re-measurement 2026-05-26)
+
+These figures are valid for v2.11.48 only. The rules have changed since then and they have not been re-measured.
 
 | Metric | Result | Description |
 |--------|--------|-------------|
-| **Wild TPR** (Datadog 17K) | **92.8%** (13,538/14,587 in-scope) | 17,922 packages. 3,335 skipped (no JS). compromised_lib 97.8%, malicious_intent 92.1% (see section 15). Last measurement v2.9.4 — independent of the ground truth, not re-run in v2.11.48. |
+| **Datadog 17K, at least one finding** (score >= 1) | **92.8%** (13,538/14,587 in-scope); **69.9%** (10,202/14,587) at score >= 20 | 17,922 packages. 3,335 skipped (no JS). compromised_lib 97.8%, malicious_intent 92.1% (see section 15). Last measurement v2.10.5, independent of the ground truth, not re-run in v2.11.48. |
 | **TPR@3** (Ground Truth, v2.11.48) | **95.74%** (90/94 in-scope) | Ground-truth replay (non-regression; the samples are mostly reconstructions, median 3 files). **96 attack samples** (94 in-scope; 2 out-of-scope GT-005 colors / GT-009 faker, protestware with `min_threats=0`). Enrichment 2026-05-25: +22 samples (Track C synthetic for PYSRC/PYAST/AST-092/AICONF-004/PKG-022, Track A real tarballs from VPS archive, Track B reconstructions from `data/all-review-results.json`). 13 PyPI samples (was 0). |
 | **TPR@20** (Ground Truth, v2.11.48) | **88.30%** (83/94 in-scope) | Operational alert threshold = 20. **+3.1pp vs v2.11.47** — Track D `recon_exfil_direct_ip` compound (MUADDIB-COMPOUND-016, sameFile) closed GT-095 gap (risk 3→50) and `linux_fingerprint_exec` (AST-093) boosted GT-091/GT-092. 2 remaining `tpr3-only` samples by design (GT-072, GT-077). |
 | **FPR** (Benign curated, v2.11.48) | **1.10%** (6/545 scanned of 548) | **Unchanged after Track D** — the new compound + types created zero new FPs (sameFile gate + public-IP-only filter). Drop from 15.6% (v2.10.95) attributable to F1-F14 contextual FP caps (v2.10.97 → v2.11.31). 6 remaining FPs are real legit-pattern hits: meteor, prisma, @prisma/client, drizzle-orm, scrypt, liquid. |
 | **FPR after ML T1 (offline replay, v2.11.48)** | **1.10%** (6/545) | Same as raw — classifier filters 0 additional FPs in this run. No longer measured: no command runs the classifier. |
 | **FPR** (Benign random, v2.11.48) | **2.50%** (5/200) | 200 random npm packages, stratified sampling. Down from 7.0% at v2.10.95. |
-| **FPR PyPI** (v2.11.48, first honest measurement) | **9.68%** (12/124 scanned of 132) | **Track D fixed the PyPI downloader** — removed `pip --no-binary :all:` (forced compile of wheel-only packages, timed out 38% of the time) + added `.whl` extraction via `extractArchive()`. Brought 42 previously-skipped giants (numpy/pandas/django/matplotlib/scikit-learn/...) into scope. All 12 FPs cluster at score 25-35: this is the cap-PyPI-35 artifact (Track E target), not new rule misfires. 8 residual fails are >500MB packages (torch, tensorflow, scipy, opencv-python, ansible, playwright) hitting the 30s `PACK_TIMEOUT_MS`. |
+| **FPR PyPI** | Withdrawn | New measurement in progress. The v2.11.48 one did not read PyPI packages correctly. |
 | **ADR** (Adversarial + Holdout, v2.11.48) | **96.26%** (103/107) | 67 adversarial + 40 holdout. 107 available on disk. Global threshold=20. Stable vs v2.10.95. |
 | **Holdout v1** (pre-tuning) | 30% (3/10) | 10 unseen samples before rule corrections |
 | **Holdout v2** (pre-tuning) | 40% (4/10) | 10 unseen samples before rule corrections |
@@ -744,7 +746,7 @@ v2.2.12: Ground truth expanded from 4 to 49 samples. v2.2.13: ADR 75/75 → 78/7
 
 **FPR progression**: 0% (invalid, v2.2.0–v2.2.6) → 38% (first real measurement, v2.2.7) → 19.4% (v2.2.8) → 17.5% (v2.2.9) → ~13% (v2.2.11, per-file max scoring) → 8.9% (v2.3.0, P2) → 7.4% (v2.3.1, P3) → 6.0% (v2.5.8, P4 + whitelist bias) → ~13.6% (v2.5.14, audit hardening + whitelist removed) → 12.3% (v2.5.16, P5+P6) → 12.1% (v2.6.2, P7) → 12.9% (v2.9.4, compound scoring + new rules) → **10.8%** (v2.10.1, audit v3 FP reduction) → **14.0%** (v2.10.57, curated benign corpus rebuild) → **estimated 6-9%** (v2.10.74, P1-P4 FP cluster fixes — projected gain at the time) → **v2.10.93-94** (security review remediation: 9 ltidi stub packages, 3 csec credential stealers, koa-v3 OAST DNS exfil, +2 rules `external_tarball_dep` PKG-020 + `function_runtime_args` AST-090, floor 75 on 2+ distinct CRITICAL package-level types) → **v2.10.95** (`hasHashVerification` hardened; triple-gate downgrade abandoned after 0 FPR delta. Actual FPR re-measurement on rebuilt 548-package corpus produced **15.6% (85/545 scanned)** — the v2.10.74 projected 6-9% reduction did NOT materialize; canonical metric in `metrics/v2.10.95.json`) → **v2.10.96** (8 ML contextual features F1-F8 wired in `feature-extractor.js`, F8 disabled due to incomplete `EGRESS_TYPES`, no scoring change) → **v2.10.97 → v2.11.31** (14 contextual FP caps F1-F14 in `applyContextualFPCaps()` deterministic post-filter, including the HARD/SOFT exfil split (F14) that addressed the 41/46 packages still ≥ 90 after F1-F13) → **v2.11.47** (full re-measurement on the 548-package curated corpus: **1.10% (6/545 scanned)** — the compounding effect of F1-F14 over 11 versions drove the rate from 15.6% to 1.10%. ML T1 filter brings it down further to **0.92% (5/545)**. The 6 raw FPs are meteor, prisma, @prisma/client, drizzle-orm, scrypt, liquid — all real legitimate-pattern hits, not whitelist artifacts. Canonical metric in `metrics/v2.11.47.json`).
 
-> **Note on FPR evolution:** The historic 6.0% FPR (v2.5.8) relied on a `BENIGN_PACKAGE_WHITELIST` that excluded certain known packages from scoring — a data leakage bias removed in v2.5.10. The current canonical FPR is **1.10% (6/545 scanned of 548, v2.11.47 measurement)**, an honest measurement without whitelisting on the rebuilt curated corpus. Unlike the 6.0% v2.5.8 figure, the 1.10% comes from genuine FP reduction via F1-F14 contextual caps — not from hiding packages.
+> **Note on FPR evolution:** The historic 6.0% FPR (v2.5.8) relied on a `BENIGN_PACKAGE_WHITELIST` that excluded certain known packages from scoring — a data leakage bias removed in v2.5.10. The last measured FPR is **1.10% (6/545 scanned of 548, v2.11.47 and v2.11.48)**, measured without whitelisting on the rebuilt curated corpus. Unlike the 6.0% v2.5.8 figure, the 1.10% comes from genuine FP reduction via F1-F14 contextual caps — not from hiding packages.
 
 Run `muaddib evaluate` to reproduce these metrics locally. Results are saved to `metrics/v{version}.json`.
 
@@ -772,7 +774,7 @@ The [DataDog Malicious Software Packages Dataset](https://github.com/DataDog/mal
 | Detected (score > 0) | 13,486 |
 | Missed (score = 0, in-scope) | 1,101 |
 | Errors | 0 |
-| **Wild TPR** | **92.5%** (13,486 / 14,587) |
+| **At least one finding (score >= 1)** | **92.5%** (13,486 / 14,587) |
 
 ### Results by Category
 
@@ -804,7 +806,7 @@ Packages with no JavaScript files (native binaries, phishing HTML pages) cannot 
 
 ### Transparency
 
-The Wild TPR of 92.5% reflects detection on in-scope packages only (those containing JS files). The 3,335 out-of-scope packages and 1,101 in-scope misses are reported transparently. The in-scope misses are not hidden or excused — they are genuine gaps where the scanner has room for improvement.
+The 92.5% counts every in-scope package (those containing JS files) with a score of 1 or more. It is not an alert rate. At score >= 20, the v2.10.5 run gives 69.9% (10,202/14,587). The 3,335 out-of-scope packages and 1,101 in-scope misses are reported transparently. The in-scope misses are not hidden or excused — they are genuine gaps where the scanner has room for improvement.
 
 ## 16. ML Classifier — Status & Retrain (offline only; moved from README 2026-07-01)
 

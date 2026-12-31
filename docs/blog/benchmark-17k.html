@@ -3,17 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>92.5% de détection sur 17 000 malwares réels - MUAD'DIB</title>
-  <meta name="description" content="Benchmark sur le dataset Datadog : 14 587 packages in-scope, 13 486 détectés, 9 heures de scan.">
+  <title>14 587 malwares réels : 92.5% donnent au moins un signal - MUAD'DIB</title>
+  <meta name="description" content="Benchmark sur le dataset Datadog : 14 587 packages in-scope, 13 486 avec au moins un signal, 9 heures de scan.">
 
   <!-- Open Graph -->
   <meta property="og:type" content="article">
-  <meta property="og:title" content="92.5% de détection sur 17 000 malwares réels">
-  <meta property="og:description" content="Benchmark sur le dataset Datadog : 14 587 packages in-scope, 13 486 détectés, 9 heures de scan.">
-  <meta property="og:image" content="../img/og-default.png">
+  <meta property="og:title" content="14 587 malwares réels : 92.5% donnent au moins un signal">
+  <meta property="og:description" content="Benchmark sur le dataset Datadog : 14 587 packages in-scope, 13 486 avec au moins un signal, 9 heures de scan.">
+  <meta property="og:image" content="https://dnszlsk.github.io/muad-dib/img/og-default.png">
   <meta property="og:site_name" content="MUAD'DIB">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:image" content="../img/og-default.png">
+  <meta name="twitter:image" content="https://dnszlsk.github.io/muad-dib/img/og-default.png">
   <link rel="stylesheet" href="../style.css">
   <link rel="stylesheet" href="../vendor/github-dark.min.css">
   <script src="../vendor/highlight.min.js"></script>
@@ -34,7 +34,7 @@
 
   <article>
     <div class="article-meta">
-      <h1>92.5% de détection sur 17 000 malwares réels</h1>
+      <h1>14 587 malwares réels : 92.5% donnent au moins un signal</h1>
       <span class="date">2026-03-14</span>
       <div class="tags">
         <span class="tag">benchmark</span>
@@ -44,6 +44,10 @@
     </div>
 
     <div class="article-content">
+
+      <div class="update-notice">
+        <strong>Mise à jour du 31 décembre 2026 :</strong> j'avais titré « 92.5% de détection », sauf que ce chiffre compte tous les paquets notés 1 ou plus, même très loin d'une alerte. Je ne classe un paquet comme suspect qu'à partir de 20, et à ce seuil, la mesure publiée quelques jours plus tard donne 69.9% (10 202 sur 14 587).
+      </div>
 
       <p>Nos métriques internes (TPR sur 49 samples, ADR sur 107 adversariaux) mesurent la précision sur des échantillons choisis. Mais la vraie question est : <strong>que se passe-t-il sur 17 000 malwares réels, en conditions sauvages ?</strong></p>
 
@@ -63,7 +67,7 @@
 
       <table>
         <tr><th>Métrique</th><th>Valeur</th></tr>
-        <tr><td>Wild TPR global</td><td><strong>92.5%</strong> (13 486 / 14 587)</td></tr>
+        <tr><td>Au moins un signal (score &ge; 1)</td><td><strong>92.5%</strong> (13 486 / 14 587)</td></tr>
         <tr><td>compromised_lib</td><td><strong>97.8%</strong> (904 / 924)</td></tr>
         <tr><td>malicious_intent</td><td><strong>92.1%</strong> (12 582 / 13 663)</td></tr>
         <tr><td>Erreurs</td><td>0</td></tr>
@@ -120,11 +124,11 @@
         <tr><td>compromised_lib</td><td>-</td><td>97.8%</td></tr>
       </table>
 
-      <p>Les métriques internes et sauvages convergent (~93% vs ~92.5%). C'est un bon signe : le ground truth de 49 samples et les 107 adversariaux ne sont pas sur-ajustés. La performance généralise au-delà du dataset de développement.</p>
+      <p>Comme ces chiffres n'utilisent pas le même seuil, on ne peut pas en conclure que la performance se généralise.</p>
 
       <h2>Leçon</h2>
 
-      <p>Un benchmark sur 17K packages réels ne ment pas. Les métriques internes sur 49+107 échantillons étaient honnêtes - la performance sauvage le confirme. Mais le benchmark révèle aussi les limites structurelles de l'analyse statique : les compromissions build-time, les injections registre, et les binaires pré-compilés restent hors de portée.</p>
+      <p>Un benchmark dépend du seuil qu'on choisit. Celui-ci révèle aussi les limites structurelles de l'analyse statique : les compromissions build-time, les injections registre, et les binaires pré-compilés restent hors de portée.</p>
 
       <p>92.5% n'est pas 100%. Les 7.5% restants sont un rappel que la détection statique est une couche de défense, pas la seule.</p>
 

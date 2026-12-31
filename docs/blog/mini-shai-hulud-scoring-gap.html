@@ -10,10 +10,10 @@
   <meta property="og:type" content="article">
   <meta property="og:title" content="Mini Shai-Hulud : 206 packages scannés, 113 passés sous le radar">
   <meta property="og:description" content="La campagne TeamPCP a compromis 200+ packages npm. MUAD'DIB a détecté les patterns mais le scoring les a écrasés. Autopsie d'un gap de scoring.">
-  <meta property="og:image" content="../img/og-default.png">
+  <meta property="og:image" content="https://dnszlsk.github.io/muad-dib/img/og-default.png">
   <meta property="og:site_name" content="MUAD'DIB">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:image" content="../img/og-default.png">
+  <meta name="twitter:image" content="https://dnszlsk.github.io/muad-dib/img/og-default.png">
   <link rel="stylesheet" href="../style.css">
   <link rel="stylesheet" href="../vendor/github-dark.min.css">
   <script src="../vendor/highlight.min.js"></script>
@@ -48,9 +48,13 @@
 
     <div class="article-content">
 
+      <div class="update-notice">
+        <strong>Mise à jour du 31 décembre 2026 :</strong> j'avais écrit que 17 règles s'étaient déclenchées sur <code>@tanstack/react-router</code>, mais mon tableau n'en montre que 7 différentes et je n'ai pas retrouvé la mesure d'origine, donc j'ai mis « plusieurs ». J'avais aussi compté 93 paquets « alertés ». En fait, ils étaient notés 20 ou plus, et aucun n'atteignait 35, le seuil d'alerte cité plus bas pour un package établi.
+      </div>
+
       <p>11 mai 2026, 19:26 UTC. Socket détecte les premiers packages compromis dans le namespace <code>@tanstack</code>. En 12 heures, la campagne « Mini Shai-Hulud » de TeamPCP touche 200+ artefacts npm et PyPI : TanStack, Mistral AI, UiPath, OpenSearch, Guardrails AI, Squawk, et des dizaines de packages secondaires. <code>@tanstack/react-router</code> a 12 millions de téléchargements hebdomadaires.</p>
 
-      <p>MUAD'DIB a scanné 206 de ces packages entre le 11 et le 12 mai. Résultat : 93 alertés, 113 passés sous le seuil. <code>@tanstack/react-router</code> a scoré <strong>2/100</strong>. Le payload était un fichier de 2.3 MB contenant 78 accès dynamiques à <code>process.env</code>, 30 188 variables <code>_0x</code>, un canal d'exfiltration vers le réseau Session, et une persistance dans <code>.claude/settings.json</code>.</p>
+      <p>MUAD'DIB a scanné 206 de ces packages entre le 11 et le 12 mai. Résultat : 93 notés 20 ou plus, 113 passés sous ce seuil. <code>@tanstack/react-router</code> a scoré <strong>2/100</strong>. Le payload était un fichier de 2.3 MB contenant 78 accès dynamiques à <code>process.env</code>, 30 188 variables <code>_0x</code>, un canal d'exfiltration vers le réseau Session, et une persistance dans <code>.claude/settings.json</code>.</p>
 
       <p>Les règles se sont déclenchées. Le scoring les a écrasées. Cet article est l'autopsie de ce gap.</p>
 
@@ -96,7 +100,7 @@
 
       <h2>Ce que MUAD'DIB a détecté</h2>
 
-      <p>Sur le tarball réel de <code>@tanstack/react-router@1.169.8</code>, 17 règles se sont déclenchées :</p>
+      <p>Sur le tarball réel de <code>@tanstack/react-router@1.169.8</code>, plusieurs règles se sont déclenchées :</p>
 
       <table>
         <thead><tr><th>Règle</th><th>Type</th><th>Sévérité originale</th><th>Sévérité finale</th><th>Raison du downgrade</th></tr></thead>

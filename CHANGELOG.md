@@ -82,6 +82,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Deploy: `fix-permissions.sh` checks writability as the data owner.** The check ran as the deploy user, who cannot write the service directories by design, and printed `not writable` on every deploy. It now runs `touch` as the owner (`sudo -u`). Test: the check is made as `muaddib`; running it as the caller fails it.
 - **Deployment: a run that stopped after the pull is always finished by the next one (`scripts/deploy.sh`).** Until the end is reached, every step is run again, even if the monitor was restarted meanwhile. The launcher service is checked on the binary it runs, not on the file on disk.
 
+### Documentation
+
+- **Published figures and blog articles corrected.** The PyPI false-positive rate is withdrawn while it is measured again. The npm rates now carry the version they were measured on, and corrected articles have a dated note. Share images use full addresses, and wide tables scroll on phones.
+
 ## [2.12.5] - 2026-11-29
 
 ### Added
@@ -1340,6 +1344,8 @@ Quand plusieurs caps s'appliquent, la logique est :
 
 ### Mesure empirique sur corpus humain (302 packages)
 
+> Note du 31/12/2026 : ce corpus n'est pas humain, il a ete relu par des agents Claude Code.
+
 Validation faite sur le corpus humain-only (pas de synthetiques, pas
 d'auto-labels). 198 FP humains + 104 malware humains, chacun re-scanne v2.10.96
 puis v2.10.97 et compare.
@@ -2144,6 +2150,7 @@ in 4 clusters. Full methodology documented in `.claude/plans/recursive-splashing
 
 ### Changed
 - **Datadog 17K benchmark v2**: Wild TPR **92.5%** (13,486/14,587 in-scope). 3,335 packages skipped (no JS files). compromised_lib 97.8%, malicious_intent 92.1%. 0 errors. Methodology improved: packages with no JS files are now automatically excluded as out-of-scope instead of counted as misses (previously 88.2% raw / ~100% adjusted in v2.3.0).
+  - Note of 2026-12-31: this counts every package with a score of 1 or more, so it is not an alert rate.
 - ADR: **96.3%** (103/107 available adversarial + holdout)
 - FPR: **12.9%** (68/529)
 - Tests: **2336** passed, 0 failed, across 50 files

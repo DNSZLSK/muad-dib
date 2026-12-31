@@ -329,7 +329,7 @@ repos:
 
 ## Evaluation
 
-Last measured **v2.11.48** (2026-05-26), **rules-only** (the ML classifier is inactive - see below). Ground truth: 94 in-scope attack samples (mostly reconstructions, see below) + 200 random npm + 124 PyPI + 107 adversarial/holdout.
+Last measured on **v2.11.48** (2026-05-26), **rules-only** (the ML classifier is inactive - see below). The rules have changed since then and these figures have not been re-measured, so they do not describe the current version. Ground truth: 94 in-scope attack samples (mostly reconstructions, see below) + 200 random npm + 107 adversarial/holdout.
 
 | Metric | Result |
 |--------|--------|
@@ -337,9 +337,10 @@ Last measured **v2.11.48** (2026-05-26), **rules-only** (the ML classifier is in
 | Ground-truth replay, score >= 20 (TPR@20) | **88.30%** (83/94) |
 | FPR — curated npm (548) | **1.10%** (6/545) |
 | FPR — random npm (200) | **2.50%** (5/200) |
-| FPR — PyPI (132) | **9.68%** (12/124) |
+| FPR - PyPI | Withdrawn, new measurement in progress. The previous one did not read PyPI packages correctly. |
 | ADR — adversarial + holdout | **96.26%** (103/107) |
-| Wild TPR (Datadog 17K) | **92.8%** (13,538/14,587) |
+| Datadog 17K, at least one finding (score >= 1, v2.10.5) | **92.8%** (13,538/14,587) |
+| Datadog 17K, score >= 20 (v2.10.5) | **69.9%** (10,202/14,587) |
 
 **What the ground-truth rows measure.** The 99 ground-truth samples (`tests/ground-truth/attacks.json`) are 16 synthetic fixtures, 69 reconstructions of documented attacks and 14 samples derived from real 2026 packages (2 of them marked as reconstructions). They are small (median 3 files and 2.6 KB, largest 81 KB) and were written alongside the rules that detect them. Replaying them shows that known attack shapes are still detected after a change: it is a non-regression suite, not a measure of detection on real published malware, which comes with dilution, decoy files, the file cap and realistic reachability. The Datadog row is measured on real samples; operational coverage against the GHSA malware feed is described in the Evaluation Methodology.
 
@@ -383,7 +384,7 @@ npm test
 - **56 fuzz tests** - Malformed inputs, ReDoS, unicode, binary
 - **Datadog 17K benchmark** - 14,587 confirmed malware samples (in-scope)
 - **Ground-truth replay** - non-regression suite of attack samples, mostly reconstructions (96 at v2.11.48: 95.74% at score >= 3, 88.30% at score >= 20, on 94 in-scope)
-- **False positive validation** (v2.11.48 measure) - 1.10% FPR rules (6/545 scanned), 2.50% on 200 random, 9.68% on 124/132 PyPI (first honest measurement post-Track-D download fix). ML classifier currently inactive — see Evaluation Metrics → ML Classifier.
+- **False positive validation** (v2.11.48 measure) - 1.10% FPR rules (6/545 scanned), 2.50% on 200 random. The PyPI rate is withdrawn and being re-measured, because the previous measurement did not read PyPI packages correctly. ML classifier currently inactive — see Evaluation Metrics → ML Classifier.
 
 ---
 
