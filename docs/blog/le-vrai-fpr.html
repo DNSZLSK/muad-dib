@@ -45,13 +45,17 @@
 
     <div class="article-content">
 
-      <p>Pendant des semaines, notre framework d'évaluation affichait fièrement : <strong>FPR 0% (0/98)</strong>. Aucun faux positif sur 98 packages npm populaires. On était satisfaits.</p>
+      <div class="update-notice">
+        <strong>Mise à jour du 31 décembre 2026 :</strong> j'avais écrit que ce 0 % s'était affiché « pendant des semaines ». D'après l'historique du code, il apparaît le 20 février, et la vraie mesure arrive le soir même. J'avais aussi écrit que chaque dossier de test contenait un seul <code>package.json</code>. Il y en avait deux, sans le code du package.
+      </div>
+
+      <p>Au début, notre framework d'évaluation affichait fièrement : <strong>FPR 0% (0/98)</strong>. Aucun faux positif sur 98 packages npm populaires. On était satisfaits.</p>
 
       <p>On avait tort.</p>
 
       <h2>La découverte embarrassante</h2>
 
-      <p>En examinant le code de <code>evaluateBenign()</code>, une réalité gênante est apparue. La fonction créait des répertoires temporaires vides contenant uniquement un <code>package.json</code> avec le nom du package, puis lançait le scanner sur ces répertoires vides.</p>
+      <p>En examinant le code de <code>evaluateBenign()</code>, une réalité gênante est apparue. La fonction créait des répertoires temporaires vides contenant uniquement deux fichiers <code>package.json</code> avec le nom du package, puis lançait le scanner sur ces répertoires vides.</p>
 
       <p>Les 14 scanners (AST, dataflow, obfuscation, entropie, etc.) n'avaient littéralement <strong>rien à analyser</strong>. Le 0% ne mesurait que le matching IOC et la détection de typosquatting sur les noms. Pas du tout la capacité du scanner à éviter les faux positifs sur du vrai code source.</p>
 
