@@ -4,12 +4,12 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Un an de MUAD'DIB - MUAD'DIB</title>
-  <meta name="description" content="Mon année à travailler sur un scanner de paquets piégés : ce que j'ai appris, ce que j'ai trouvé en fin d'année par rapport au début, et ce que j'apprends encore.">
+  <meta name="description" content="Mon année à travailler sur un scanner de paquets piégés : ce que j'ai trouvé, ce que j'ai appris et ce que j'apprends encore.">
 
   <!-- Open Graph -->
   <meta property="og:type" content="article">
   <meta property="og:title" content="Un an de MUAD'DIB">
-  <meta property="og:description" content="Mon année à travailler sur un scanner de paquets piégés : ce que j'ai appris, ce que j'ai trouvé en fin d'année par rapport au début, et ce que j'apprends encore.">
+  <meta property="og:description" content="Mon année à travailler sur un scanner de paquets piégés : ce que j'ai trouvé, ce que j'ai appris et ce que j'apprends encore.">
   <meta property="og:image" content="https://dnszlsk.github.io/muad-dib/img/og-default.png">
   <meta property="og:url" content="https://dnszlsk.github.io/muad-dib/blog/recap-2026.html">
   <meta property="og:site_name" content="MUAD'DIB">
@@ -49,13 +49,31 @@
 
       <h2>Mon année</h2>
 
-      <p>Voici mon année à travailler sur MUAD'DIB, un scanner qui cherche les paquets piégés sur npm et PyPI. Je vais raconter ce que j'ai appris, ce que j'ai trouvé en fin d'année par rapport au début, et ce que j'apprends encore, parce que je compte continuer.</p>
+      <p>Voici mon année à travailler sur MUAD'DIB, un scanner qui cherche les paquets piégés sur npm et PyPI. Je vais raconter ce que j'ai trouvé, ce que j'ai appris et ce que j'apprends encore, parce que je compte continuer.</p>
 
       <p>Tout est parti d'un post Reddit, en novembre 2025, qui racontait comment un ver appelé Shai-Hulud s'était propagé tout seul dans des centaines de paquets npm en volant les accès des développeurs. Je me suis demandé si je pouvais créer un outil pour détecter ça, gratuit et open source, que n'importe quel développeur pourrait installer en une commande. L'idée a pris forme fin décembre, et comme le ver portait le nom de celui de Dune, j'ai donné à mon outil celui du personnage qui le dompte. C'est Claude Code qui écrit le code, et c'est moi qui décide et qui valide. Le premier commit date du 1er janvier 2026, et la première version était sur npm le lendemain.</p>
 
       <p>Une semaine plus tard, MUAD'DIB connaissait environ 930 paquets malveillants et son code était vérifié par 42 tests. Il cherchait aussi quelques signes suspects dans le code des paquets, mais je voyais surtout un outil qui comparait des noms à une liste, et le 8 janvier j'ai écrit : « plus on avance et plus je me dis que c'est un programme qui fait semblant d'être efficace ».</p>
 
       <p>Quand je l'ai lancé sur le code de React, il m'a sorti 126 alertes. React n'est évidemment pas un malware, mais mon scanner prenait pour une attaque des choses tout à fait normales, comme un paquet qui compile un fichier au moment de l'installation. J'ai passé trois jours à affiner ses listes d'exceptions, et à la fin il ne restait plus qu'une alerte, sur un script d'installation qu'il avait raison de signaler.</p>
+
+      <p>Aujourd'hui, MUAD'DIB surveille en continu les nouvelles versions publiées sur npm et PyPI, et il en analyse environ 48&nbsp;000 par jour. Avec l'aide de listes publiques, il connaît plus de 240&nbsp;000 noms de paquets malveillants, contre 930 en janvier. Son code est vérifié par plus de 6&nbsp;000 tests, contre 42.</p>
+
+      <h2>Ce que j'ai trouvé</h2>
+
+      <p>Le premier malware que j'ai signalé à npm, je l'ai trouvé début avril. MUAD'DIB avait mis 100 sur 100 à un paquet appelé <a href="react-emits-malware.html"><code>react-emits</code></a>, et vu le nombre de fausses alertes qu'il me sortait à l'époque, je n'y croyais pas trop. En ouvrant le fichier, j'ai quand même trouvé bizarre qu'un paquet au nom de React contienne une copie d'un module de Node.js. Il y avait plus de 600 lignes tout à fait normales et, perdus au milieu, deux petits blocs faits pour aller chercher du code sur internet et l'exécuter. Je l'ai signalé dans la foulée.</p>
+
+      <p>À la mi-avril, des IA ont lu pour moi les paquets que MUAD'DIB avait archivés. Onze d'entre eux, publiés sous le nom <a href="athena-ui-components-campaign.html"><code>@athena-ui-components</code></a>, disaient faire partie d'un programme de recherche de failles de la banque DBS, sur la plateforme YesWeHack. Leur description les disait sans danger. Pourtant, dès l'installation, ils envoyaient des informations sur la machine vers l'extérieur. J'ai écrit à YesWeHack pour vérifier, et je n'avais pas de réponse en publiant mon article trois jours plus tard. Les onze sont aujourd'hui classés malveillants dans OSV, une base publique d'avis de sécurité.</p>
+
+      <p>Le 4 mai, MUAD'DIB a mis 100 sur 100 à <a href="bcs-bank-dependency-confusion.html"><code>@bcs-bank-complex-ui/deeplink</code></a>, une vingtaine de minutes après sa publication sur npm. Dès l'installation, le paquet allait chercher du code sur internet et l'exécutait. L'avis public est sorti le 28 mai.</p>
+
+      <p>Fin juin, le nom de mon outil est apparu dans le code d'un malware. Le 28 juin, MUAD'DIB a mis 100 sur 100 à <a href="longzy-dprk-muaddib-evasion.html"><code>longzy-basic-ui</code></a>, environ deux minutes après sa publication sur npm. Il avait vu que le paquet prenait des informations sur la machine et les envoyait sur internet. C'est Paul McCarty, d'OpenSourceMalware, qui m'a signalé la suite. Avant d'agir, le paquet vérifiait s'il était surveillé, et il cherchait entre autres <code>MUADDIB_GVISOR</code>, un réglage de ma sandbox, l'environnement isolé où MUAD'DIB peut lancer un paquet. S'il le trouvait, il s'arrêtait. Paul m'a écrit que mon scanner devait bien marcher, vu que des attaquants ajoutaient de quoi le repérer. La note venait de la lecture du code, sans lancer le paquet, donc cette vérification n'y a rien changé. OSV l'a classé malveillant le lendemain.</p>
+
+      <p>Fin décembre, j'ai voulu savoir si MUAD'DIB avait vu passer d'autres vraies attaques, et j'ai fait comparer ses notes aux avis de sécurité publics par des IA. On a trouvé 33 attaques probables qu'il avait classées suspectes avant la sortie de l'avis. Pour 25 d'entre elles, au moins une de ses règles correspond à ce que l'avis décrit, et je compte les autres comme des échecs. Ce n'est pas un taux de détection, parce que les attaques qu'il n'a pas vues du tout ne sont pas dans cette liste, que je mets en entier en annexe.</p>
+
+      <p>La plus récente date de la nuit de Noël. Le paquet s'appelait <code>bitget-wallet-skill</code> et se présentait comme un outil pour un portefeuille de cryptomonnaies, alors qu'il envoyait les clés privées à un serveur caché et remplaçait l'adresse du destinataire au moment d'un virement. MUAD'DIB y a vu du code qui cherchait des secrets et qui les envoyait vers l'extérieur, et il l'a classé suspect 21 minutes avant la publication de l'avis.</p>
+
+      <p>C'est la grosse différence avec janvier. Au début, MUAD'DIB connaissait surtout des noms. Pour reconnaître un paquet à coup sûr, il fallait que quelqu'un l'ait déjà signalé. Maintenant, il reconnaît des comportements, comme un script d'installation qui lit des mots de passe ou qui ouvre un accès à distance, et il peut classer un paquet suspect avant que son nom soit dans une liste.</p>
 
       <h2>Ce que j'ai appris</h2>
 
@@ -65,35 +83,17 @@
 
       <p>Je n'arrivais toujours pas à trier, alors j'ai repris une idée abandonnée au tout début : entraîner une IA. Le modèle devait apprendre à écarter les fausses alertes à ma place, et j'ai publié <a href="ml-audit-fondamental.html">un article qui annonçait 98 % de précision</a>, puis <a href="retrain-auto-labeler.html">un autre avec un second modèle</a> et des résultats encore plus flatteurs. En avril, on a compris que ce second modèle avait appris sur des dizaines de milliers de paquets que MUAD'DIB avait lui-même classés comme propres. Quand MUAD'DIB s'était trompé, l'erreur faisait partie de la leçon, et le modèle pouvait la répéter. J'ai publié <a href="quand-le-ml-ne-marche-pas.html">un article pour corriger les précédents</a> et j'ai remplacé le modèle par des règles. Il en restait pourtant un morceau, capable de déclencher des alertes, et je l'ai fait couper fin décembre.</p>
 
-      <p>J'ai aussi appris, bien plus tard, que « rien trouvé » peut vouloir dire « rien lu ». Pour voir ce que fait un paquet, MUAD'DIB peut le lancer dans une sandbox, un environnement isolé pour limiter les dégâts, et j'avais <a href="gvisor-sandbox-invisible.html">écrit sur ce blog qu'elle capturait tout</a>. En août, il a raté l'attaque sur keyv, et quand je l'ai rejouée en novembre pour comprendre, on a fini par regarder de près ce que la sandbox enregistrait. Le programme chargé de lire ses traces attendait un format qui n'était pas le bon, donc il n'y trouvait rien, et un paquet pouvait passer pour propre. Depuis la version 2.12.5, la sandbox répond « non concluant » quand elle n'a pas de rapport lisible.</p>
+      <p>J'ai aussi appris, bien plus tard, que « rien trouvé » peut vouloir dire « rien lu ». Pour voir ce que fait un paquet, MUAD'DIB peut le lancer dans sa sandbox, et j'avais <a href="gvisor-sandbox-invisible.html">écrit sur ce blog qu'elle capturait tout</a>. En août, il a raté l'attaque sur keyv, et quand je l'ai rejouée en novembre pour comprendre, on a fini par regarder de près ce que la sandbox enregistrait. Le programme chargé de lire ses traces attendait un format qui n'était pas le bon, donc il n'y trouvait rien, et un paquet pouvait passer pour propre. Depuis la version 2.12.5, la sandbox répond « non concluant » quand elle n'a pas de rapport lisible.</p>
 
       <p>En décembre, on a eu une surprise du même genre avec PyPI. Un avis de sécurité a signalé des versions piégées d'un paquet appelé <code>adalflow</code>, et on a découvert que MUAD'DIB en avait scanné sept et leur avait donné zéro à toutes, parce qu'il lisait mal les paquets PyPI. Le taux de fausses alertes que j'avais publié pour PyPI souffrait du même défaut, alors je l'ai retiré. Depuis le 31 décembre, une seconde analyse relit les paquets PyPI dans lesquels la première n'a rien signalé.</p>
 
-      <h2>Ce que j'ai trouvé</h2>
-
-      <p>Le premier malware que j'ai signalé à npm, je l'ai trouvé début avril. MUAD'DIB avait mis 100 sur 100 à un paquet appelé <a href="react-emits-malware.html"><code>react-emits</code></a>, et vu le nombre de fausses alertes qu'il me sortait à l'époque, je n'y croyais pas trop. En ouvrant le fichier, j'ai quand même trouvé bizarre qu'un paquet au nom de React contienne une copie d'un module de Node.js. Il y avait plus de 600 lignes tout à fait normales et, perdus au milieu, deux petits blocs faits pour aller chercher du code sur internet et l'exécuter. Je l'ai signalé dans la foulée.</p>
-
-      <p>À la mi-avril, des IA ont lu pour moi les paquets que MUAD'DIB avait archivés. Onze d'entre eux, publiés sous le nom <a href="athena-ui-components-campaign.html"><code>@athena-ui-components</code></a>, disaient faire partie d'un programme de recherche de failles de la banque DBS, sur la plateforme YesWeHack. Leur description les disait sans danger. Pourtant, dès l'installation, ils envoyaient des informations sur la machine vers l'extérieur. J'ai écrit à YesWeHack pour vérifier, et je n'avais pas de réponse en publiant mon article trois jours plus tard. Les onze sont aujourd'hui classés malveillants dans OSV, une base publique d'avis de sécurité.</p>
-
-      <p>Elles ont aussi trouvé neuf paquets presque vides, dont le vrai code, <code>ltidisafe</code>, était hébergé chez Google et pas sur npm. MUAD'DIB leur avait mis seulement 10 sur 100, donc ce n'est pas lui qui les a repérés. Les neuf sont eux aussi classés malveillants aujourd'hui. On a renforcé la règle.</p>
-
-      <p>Le 4 mai, MUAD'DIB a mis 100 sur 100 à <a href="bcs-bank-dependency-confusion.html"><code>@bcs-bank-complex-ui/deeplink</code></a>, une vingtaine de minutes après sa publication sur npm. Dès l'installation, le paquet allait chercher du code sur internet et l'exécutait. L'avis public est sorti le 28 mai.</p>
-
-      <p>Fin juin, le nom de mon outil est apparu dans le code d'un malware. Le 28 juin, MUAD'DIB a mis 100 sur 100 à <a href="longzy-dprk-muaddib-evasion.html"><code>longzy-basic-ui</code></a>, environ deux minutes après sa publication sur npm. Il avait vu que le paquet prenait des informations sur la machine et les envoyait sur internet. C'est Paul McCarty, d'OpenSourceMalware, qui m'a signalé la suite. Avant d'agir, le paquet vérifiait s'il était surveillé, et il cherchait entre autres <code>MUADDIB_GVISOR</code>, un réglage de ma sandbox. S'il le trouvait, il s'arrêtait. Paul m'a écrit que mon scanner devait bien marcher, vu que des attaquants ajoutaient de quoi le repérer. La note venait de la lecture du code, sans lancer le paquet, donc cette vérification n'y a rien changé. OSV l'a classé malveillant le lendemain.</p>
-
-      <p>Fin décembre, j'ai voulu savoir si MUAD'DIB avait vu passer d'autres vraies attaques, et j'ai fait comparer ses notes aux avis de sécurité publics par des IA. On a trouvé 33 attaques probables qu'il avait classées suspectes avant la sortie de l'avis. Pour 25 d'entre elles, au moins une de ses règles correspond à ce que l'avis décrit, et je compte les autres comme des échecs. Ce n'est pas un taux de détection, parce que les attaques qu'il n'a pas vues du tout ne sont pas dans cette liste, que je mets en entier en annexe.</p>
-
-      <p>La plus récente date de la nuit de Noël. Le paquet s'appelait <code>bitget-wallet-skill</code> et se présentait comme un outil pour un portefeuille de cryptomonnaies, alors qu'il envoyait les clés privées à un serveur caché et remplaçait l'adresse du destinataire au moment d'un virement. MUAD'DIB y a vu du code qui cherchait des secrets et qui les envoyait vers l'extérieur, et il l'a classé suspect 21 minutes avant la publication de l'avis.</p>
-
-      <p>C'est la grosse différence avec janvier. Au début, MUAD'DIB connaissait surtout des noms. Pour reconnaître un paquet à coup sûr, il fallait que quelqu'un l'ait déjà signalé. Maintenant, il reconnaît des comportements, comme un script d'installation qui lit des mots de passe ou qui ouvre un accès à distance, et il peut classer un paquet suspect avant que son nom soit dans une liste.</p>
-
       <h2>Ce que j'apprends encore</h2>
 
-      <p>MUAD'DIB peut repérer une attaque sans que personne soit prévenu. Pour les 25 dont je viens de parler, je n'ai retrouvé aucune alerte envoyée. De mon côté, je ne lisais pas les alertes : il y en avait trop, avec trop de bruit. D'octobre à décembre, il a classé environ 2 000 paquets suspects par jour, et les vraies attaques étaient mélangées à tout le reste.</p>
+      <p>MUAD'DIB peut repérer une attaque sans que personne soit prévenu. Pour les 25 attaques que ses règles avaient bien reconnues, je n'ai retrouvé aucune alerte envoyée. De mon côté, je ne lisais pas les alertes : il y en avait trop, avec trop de bruit. D'octobre à décembre, il a classé environ 2 000 paquets suspects par jour, et les vraies attaques étaient mélangées à tout le reste.</p>
 
       <p>Pour PyPI, la seconde analyse rattrape une partie de ce que la première ne voyait pas. On a essayé MUAD'DIB sur une collection de 99 malwares, et avec les deux analyses il en classe 68 comme suspects. Pour l'instant, la seconde tourne seulement sur ma surveillance en continu, pas encore dans la commande qu'on installe. J'ai choisi qu'elle n'envoie pas encore d'alerte, le temps de voir si elle ne se trompe pas trop.</p>
 
-      <p>Est-ce que MUAD'DIB est un bon scanner aujourd'hui ? Je le trouve bon pour repérer un comportement dangereux dans un paquet npm qu'il a bien lu. Il n'est pas encore bon pour prévenir, parce qu'il signale trop de choses. Sur PyPI, il est encore faible. Je le conseille en plus d'autres outils, pas à leur place.</p>
+      <p>Est-ce que MUAD'DIB est un bon scanner aujourd'hui ? Je le trouve bon pour repérer un comportement dangereux dans un paquet npm qu'il a bien lu. Pour <code>longzy-basic-ui</code>, il lui a suffi de lire le code, deux minutes après la publication, alors que le paquet n'était pas encore dans sa liste. Il n'est pas encore bon pour prévenir, parce qu'il signale trop de choses. Sur PyPI, il est encore faible. Je le conseille en plus d'autres outils, pas à leur place.</p>
 
       <p>C'est mon avis après un an de travail dessus, et je n'ai pas encore de chiffre assez récent pour le prouver. Le README donne 1,1 % de fausses alertes sur 545 paquets npm réputés sains, mais la mesure date de mai et les règles ont changé depuis.</p>
 
@@ -154,6 +154,7 @@
 
       <ul>
         <li><strong>Janvier.</strong> Les 930 paquets et les 42 tests sont ceux du 8 janvier.</li>
+        <li><strong>Décembre.</strong> Les 48 000 versions par jour sont celles dont l'analyse est allée au bout, du 25 au 27 décembre. Les 240 000 noms viennent de ma liste du 3 novembre, surtout remplie par OSV et Aikido. Les 6 000 tests sont ceux de la version 2.13.0.</li>
         <li><strong>Fausses alertes.</strong> 0 % sur 98 paquets, puis 38 % sur 50 paquets avec leur vrai code. Après plusieurs corrections, 7,4 % sur 525 paquets. Ce sont trois échantillons différents.</li>
         <li><strong>Machine learning.</strong> La précision du premier modèle était de 97,8 %. Le second annonçait 99,93 % de malwares détectés sur ses propres données de test, et 41 962 de ses 56 564 exemples avaient été étiquetés comme propres par MUAD'DIB.</li>
         <li><strong>Les 33 attaques.</strong> Suspect veut dire 20 sur 100 ou plus. Une IA a fait le classement à partir des avis, et aucun humain n'a relu chaque cas. Quand une attaque compte plusieurs paquets, seul le premier retenu est comparé. Il manque les scores de septembre, et août ne repose que sur des fiches isolées.</li>
