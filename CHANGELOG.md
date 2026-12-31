@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.13.0] - 2027-01-01
+
+For users of the command and the GitHub Action:
+
+- Install commands are read as commands, and `process.env` is followed to a network call. A project that passed before can now have findings, and fail with `--fail-on`.
+- `muaddib` without a command and without a terminal prints its usage and exits 1.
+- The options, the JSON and SARIF fields and the supported Node.js versions (20 and later) do not change. An installation has 7 dependencies instead of 31.
+- The second analysis of the PyPI packages runs in the monitor only. `muaddib scan` reads Python code with the same rules as 2.12.5.
+
 ### Added
 
 - **Monitor: second analysis of the PyPI packages, in silent mode (`src/monitor/pypi-wide.js`, `MUADDIB_PYPI_WIDE`).** When the scan of a PyPI package has nothing to report, a second analysis reads it again with other Python rules. What it finds is recorded as `suspect_quiet` in the scan ledger, the scan history and the reports, without an alert. `off` removes this analysis, `alert` makes its suspects ordinary ones.
