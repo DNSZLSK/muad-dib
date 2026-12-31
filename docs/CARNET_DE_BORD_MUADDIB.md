@@ -367,6 +367,8 @@ Le moniteur en 24/7 sur npm crachait entre 500 et 900 alertes par jour. J'en rec
 
 Le probleme : j'avais aucune idee de combien de mes alertes etaient vraiment des FPs versus des vrais malwares que je manquais faute de revue. Apres 3 mois, le moniteur avait accumule **53 953 alertes** dans `logs/alerts/`. Je ne pouvais pas les lire une par une.
 
+> **Note du 31 decembre 2026 :** la aussi, la duree etait fausse. Le moniteur date du 12 fevrier 2026, donc il tournait depuis deux mois au plus.
+
 J'ai decide de lancer un audit forensique massif sur le VPS avec l'aide de Claude Code, en mode analyste malware. Pas un data engineer qui croise des APIs externes — un analyste qui lit le code reel de chaque package pour dire ce que le code fait vraiment. Extraire le tarball, ouvrir les scripts lifecycle, tracer le flux de credentials, classer le comportement observable.
 
 Sur les 8 396 packages avec un score ≥ 50, j'ai tire un echantillon stratifie de 180 packages (30 par bande de score), le VPS a fait une passe de deep-review, puis une passe 2 sur les 43 cas ou un flag "angle mort" s'est declenche (le scanner tirait HIGH/CRITICAL sur des fichiers hors lifecycle). Total : 78 packages lus en profondeur.
