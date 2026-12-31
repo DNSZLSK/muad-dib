@@ -31,9 +31,16 @@ const WORKER = `
   else {
     const n = s => a.threats.filter(t => t.severity === s).length;
     if (workerData.scanContext.extractionFindings) a.partial = true; // as the real scan does
-    parentPort.postMessage({ type: 'result', data: { threats: a.threats, analysis: { incomplete: a.partial ? [{ component: 'moduleGraph', reason: 'timeout' }] : [] },
+    const data = { threats: a.threats, analysis: { incomplete: a.partial ? [{ component: 'moduleGraph', reason: 'timeout' }] : [] },
       summary: { total: a.threats.length, critical: n('CRITICAL'), high: n('HIGH'), medium: n('MEDIUM'), low: n('LOW'), riskScore: a.score || 0,
-        riskLevel: a.score ? 'HIGH' : 'SAFE', analysisStatus: a.partial ? 'INCONCLUSIVE' : 'COMPLETE' } } });
+        riskLevel: a.score ? 'HIGH' : 'SAFE', analysisStatus: a.partial ? 'INCONCLUSIVE' : 'COMPLETE' } };
+    parentPort.postMessage({ type: 'result', data });
+    // PyPI: asked again for the second pass, as the real worker is. It finds the same thing, and leaves a trace.
+    if (workerData.keep) parentPort.once('message', order => {
+      if (order.type !== 'again') return;
+      require('node:fs').appendFileSync(__filename + '.again', 'x');
+      parentPort.postMessage({ type: 'again', data });
+    });
   }`;
 
 // Runs in its own process: the real queue and counters, with the worker above.
@@ -203,10 +210,11 @@ module.exports = async function scanOutcomeTests() {
       const tar = require('node:child_process').execFileSync('tar', ['cf', '-', ...['package.json', 'answer', 'PKG-INFO', 'last'].map(f => 'package/' + f)], { cwd: path.join(dir, '1.0.0') });
       const gz = zlib.gzipSync(tar), last = tar.lastIndexOf('ustar') - 257;
       for (const [k, b] of [['whole', gz], ['header', zlib.gzipSync(tar.subarray(0, last + 100))], ['data', gz.subarray(0, gz.length - 4)], ['half', gz.subarray(0, gz.length - 10000)]]) for (const eco of ['npm', 'pypi']) {
+        const trace = path.join(dir, 'worker.js.again'); fs.rmSync(trace, { force: true });
         download = async (url, dest) => fs.writeFileSync(dest, b); sent.length = 0;
         const hash = a => a + '-' + require('node:crypto').createHash(a).update(b).digest('base64');
         const r = await scan('1.0.0', { ecosystem: eco, isIOCMatch: true, integrity: hash(eco === 'npm' ? 'sha512' : 'sha256'), ...(eco === 'pypi' && { tarballUrl: 'https://files.pythonhosted.org/one_pkg-1.0.0.tar.gz' }) });
-        out[k + ', ' + eco] = { ...r, sent: [...sent] };
+        out[k + ', ' + eco] = { ...r, sent: [...sent], again: fs.existsSync(trace) };
       }
       return out;`, { MUADDIB_WEBHOOK_URL: 'https://discord.com/api/webhooks/1/x' }),
     drive(`unbuilt = true; ${each(['1.0.0', '1.0.1', '1.1.0', '1.4.0', '1.4.1', '1.5.0'])}`),
@@ -322,6 +330,7 @@ module.exports = async function scanOutcomeTests() {
   await check('an archive that stops too early is incomplete, never clean', damaged, r => {
     for (const eco of ['npm', 'pypi']) {
       assert.deepEqual([r['whole, ' + eco].outcome, r['whole, ' + eco].sent], ['clean', []], eco);
+      for (const k of ['whole, ', 'header, ', 'data, ', 'half, ']) assert.equal(r[k + eco].again, eco === 'pypi', 'second pass: ' + k + eco);
       for (const k of ['header, ' + eco, 'data, ' + eco, 'half, ' + eco]) {
         assert.deepEqual([r[k].outcome, r[k].memory], ['incomplete', { scanned: 1, clean: 0, incomplete: 1, suspect: 0 }], k);
         counted(r[k], { incomplete: 1 });
