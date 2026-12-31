@@ -10,10 +10,10 @@
   <meta property="og:type" content="article">
   <meta property="og:title" content="Quand les attaquants codent l'évasion contre MUAD'DIB">
   <meta property="og:description" content="Analyse d'une campagne npm (mode opératoire DPRK « Contagious Interview ») dont le payload teste le marqueur de sandbox MUADDIB_GVISOR. Détection statique, analyse du payload, délestage mémoire, traitement du marqueur.">
-  <meta property="og:image" content="../img/og-default.png">
+  <meta property="og:image" content="https://dnszlsk.github.io/muad-dib/img/og-default.png">
   <meta property="og:site_name" content="MUAD'DIB">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:image" content="../img/og-default.png">
+  <meta name="twitter:image" content="https://dnszlsk.github.io/muad-dib/img/og-default.png">
   <link rel="stylesheet" href="../style.css">
   <link rel="stylesheet" href="../vendor/github-dark.min.css">
   <script src="../vendor/highlight.min.js"></script>
@@ -47,6 +47,10 @@
     </div>
 
     <div class="article-content">
+
+      <div class="update-notice">
+        <strong>Mise à jour du 31 décembre 2026 :</strong> j'écrivais ici que, sous gVisor, la sandbox capturait les appels système et le réseau. En novembre, on a découvert que MUAD'DIB ne savait pas lire ces traces, et on l'a <a href="gvisor-sandbox-invisible.html">corrigé dans la version 2.12.5</a>. Ça ne change rien à la détection de ce malware, parce que MUAD'DIB l'a repéré en lisant son code, sans la sandbox.
+      </div>
 
       <p>Le 28 juin 2026, le monitor MUAD'DIB a détecté le package npm <code>longzy-basic-ui@2.0.3</code> (score 100/100, sévérité CRITICAL). Son script postinstall (<code>.prepare.cjs</code>) implémente une vingtaine de gardes anti-analyse. L'une d'elles teste la variable d'environnement <code>MUADDIB_GVISOR</code>, le marqueur injecté par la sandbox de MUAD'DIB, dont le nom est reconstruit par <code>String.fromCharCode(...)</code> pour ne pas apparaître en clair dans le source.</p>
 

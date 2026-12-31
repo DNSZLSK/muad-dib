@@ -315,6 +315,8 @@ Apres 3 mois de monitoring 24/7 — environ 10 000 packages par jour — j'ai fi
 
 En creusant, j'ai decouvert la pire erreur du projet. Quand le sandbox ne trouvait rien, le moniteur marquait automatiquement le package comme "faux positif". Sauf que le sandbox n'avait pas de honey tokens pendant 3 mois. Un sandbox propre ne prouve rien — le malware peut simplement ne pas s'etre active. 8176 records contamines. J'ai pollue mes propres donnees d'entrainement pendant 3 mois sans m'en rendre compte.
 
+> **Note du 31 decembre 2026 :** je me suis trompe sur les durees. Le moniteur date du 12 fevrier 2026 et le code des faux secrets du 13, donc rien de tout ca n'a pu durer trois mois.
+
 Le nettoyage a ete une lecon d'humilite. Le classifier ML avant nettoyage : precision 37%, recall 99.8% — il "detectait" tout mais la moitie etait du bruit. Apres nettoyage (les 8176 "fp" reclasses en "unconfirmed", exclus de l'entrainement) : precision 97.8%, recall 93.3%. Le meme code, les memes features, des donnees propres. C'est la preuve que le ML n'est jamais meilleur que ses labels.
 
 J'ai entraine deux modeles : un XGBoost pour la detection malware (114 arbres, 21 features) et un detecteur de bundlers specialise dans les faux positifs de webpack et rollup qui scorent haut. Le deuxieme modele a un F1 de 0.996 mais avec un warning de data leakage sur la taille des packages — les bundlers sont gros par nature, donc le modele triche un peu.
@@ -322,6 +324,8 @@ J'ai entraine deux modeles : un XGBoost pour la detection malware (114 arbres, 2
 Le plus gros chantier a ete le triage des alertes. J'ai mis en place un systeme de priorites : P1 rouge pour les IOC matches et les detections sandbox, P2 orange pour les scores eleves avec compounds, P3 jaune pour le reste. L'idee c'est que les ~26 vrais malwares par jour soient visuellement distincts dans le flux Discord. Ca ne remplace pas un vrai triage automatise, mais ca rend le mur d'alertes a peu pres lisible.
 
 J'ai aussi investigate manuellement 9 packages en live. Tous des FP. Confirmation definitive que le triage humain ne scale pas.
+
+> **Note du 31 decembre 2026 :** j'ai ecrit que j'avais investigue ces 9 packages a la main, mais je n'en ai aucune preuve.
 
 En comparant avec l'industrie — Socket avec $65M de funding, Phylum rachete par Veracode, Snyk, Semgrep — MUAD'DIB est le seul outil francais dans ce domaine. Un stagiaire en formation qui joue dans la meme cour que des boites avec des dizaines d'ingenieurs. Ca met en perspective.
 
@@ -391,6 +395,8 @@ Estimation du gain FPR : **14% → 6-9%**. Je mesurerai pour de vrai apres la re
 
 Une semaine de monitoring 24/7 = environ 22 858 tarballs scannes, dont une fraction non triviale qui me reste sur l'ecran sous forme d'alertes Discord. Pour ne pas finir par tout ignorer, je me suis impose une revue manuelle complete de tout ce que le scanner a flagge entre le 10 et le 17 avril 2026. 37 packages confirmes malveillants au final, dont 10 qui passaient sous le seuil de triage (`ADR_THRESHOLD=20`). Deux campagnes m'ont fait realiser que la detection avait des angles morts structurels.
 
+> **Note du 31 decembre 2026 :** j'ai parle d'une revue manuelle complete, et c'est faux. D'apres le rapport, des agents Claude Code ont relu environ 72 packages, et le reste a ete trie automatiquement.
+
 **ltidi : la chaine d'attaque qui n'a pas besoin d'install hooks.** 9 packages stub publies avec `package.json` propre, aucun script lifecycle, aucune obfuscation, score 10. Mais une dependance vers `ltidisafe`, hostee comme tarball directe sur `ltidi.storage.googleapis.com`. npm n'audite pas les dependances par URL HTTPS, donc le payload reel n'est jamais examine par le registry. Quand j'ai telecharge le tarball externe et lu le code, c'etait un DNS exfil de `hostname/homedir/username` via des sous-domaines hex sur `*.oastify.com` (un service public de OOB callbacks). 9 packages, score 10 chacun, completement sous le radar.
 
 **csec : self-destruct apres exfil.** 3 packages avec un score de 19. XOR avec cle `OrDeR_7077` + `new Function(decoded)` pour evaluer le payload + `unlinkSync(__filename)` pour effacer le source apres execution. Exfiltre `.env`, tokens, cles SSH, `.npmrc`, `.aws/credentials` vers `csec-supply-chain-attack.vercel.app`. 19 c'est en dessous du threshold, donc aucune alerte declenchee.
@@ -434,6 +440,8 @@ Bonus de la release : un fix EPERM Windows dans `evaluate.js`. Le workflow `node
 ## Quand le scanner tape sur de la doc legitime (v2.10.96-97)
 
 Sur le corpus humain que j'ai construit en revisant manuellement les alertes, j'avais 198 false positives confirmes et 104 vrais malwares. Le scanner mettait les deux ensemble dans la zone CRITICAL. Toutes les heuristiques ajoutees depuis v2.10.74 (P1-P4 + audit forensique) avaient deja capture les clusters faciles. Les 198 FP qui restaient se repartissaient en 7 patterns assez precis :
+
+> **Note du 31 decembre 2026 :** j'ai parle d'un corpus humain construit a la main. En fait, ce sont des agents Claude Code qui ont relu les 302 packages, avec un controle par sondage.
 
 1. Bundles minifies sans aucun script lifecycle (`babylonjs.bundle.js`, `vue.runtime.global.prod.js`).
 2. Installers binaires telechargeant depuis GitHub Releases (esbuild, swc, sharp, prebuild-install).
@@ -516,6 +524,8 @@ J'ai passe la journee a etoffer le ground truth en trois passes.
 
 **Ensuite, des vrais tarballs.** Le moniteur VPS archive les packages flaggees pendant 7 jours. Croise avec ma base de reviews humaines (488 packages examines en mai, 18 confirmes MALWARE), j'ai pu en recuperer 6 encore presents : trois packages d'une campagne TrapDoor mai 2026, une dep-confusion classique, un faux serveur MCP de securite DeFi, et un pentest agressif. Les 15 autres etaient deja effaces. Tarballs perdus.
 
+> **Note du 31 decembre 2026 :** j'ai parle de reviews humaines, mais les 488 packages de mai ont ete relus par des agents. Le « score humain » cite plus bas vient de la meme revue.
+
 **Enfin, des reconstructions.** Pour les 15 perdus, j'avais quand meme dans le fichier de reviews leur description complete : ce qu'ils faisaient, dans quel ordre, avec quels artefacts. Suffisant pour les reconstituer fidelement — sans recopier exactement le code, juste le pattern. 7 reconstructions pour couvrir les attaques uniques : un cluster qui ciblait MarginFi (DeFi Solana) en exfiltrant les variables d'env wallet vers une IP directe, un autre qui visait Bybit via un bot Telegram, un troisieme qui faisait du multi-channel exfil (curl /etc/passwd + DNS + HTTP en parallele), un harvester AWS multi-source, un loader deguise en fetch d'icones CDN, un trojanise de tsconfig-paths qui cachait son URL dead-drop derriere un shadow de `process`, et un dernier — celui qui m'a ouvert les yeux.
 
 ### Le sample qui scorait 3 alors qu'il aurait du scorer 47
@@ -556,6 +566,8 @@ Deux modifications de quelques lignes chacune : retirer le flag problematique de
 
 Le FPR PyPI remonte de 6,10% a 9,68%. Au premier coup d'oeil, c'est une regression. En fait c'est une mesure honnete : on scanne 42 packages de plus, dont les plus complexes. Les 12 FP sont tous coinces a un score entre 25 et 35 — pile au cap PyPI documente depuis longtemps. Cette histoire de cap PyPI plafonne tous les samples Python a 35, ce qui regroupe artificiellement les FP et les vrais positifs dans la meme bande. Le lever (Track E) fera tomber le FPR a presque rien et debloquera la detection a des seuils plus hauts. Prochaine release.
 
+> **Note du 31 decembre 2026 :** j'ai ecrit que 9,68% etait une mesure honnete, sauf qu'elle lisait mal les paquets PyPI. J'ai donc retire ce taux, partout ou il apparait dans ce carnet, et il est en cours de remesure.
+
 ### Les chiffres apres tout ca
 
 Sur le ground truth enrichi a 96 samples, Track D actif, fix PyPI applique :
@@ -588,6 +600,8 @@ La baisse du FPR de 15,6% a 1,10% n'est pas due a Track D — c'est l'accumulati
 4 mois de projet. 262 regles de detection, 20 scanners paralleles, 3913 tests. Un moniteur 24/7 qui scanne npm et PyPI en continu. Un ground truth passe de 4 malwares au depart a 96 aujourd'hui, dont 13 PyPI ajoutes ce mois-ci — c'est la premiere fois que l'evaluation couvre vraiment Python.
 
 Les chiffres a la derniere mesure (v2.11.48) : detection a 95,74%, alerte operationnelle a 88,30%, faux positifs sur les packages npm legitimes a 1,10% (contre 15,6% il y a six semaines, le travail sur les filtres anti-faux-positifs a vraiment paye), faux positifs sur PyPI a 9,68% — limite par un bug de scoring qui plafonne tous les packages Python a 35/100 et que je dois lever. Ce ne sont pas des scores parfaits, et c'est le point : un scanner avec 0% de FP ne scanne probablement rien, et un TPR de 100% sur 4 samples ne veut rien dire.
+
+> **Note du 31 decembre 2026 :** ces taux npm sont ceux de la v2.11.48. On a change les regles depuis sans refaire la mesure, donc ils ne disent rien de la version actuelle.
 
 Ce qui marche bien : la detection des campagnes connues (Shai-Hulud, GlassWorm, CanisterWorm, TrapDoor), la desobfuscation statique qui voit a travers les techniques d'evasion courantes, le sandbox avec acceleration temporelle pour les time-bombs, et le dataflow inter-module qui suit les credentials a travers les frontieres de fichiers. Plus recemment, les deux scanners Python qui ferment la gap PyPI, et un compound qui detecte specifiquement le pattern "fingerprint Linux + exfil vers IP directe" qui passait inapercu.
 

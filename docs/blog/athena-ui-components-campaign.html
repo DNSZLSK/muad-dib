@@ -10,10 +10,10 @@
   <meta property="og:type" content="article">
   <meta property="og:title" content="Packages @athena-ui-components : analyse d'une campagne de dependency confusion revendiquant un programme bug bounty non listé publiquement">
   <meta property="og:description" content="Analyse de 22 tarballs publiés sous @athena-ui-components, 3 variantes de payload, exfiltration triple canal (HTTP, DNS, Discord), revendication d'un programme YesWeHack DBS Bank non vérifiable publiquement.">
-  <meta property="og:image" content="../img/og-default.png">
+  <meta property="og:image" content="https://dnszlsk.github.io/muad-dib/img/og-default.png">
   <meta property="og:site_name" content="MUAD'DIB">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:image" content="../img/og-default.png">
+  <meta name="twitter:image" content="https://dnszlsk.github.io/muad-dib/img/og-default.png">
   <link rel="stylesheet" href="../style.css">
   <link rel="stylesheet" href="../vendor/github-dark.min.css">
   <script src="../vendor/highlight.min.js"></script>
@@ -53,9 +53,13 @@
 
       <p>Cet article documente les 22 tarballs archivés, les 3 variantes de payload identifiées par hash, la revendication de bug bounty qui les accompagne, et liste les IOCs observés pour faciliter la corrélation avec d'autres jeux de données.</p>
 
+      <div class="update-notice">
+        <strong>Mise à jour du 31 décembre 2026 :</strong> j'avais parlé ici d'un « examen manuel » et d'une « validation humaine des verdicts ». En fait, ce sont des agents Claude Code qui ont lu les paquets, et je n'ai aucune preuve qu'un humain ait validé derrière, donc j'ai retiré ces mots.
+      </div>
+
       <h2>Note méthodologique</h2>
 
-      <p>L'analyse byte à byte des tarballs de cette campagne a été réalisée par des agents Claude Code exécutés sur VPS, avec validation humaine des verdicts. Un tarball représentatif par variante a été examiné byte à byte ; les 19 autres ont été extraits et leur <code>index.js</code> haché individuellement pour assignation à l'une des variantes. Trois hashes SHA-256 distincts ressortent, correspondant aux trois variantes documentées plus bas. Les extraits de code et les commentaires cités dans cet article sont issus de la lecture directe des tarballs archivés, pas de reconstruction.</p>
+      <p>L'analyse byte à byte des tarballs de cette campagne a été réalisée par des agents Claude Code exécutés sur VPS. Un tarball représentatif par variante a été examiné byte à byte ; les 19 autres ont été extraits et leur <code>index.js</code> haché individuellement pour assignation à l'une des variantes. Trois hashes SHA-256 distincts ressortent, correspondant aux trois variantes documentées plus bas. Les extraits de code et les commentaires cités dans cet article sont issus de la lecture directe des tarballs archivés, pas de reconstruction.</p>
 
       <h2>Chronologie</h2>
 
@@ -241,7 +245,7 @@
       <ul>
         <li><strong>2026-04-14</strong> : archivage automatique du premier tarball par le moniteur MUAD'DIB.</li>
         <li><strong>2026-04-15</strong> : archivage automatique des 21 tarballs supplémentaires.</li>
-        <li><strong>2026-04-15 à 2026-04-20</strong> : examen manuel des trois variantes de payload (hash distincts) et lecture byte à byte de <code>utils-99.99.99</code>, <code>axios-0.8.16</code> et <code>axios-0.8.17</code> (un tarball représentatif par variante). Les 19 autres tarballs ont été extraits et leur <code>index.js</code> haché pour assignation à l'une des trois variantes.</li>
+        <li><strong>2026-04-15 à 2026-04-20</strong> : examen par les agents des trois variantes de payload (hash distincts) et lecture byte à byte de <code>utils-99.99.99</code>, <code>axios-0.8.16</code> et <code>axios-0.8.17</code> (un tarball représentatif par variante). Les 19 autres tarballs ont été extraits et leur <code>index.js</code> haché pour assignation à l'une des trois variantes.</li>
         <li><strong>2026-04-17</strong> : envoi d'un courriel à <code>contact@yeswehack.com</code> pour vérifier l'existence d'un programme DBS Bank chez YesWeHack et l'autorisation éventuelle de la publication. Aucun retour reçu à la date de publication.</li>
         <li><strong>2026-04-20</strong> : vérification HTTP sur <code>registry.npmjs.org</code>. Les 11 packages retournent HTTP 404. Ce statut est cohérent avec une suppression par l'équipe de sécurité de npm ou un unpublish par l'auteur.</li>
       </ul>

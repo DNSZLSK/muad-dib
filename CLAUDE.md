@@ -155,9 +155,9 @@ The `coverage` CI job is blocking: `npm run test:coverage` runs c8 (locked devDe
 | Ground Truth size | **99 samples** in `tests/ground-truth/attacks.json` (npm + PyPI; 96 at the v2.11.48 measurement below). |
 | TPR@3 (GT replay, non-regression) | **95.74%** (90/94 in-scope), v2.11.48. Not a real-world detection rate: the GT is mostly reconstructions (16 synthetic, 69 reconstructed, 14 from real packages), median 3 files. Misses: browser-only patterns (lottie-player, polyfill-io, trojanized-jquery) + 1. |
 | TPR@20 (GT replay, score >= 20) | **88.30%** (83/94 in-scope), v2.11.48. |
-| FPR rules (curated, v2.11.48) | **1.10%** (6/545 scanned of 548 benign). The operational number (`muaddib scan`: rules + FP caps, no ML). The 6 FPs are real pattern hits (meteor, prisma, @prisma/client, drizzle-orm, scrypt, liquid), not whitelist artifacts. |
-| FPR random (v2.11.48) | **2.50%** (5/200 random npm packages) — unchanged. |
-| FPR PyPI (v2.11.48) | **9.68%** (12/124 scanned of 132; 8 giant packages failed to download). Most of these FPs came from the MT-1 35 ceiling, closed since (CHANGELOG, Track E). Refresh only from a full `muaddib evaluate`. |
+| FPR rules (curated, v2.11.48) | **1.10%** (6/545 scanned of 548 benign). Rules + FP caps, no ML. Valid for v2.11.48 only, the rules have changed since then and it has not been re-measured. The 6 FPs are real pattern hits (meteor, prisma, @prisma/client, drizzle-orm, scrypt, liquid), not whitelist artifacts. |
+| FPR random (v2.11.48) | **2.50%** (5/200 random npm packages). Not re-measured since. |
+| FPR PyPI | Withdrawn, new measurement in progress. The v2.11.48 measurement did not read PyPI packages correctly. Refresh only from a full `muaddib evaluate`. |
 | ADR | **96.26%** (103/107 available adversarial + holdout) — v2.11.48, stable. |
 | Operational coverage | Not the static GT. `coverage-audit.js` (daily) compares the GHSA malware advisories with the scan history, ledger and archive; its operational TPR counts only alerts raised before the advisory; `alertRate` is throughput, not TPR. |
 

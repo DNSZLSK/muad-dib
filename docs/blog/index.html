@@ -10,14 +10,14 @@
   <meta property="og:type" content="website">
   <meta property="og:title" content="Blog / MUAD'DIB">
   <meta property="og:description" content="Articles techniques sur la détection de menaces supply-chain npm et PyPI.">
-  <meta property="og:image" content="../img/og-default.png">
+  <meta property="og:image" content="https://dnszlsk.github.io/muad-dib/img/og-default.png">
   <meta property="og:site_name" content="MUAD'DIB">
 
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Blog / MUAD'DIB">
   <meta name="twitter:description" content="Articles techniques sur la détection de menaces supply-chain npm et PyPI.">
-  <meta name="twitter:image" content="../img/og-default.png">
+  <meta name="twitter:image" content="https://dnszlsk.github.io/muad-dib/img/og-default.png">
 
   <link rel="stylesheet" href="../style.css">
 </head>
@@ -47,7 +47,7 @@
   <li>
     <span class="post-title"><a href="ground-truth-track-d.html">Ground truth +29 samples : pourquoi un TPR figé à 93,85% mesurait surtout l'IOC matching</a></span>
     <br><span class="post-date">2026-05-26</span> <span class="tags"><span class="tag">ground-truth</span> <span class="tag">métriques</span> <span class="tag">pypi</span> <span class="tag">compound</span> <span class="tag">méthodologie</span></span>
-    <p class="post-summary">60 samples sur 67 attendaient juste MUADDIB-PKG-001. Le TPR mesurait l'IOC database, pas les 250+ règles comportementales. Track C (16 fixtures synthétiques), Track A (6 tarballs réels), Track B (7 reconstructions), Track D (compound direct-IP+linux-fingerprint), fix download PyPI 38% fail rate. TPR@20 +3,1pp (85,19% → 88,30%), FPR npm stable, FPR PyPI honnête à 9,68% sur 124/132 (was 6,10% sur 82/132 biaisé).</p>
+    <p class="post-summary">60 samples sur 67 attendaient juste MUADDIB-PKG-001. Le TPR mesurait l'IOC database, pas les 250+ règles comportementales. Track C (16 fixtures synthétiques), Track A (6 tarballs réels), Track B (7 reconstructions), Track D (compound direct-IP+linux-fingerprint), fix download PyPI 38% fail rate. TPR@20 +3,1pp (85,19% → 88,30%), FPR npm stable, FPR PyPI retiré.</p>
   </li>
 
   <li>
@@ -71,13 +71,13 @@
   <li>
     <span class="post-title"><a href="quand-le-ml-ne-marche-pas.html">Quand le ML ne marche pas : pourquoi j'ai remplacé un classifier par des règles déterministes</a></span>
     <br><span class="post-date">2026-04-19</span> <span class="tags"><span class="tag">ml</span> <span class="tag">retrospective</span> <span class="tag">xgboost</span> <span class="tag">post-filtre</span> <span class="tag">méthodologie</span></span>
-    <p class="post-summary">AUC 0.999 sur corpus pollué vs AUC 0.9917 sur corpus humain propre. Pourquoi XGBoost ne marche pas sur 302 samples et comment un post-filtre déterministe a réduit les FP CRITICAL de 33.8%.</p>
+    <p class="post-summary">AUC 0.999 sur un corpus pollué, puis un corpus propre trop petit pour conclure. Pourquoi XGBoost ne marche pas sur 302 samples et comment un post-filtre déterministe a réduit les FP CRITICAL de 33.8%.</p>
   </li>
 
   <li>
-    <span class="post-title"><a href="52-malwares-15-jours.html">52 malwares en 15 jours : review manuelle de 14 373 tarballs npm</a></span>
+    <span class="post-title"><a href="52-malwares-15-jours.html">52 malwares en 15 jours : 14 373 archives npm scannées, environ 700 relues</a></span>
     <br><span class="post-date">2026-04-14</span> <span class="tags"><span class="tag">detection</span> <span class="tag">malware</span> <span class="tag">npm</span> <span class="tag">review</span> <span class="tag">campagnes</span> <span class="tag">scoring</span></span>
-    <p class="post-summary">Review de securite complete sur 15 jours d'archives npm. 52 malwares confirmes dans 7 campagnes distinctes, dont 12 que le scanner avait sous-scores. 5 nouvelles regles implementees.</p>
+    <p class="post-summary">Review de securite sur 15 jours d'archives npm. 52 malwares confirmes dans 7 campagnes distinctes, dont au moins 10 que le scanner avait sous-scores. 5 nouvelles regles implementees.</p>
   </li>
 
   <li>
@@ -99,9 +99,9 @@
   </li>
 
   <li>
-    <span class="post-title"><a href="gvisor-sandbox-invisible.html">gVisor : le kernel qui rend la sandbox invisible</a></span>
+    <span class="post-title"><a href="gvisor-sandbox-invisible.html">gVisor : une sandbox plus difficile à repérer</a></span>
     <br><span class="post-date">2026-03-31</span> <span class="tags"><span class="tag">sandbox</span> <span class="tag">gvisor</span> <span class="tag">évasion</span> <span class="tag">détection</span></span>
-    <p class="post-summary">Les malwares détectent Docker en 3 lignes. gVisor intercepte les syscalls au niveau kernel. Le malware pense qu'il tourne sur une vraie machine.</p>
+    <p class="post-summary">Un malware peut détecter Docker en 3 lignes. Ce que gVisor change, et ce que je croyais à tort. Article corrigé.</p>
   </li>
 
   <li>
@@ -113,7 +113,7 @@
   <li>
     <span class="post-title"><a href="ml-audit-fondamental.html">v2.10.5 - Quand un changement de label fait passer le ML de 37% à 98%</a></span>
     <br><span class="post-date">2026-03-22</span> <span class="tags"><span class="tag">ml</span> <span class="tag">audit</span> <span class="tag">xgboost</span> <span class="tag">monitoring</span> <span class="tag">pipeline</span></span>
-    <p class="post-summary">3 mois de monitoring, 0 malware confirmé, 8176 labels contaminés. Comment un nettoyage de données a fait passer la précision ML de 37% à 98%.</p>
+    <p class="post-summary">Cinq semaines de monitoring, 0 malware confirmé, 8176 labels contaminés. Comment un nettoyage de données a fait passer la précision ML de 37% à 98%.</p>
   </li>
 
   <li>
@@ -129,9 +129,9 @@
   </li>
 
   <li>
-    <span class="post-title"><a href="benchmark-17k.html">92.5% de détection sur 17 000 malwares réels</a></span>
+    <span class="post-title"><a href="benchmark-17k.html">14 587 malwares réels : 92.5% donnent au moins un signal</a></span>
     <br><span class="post-date">2026-03-14</span> <span class="tags"><span class="tag">benchmark</span> <span class="tag">datadog</span> <span class="tag">métriques</span></span>
-    <p class="post-summary">9 heures de benchmark sur le dataset Datadog. 14 587 packages in-scope, 13 486 détectés.</p>
+    <p class="post-summary">9 heures de benchmark sur le dataset Datadog. 14 587 packages in-scope, 13 486 avec au moins un signal, 69.9% au seuil de 20.</p>
   </li>
 
   <li>

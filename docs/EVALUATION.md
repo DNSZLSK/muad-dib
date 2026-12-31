@@ -2,7 +2,9 @@
 
 This document consolidates the historical FP audits performed during development. For the full evaluation methodology (TPR, FPR, ADR, holdout protocol), see [EVALUATION_METHODOLOGY.md](EVALUATION_METHODOLOGY.md).
 
-## Current FPR: **1.10% measured** (6/545 scanned of 548, v2.11.48 metrics file)
+## Last measured npm FPR: **1.10%** (6/545 scanned of 548, v2.11.48, 2026-05-26)
+
+This figure is valid for v2.11.48 only. The rules have changed since then and it has not been re-measured.
 
 The full re-measurement on 2026-05-25 brought the curated-corpus FPR down from 15.6% (v2.10.95) to 1.10%. After ML T1 filter: **0.92%** (5/545). The 6 remaining FPs are real legitimate-pattern hits (not whitelist artifacts): meteor, prisma, @prisma/client, drizzle-orm, scrypt, liquid.
 
@@ -44,9 +46,9 @@ The full re-measurement on 2026-05-25 brought the curated-corpus FPR down from 1
 > (removed `pip --no-binary :all:` + added `.whl` extraction). **FPR stable at 1.10%
 > (6/545 scanned)** — Track D created zero new FPs (sameFile gate + public-IP-only
 > filter). FPR-after-ML-T1 (offline replay): 1.10% (6/545, classifier filters 0 in
-> this run; not applied to `muaddib scan` in production). FPR PyPI moved from
-> biased 6.10% (82/132) to honest 9.68% (12/124) as 42 previously-skipped giants
-> entered scope. Measurement saved in `metrics/v2.11.48.json`. **This is the
+> this run; not applied to `muaddib scan` in production). The PyPI rate
+> published with this version is withdrawn, because the measurement did not read PyPI
+> packages correctly. A new measurement is in progress. Measurement saved in `metrics/v2.11.48.json`. **This is the
 > canonical FPR.**
 
 ## Historical FPR: 10.8% (57/529) — v2.10.1

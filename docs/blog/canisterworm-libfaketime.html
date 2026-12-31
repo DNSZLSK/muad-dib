@@ -10,10 +10,10 @@
   <meta property="og:type" content="article">
   <meta property="og:title" content="CanisterWorm : quand la sandbox est aveugle pendant 5 minutes">
   <meta property="og:description" content="Détection de CanisterWorm (mars 2026), 7 packages npm détectés, et la réponse libfaketime pour accélérer time.sleep() en sandbox.">
-  <meta property="og:image" content="../img/og-default.png">
+  <meta property="og:image" content="https://dnszlsk.github.io/muad-dib/img/og-default.png">
   <meta property="og:site_name" content="MUAD'DIB">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:image" content="../img/og-default.png">
+  <meta name="twitter:image" content="https://dnszlsk.github.io/muad-dib/img/og-default.png">
   <link rel="stylesheet" href="../style.css">
   <link rel="stylesheet" href="../vendor/github-dark.min.css">
   <script src="../vendor/highlight.min.js"></script>
@@ -46,6 +46,10 @@
     </div>
 
     <div class="article-content">
+
+      <div class="update-notice">
+        <strong>Mise à jour du 31 décembre 2026 :</strong> j'avais présenté libfaketime comme la solution aux malwares qui attendent avant d'agir. En novembre, on a découvert que les passages 2 et 3 de la sandbox s'arrêtaient avant de charger le paquet, parce que l'accélération raccourcissait aussi le délai de sécurité, et qu'ils répondaient « propre » quand même. C'est corrigé dans la version 2.12.5, mais je ne sais pas depuis quand ça durait.
+      </div>
 
       <p>19-21 mars 2026. <strong>CanisterWorm</strong>, un ver auto-propagateur npm, compromet 64+ packages via des tokens npm volés. Le vecteur initial : la compromission de <a href="https://www.wiz.io/blog/trivy-compromised-teampcp-supply-chain-attack" target="_blank" rel="noopener">Trivy</a> (Aqua Security) par le groupe TeamPCP. 75 des 76 tags de trivy-action ont été force-pushés avec un infostealer. 135+ artefacts malveillants identifiés au total.</p>
 
@@ -200,7 +204,7 @@ unset MUADDIB_FAKETIME MUADDIB_FAKETIME_ACTIVE</code></pre>
 [SANDBOX] Run 3/3 (7d offset)...
 [SANDBOX] libfaketime active: FAKETIME=+7d x1000</code></pre>
 
-      <p>Run 1 : pas de libfaketime, c'est la baseline. Runs 2 et 3 : libfaketime accélère le temps système x1000. Le <code>time.sleep(300)</code> Python se termine en 0.3 secondes, le payload C2 se déclenche, et tcpdump/strace capturent la connexion réseau.</p>
+      <p>Run 1 : pas de libfaketime, c'est la baseline. Runs 2 et 3 : libfaketime accélère le temps système x1000. Le <code>time.sleep(300)</code> Python devait alors se terminer en 0.3 seconde et laisser voir la connexion au C2. Ces lignes de log montrent que libfaketime est actif, pas que le payload a été observé.</p>
 
       <h2>Limitations</h2>
 
@@ -229,11 +233,11 @@ unset MUADDIB_FAKETIME MUADDIB_FAKETIME_ACTIVE</code></pre>
 
       <h2>Leçon</h2>
 
-      <p>Le monkey-patching JavaScript (preload.js) ne suffit pas. Quand un malware npm lance un processus Python, bash, ou n'importe quel binaire natif, les patches V8 sont invisibles. libfaketime comble ce gap en interceptant au niveau de la libc, avant même que l'interpréteur Python ne démarre.</p>
+      <p>Le monkey-patching JavaScript (preload.js) ne suffit pas. Quand un malware npm lance un processus Python, bash, ou n'importe quel binaire natif, les patches V8 sont invisibles. libfaketime vise ce gap en interceptant au niveau de la libc, avant même que l'interpréteur Python ne démarre.</p>
 
       <p>CanisterWorm illustre un pattern récurrent : les attaquants utilisent volontairement un <strong>langage différent</strong> pour le payload (Python dans un package npm) précisément pour échapper aux sandboxes qui ne patchent que le runtime principal. La détection doit être polyglotte.</p>
 
-      <p>Et soyons honnêtes : MUAD'DIB a détecté 7 packages sur 64+ compromis, avec un verdict DORMANT SUSPECT et pas MALICIOUS. L'analyse statique a fonctionné. La sandbox non. C'est exactement le type de gap que libfaketime comble.</p>
+      <p>Et soyons honnêtes : MUAD'DIB a détecté 7 packages sur 64+ compromis, avec un verdict DORMANT SUSPECT et pas MALICIOUS. L'analyse statique a fonctionné. La sandbox non. C'est ce gap que libfaketime devait combler.</p>
 
       <h2>Sources</h2>
 

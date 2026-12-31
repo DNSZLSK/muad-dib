@@ -135,4 +135,6 @@ footer a:hover { color: #555; }
 
 @media (max-width: 600px) {
   body { padding: 1rem; }
+  table { display: block; overflow-x: auto; }
+  p code, li code { overflow-wrap: break-word; }
 }

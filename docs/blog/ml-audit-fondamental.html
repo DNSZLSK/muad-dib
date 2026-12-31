@@ -4,16 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>v2.10.5 - Quand un changement de label fait passer le ML de 37% à 98% - MUAD'DIB</title>
-  <meta name="description" content="3 mois de monitoring, 0 malware confirmé, 8176 labels contaminés. Comment un nettoyage de données a fait passer la précision ML de 37% à 98%.">
+  <meta name="description" content="Cinq semaines de monitoring, 0 malware confirmé, 8176 labels contaminés. Comment un nettoyage de données a fait passer la précision ML de 37% à 98%.">
 
   <!-- Open Graph -->
   <meta property="og:type" content="article">
   <meta property="og:title" content="v2.10.5 - Quand un changement de label fait passer le ML de 37% à 98%">
-  <meta property="og:description" content="3 mois de monitoring, 0 malware confirmé, 8176 labels contaminés. Comment un nettoyage de données a fait passer la précision ML de 37% à 98%.">
-  <meta property="og:image" content="../img/og-default.png">
+  <meta property="og:description" content="Cinq semaines de monitoring, 0 malware confirmé, 8176 labels contaminés. Comment un nettoyage de données a fait passer la précision ML de 37% à 98%.">
+  <meta property="og:image" content="https://dnszlsk.github.io/muad-dib/img/og-default.png">
   <meta property="og:site_name" content="MUAD'DIB">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:image" content="../img/og-default.png">
+  <meta name="twitter:image" content="https://dnszlsk.github.io/muad-dib/img/og-default.png">
   <link rel="stylesheet" href="../style.css">
   <link rel="stylesheet" href="../vendor/github-dark.min.css">
   <script src="../vendor/highlight.min.js"></script>
@@ -48,10 +48,11 @@
     <div class="article-content">
 
       <div class="update-notice">
-        <strong>Mise à jour du 19 avril 2026 :</strong> les chiffres annoncés dans cet article étaient basés sur un corpus pollué par des labels automatiques (44 807 records labellisés <code>clean</code> par le scanner, sans review humaine). La vraie performance mesurée sur un corpus de 302 labels humains est AUC 0.9917, pas 0.999. Voir <a href="quand-le-ml-ne-marche-pas.html">Quand le ML ne marche pas</a> pour la retrospective complète et le pivot vers un post-filtre déterministe en v2.10.97.
+        <strong>Mise à jour du 19 avril 2026 :</strong> les chiffres annoncés dans cet article étaient basés sur un corpus pollué par des labels automatiques (des records labellisés <code>clean</code> par le scanner, sans review humaine). Voir <a href="quand-le-ml-ne-marche-pas.html">Quand le ML ne marche pas</a> pour la retrospective complète et le pivot vers un post-filtre déterministe en v2.10.97.
+        <br><strong>Correction du 31 décembre 2026 :</strong> la note d'avril était fausse elle aussi. J'y donnais une « vraie performance » (AUC 0.9917) mesurée sur « 302 labels humains », alors que ces 302 packages ont été relus par des agents Claude Code, avec un contrôle par sondage sur 20 d'entre eux. Et comme le test ne portait que sur 60 packages, on ne peut rien en conclure. La note d'avril citait aussi 44 807 records étiquetés par le scanner, mais c'est le chiffre du réentraînement raconté le 19 avril, pas celui de ce modèle. Je m'étais aussi trompé sur les durées : le moniteur date du 12 février 2026, pas de décembre 2025, et le code des faux secrets du 13, donc la sandbox n'est pas restée trois mois sans eux. Enfin, j'avais présenté les alertes P1 comme de vrais malwares, alors qu'elles n'étaient pas vérifiées.
       </div>
 
-      <p>Le moniteur MUAD'DIB tourne depuis décembre 2025. ~10 000 packages npm scannés par jour, 24/7. ~600 alertes webhook Discord quotidiennes. Après 3 mois : <strong>zéro malware confirmé</strong>. Pas parce qu'il n'y en a pas, mais parce que 600 cards orange identiques sans hiérarchie, personne ne les trie.</p>
+      <p>Le moniteur MUAD'DIB a été créé le 12 février 2026. ~10 000 packages npm scannés par jour, 24/7. ~600 alertes webhook Discord quotidiennes. Après cinq semaines : <strong>zéro malware confirmé</strong>. Pas parce qu'il n'y en a pas, mais parce que 600 cards orange identiques sans hiérarchie, personne ne les trie.</p>
 
       <h2>Le problème : labels contaminés</h2>
 
@@ -64,13 +65,13 @@
         <li>Le moniteur labellise automatiquement le package comme <code>"fp"</code></li>
       </ol>
 
-      <p>Sauf que le sandbox n'avait pas de honey tokens pendant 3 mois. Un sandbox propre ne prouve rien - le malware peut ne pas s'être activé (time bomb, cible spécifique, check d'environnement). 8176 records contaminés.</p>
+      <p>Sauf qu'un sandbox propre ne prouve rien - le malware peut ne pas s'être activé (time bomb, cible spécifique, check d'environnement). 8176 records contaminés.</p>
 
       <p>Le classifier ML apprenait à dire "tout est FP". Précision 37.2%, recall 99.8%.</p>
 
       <h2>Le nettoyage</h2>
 
-      <p>Conversion des 8176 labels <code>"fp"</code> automatiques en <code>"unconfirmed"</code>, exclus de l'entraînement. Seuls les labels validés par review manuelle (<code>manualReview: true</code>) sont acceptés comme <code>"fp"</code>.</p>
+      <p>Conversion des 8176 labels <code>"fp"</code> automatiques en <code>"unconfirmed"</code>, exclus de l'entraînement. Seuls les labels marqués comme relus (<code>manualReview: true</code>) sont acceptés comme <code>"fp"</code>.</p>
 
       <p>Même code, mêmes features, données propres :</p>
 
@@ -120,17 +121,17 @@
         <li><strong>P3 (jaune)</strong> - Reste. Score 20-49 sans signal fort. Majorité des FP.</li>
       </ul>
 
-      <p>Les ~26 vrais malwares sont visuellement distincts des ~574 FP. Triage P1 en 2 minutes/jour au lieu de noyer dans 600 cards identiques.</p>
+      <p>Les ~26 alertes P1 sont visuellement distinctes des ~574 autres. Triage P1 en 2 minutes/jour au lieu de noyer dans 600 cards identiques.</p>
 
       <h2>La suite : LLM Phase 3</h2>
 
-      <p>Investigation manuelle de 9 packages live : tous FP. Temps moyen 5-10 minutes par package. À 600 alertes/jour, le triage humain ne scale pas.</p>
+      <p>Investigation de 9 packages live : tous FP. Temps moyen 5-10 minutes par package. À 600 alertes/jour, le triage humain ne scale pas.</p>
 
       <p>Plan : Claude 3.5 Haiku en shadow mode pour analyser les alertes P2/P3. ~$17/mois. Phases : shadow &rarr; enforce P3 &rarr; enforce P2+P3. Les P1 ne seront jamais filtrées.</p>
 
       <h2>Leçon</h2>
 
-      <p>Le même algorithme XGBoost, les mêmes hyperparamètres, les mêmes 21 features. Précision 37% &rarr; 98% avec un seul changement : des données propres. Un sandbox sans honey tokens qui labellise "fp" automatiquement, c'est du label poisoning sur soi-même.</p>
+      <p>Le même algorithme XGBoost, les mêmes hyperparamètres, les mêmes 21 features. Précision 37% &rarr; 98% avec un seul changement : des données propres. Un sandbox propre qui labellise "fp" automatiquement, c'est du label poisoning sur soi-même.</p>
 
     </div>
   </article>

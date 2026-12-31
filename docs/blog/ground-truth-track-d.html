@@ -4,15 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Ground truth +29 samples : pourquoi un TPR figé à 93,85% mesurait surtout l'IOC matching - MUAD'DIB</title>
-  <meta name="description" content="60 samples sur 67 attendaient juste MUADDIB-PKG-001. La métrique mesurait l'IOC database, pas les 250+ règles comportementales. Track C/A/B/D : enrichir le GT, fermer la gap GT-095, débloquer le download PyPI. TPR@20 +3,1pp, FPR npm stable, FPR PyPI honnête.">
+  <meta name="description" content="60 samples sur 67 attendaient juste MUADDIB-PKG-001. La métrique mesurait l'IOC database, pas les 250+ règles comportementales. Track C/A/B/D : enrichir le GT, fermer la gap GT-095, débloquer le download PyPI. TPR@20 +3,1pp, FPR npm stable.">
 
   <meta property="og:type" content="article">
   <meta property="og:title" content="Ground truth +29 samples : pourquoi un TPR figé à 93,85% mesurait surtout l'IOC matching">
   <meta property="og:description" content="60 samples sur 67 attendaient juste MUADDIB-PKG-001. Track C/A/B/D : enrichissement GT + compound direct-IP + fix download PyPI.">
-  <meta property="og:image" content="../img/og-default.png">
+  <meta property="og:image" content="https://dnszlsk.github.io/muad-dib/img/og-default.png">
   <meta property="og:site_name" content="MUAD'DIB">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:image" content="../img/og-default.png">
+  <meta name="twitter:image" content="https://dnszlsk.github.io/muad-dib/img/og-default.png">
   <link rel="stylesheet" href="../style.css">
 </head>
 <body>
@@ -42,6 +42,10 @@
     </div>
 
     <div class="article-content">
+
+      <div class="update-notice">
+        <strong>Mise à jour du 31 décembre 2026 :</strong> j'avais publié ici deux taux de faux positifs PyPI, 6,10 % puis 9,68 %, en présentant le second comme la « première mesure honnête ». Fin décembre, on a compris que la mesure lisait mal les paquets PyPI, donc j'ai retiré les deux et le taux est en cours de remesure. J'avais aussi écrit que les 488 packages de mai avaient été relus par un humain, alors que c'étaient des agents.
+      </div>
 
       <p>v2.10.95. TPR@3 : 93,85 %. FPR curated : 15,6 %. Ground truth : 67 attaques npm. Ces chiffres tournent dans la doc depuis fin avril. Aux v2.11.0 → v2.11.47 j'ai ajouté 25 règles, fait baisser le FPR à 1,1 % via les caps F1-F14, ajouté deux scanners Python complets — et le TPR officiel n'a pas bougé. Trop beau pour être vrai.</p>
 
@@ -91,7 +95,7 @@ Samples that only expect PKG-001: 60
 
       <h2>Track A — récupérer les vrais tarballs malveillants</h2>
 
-      <p>Synthétique c'est bien, mais on veut aussi du <em>vrai</em>. Le VPS de monitoring archive les tarballs flaggés depuis 2026 ; rétention 7 jours depuis l'incident disque-full de mai (cf. v2.11.30). Croisé avec <code>data/all-review-results.json</code> (488 packages reviewés humainement entre le 11 et le 24 mai, 18 verdicts MALWARE), j'ai pu récupérer 6 tarballs encore présents sur le VPS :</p>
+      <p>Synthétique c'est bien, mais on veut aussi du <em>vrai</em>. Le VPS de monitoring archive les tarballs flaggés depuis 2026 ; rétention 7 jours depuis l'incident disque-full de mai (cf. v2.11.30). Croisé avec <code>data/all-review-results.json</code> (488 packages relus par des agents Claude Code entre le 11 et le 24 mai, 18 verdicts MALWARE), j'ai pu récupérer 6 tarballs encore présents sur le VPS :</p>
 
       <ul>
         <li><code>build-scripts-utils@1.0.0</code> + <code>async-pipeline-builder@1.0.0</code> + <code>project-init-tools@1.0.0</code> — campagne TrapDoor mai 2026, triplet identique modulo le nom du paquet, postinstall qui fork un worker détaché avec <code>{detached: true, stdio: 'ignore'}</code></li>
@@ -115,7 +119,7 @@ Samples that only expect PKG-001: 60
         <li><code>heloo131313</code> — trois canaux d'exfil parallèles vers le même C2 (curl /etc/passwd + DNS subdomain encoding + HTTP POST)</li>
         <li><code>backoff-table</code> / <code>hedwig-tsconfig</code> (canonique twin) — AWS credential harvester multi-source (env + ~/.aws/credentials + IMDS + ECS task role + K8s SA token)</li>
         <li><code>tsliverhome</code> — loader staged déguisé en fetch d'icônes CDN, <code>eval(JSON.parse(body))</code> sur une réponse vercel</li>
-        <li><code>@design-system-coopeuch/web</code> — direct IP exfil + fingerprint linux (id/uname/lsb_release), score 47 en review humaine</li>
+        <li><code>@design-system-coopeuch/web</code> — direct IP exfil + fingerprint linux (id/uname/lsb_release), score 47 à la revue</li>
         <li><code>vite-json-config</code> — fork trojanisé de <code>tsconfig-paths</code>, <code>process</code> shadow pour cacher l'URL dead-drop, payload via <code>new Function("require", body)(require)</code></li>
       </ul>
 
@@ -124,7 +128,7 @@ Samples that only expect PKG-001: 60
 
       <h2>La gap qui restait : direct-IP + linux fingerprint</h2>
 
-      <p>Une fois les reconstructions ajoutées, je scanne <code>recon-design-system-coopeuch</code>. Score : <strong>3</strong>. Soit 44 points sous la review humaine. Une seule règle fire : <code>MUADDIB-FLOW-001</code> (suspicious_dataflow, MEDIUM).</p>
+      <p>Une fois les reconstructions ajoutées, je scanne <code>recon-design-system-coopeuch</code>. Score : <strong>3</strong>. Soit 44 points sous la revue. Une seule règle fire : <code>MUADDIB-FLOW-001</code> (suspicious_dataflow, MEDIUM).</p>
 
       <p>Le sample fait pourtant des choses bien explicites :</p>
 
@@ -151,7 +155,7 @@ req.end();</code></pre>
 
       <p><strong>3. <code>recon_exfil_direct_ip</code> compound (MUADDIB-COMPOUND-016, CRITICAL)</strong> — dans <code>src/scoring.js</code>, 17<sup>e</sup> entrée de <code>SCORING_COMPOUNDS</code>. Fire quand les deux types ci-dessus apparaissent dans le <em>même fichier</em> (<code>sameFile: true</code>). C'est le gate critique : un SDK de telemetry légitime peut appeler <code>hostname</code> pour un heartbeat vers un endpoint nommé, mais rarement les deux dans le même fichier.</p>
 
-      <p>Calibration des sévérités : chaque type isolé = HIGH × confidence high = 10 points. Le compound = CRITICAL = 25 points. Sur GT-095, le total file-score atteint <strong>50</strong> (matchant le score 47 du reviewer humain). Sur GT-091 (byvendors) et GT-092 (heloo131313), Track D ajoute du signal et fait monter le score de 90→100 et 89→99 respectivement.</p>
+      <p>Calibration des sévérités : chaque type isolé = HIGH × confidence high = 10 points. Le compound = CRITICAL = 25 points. Sur GT-095, le total file-score atteint <strong>50</strong> (proche du score 47 de la revue). Sur GT-091 (byvendors) et GT-092 (heloo131313), Track D ajoute du signal et fait monter le score de 90→100 et 89→99 respectivement.</p>
 
 
       <h2>Avant de relancer l'éval : un FP attendu</h2>
@@ -189,7 +193,7 @@ req.end();</code></pre>
         <tr><td>TPR@20</td><td>85,19 % (69/81)</td><td><strong>88,30 %</strong> (83/94)</td><td><strong>+3,1 pp</strong></td></tr>
         <tr><td>FPR curated npm</td><td>1,10 % (6/545)</td><td><strong>1,10 %</strong> (6/545)</td><td>stable</td></tr>
         <tr><td>FPR random npm</td><td>2,50 % (5/200)</td><td><strong>2,50 %</strong> (5/200)</td><td>stable</td></tr>
-        <tr><td>FPR PyPI</td><td>6,10 % (5/82, biaisé)</td><td><strong>9,68 %</strong> (12/124)</td><td>première mesure honnête</td></tr>
+        <tr><td>FPR PyPI</td><td>retiré</td><td>retiré</td><td>à remesurer</td></tr>
         <tr><td>ADR</td><td>96,26 %</td><td><strong>96,26 %</strong></td><td>stable</td></tr>
       </table>
 
@@ -197,7 +201,7 @@ req.end();</code></pre>
 
       <p>Le FPR npm est strictement stable. Le compound <code>recon_exfil_direct_ip</code> exige les deux types <em>dans le même fichier</em>, ce qui suffit à filtrer les SDK légitimes. Confirmation empirique : aucune nouvelle alerte sur les 545 curated.</p>
 
-      <p>Le FPR PyPI monte à 9,68 %, mais c'est sur 42 packages de plus dans le scope. Les 12 FP sont <em>tous</em> à un score entre 25 et 35 : flask (32), django (35), tornado (35), bottle (30), pandas (25), matplotlib (25), plotly (25), bokeh (25), pymongo (35), coverage (32), fabric (35), websockets (35). C'est exactement la signature du bug « cap PyPI à 35 » documenté dans Known Issues depuis v2.10.95 : le riskScore Python plafonne à 35 même quand le globalRiskScore est à 100. Lever ce cap (Track E) ferait simultanément tomber le FPR PyPI à ≈ 0 % <em>et</em> débloquerait la détection PyPI MALWARE à des seuils plus hauts. C'est la prochaine release.</p>
+      <p>Le FPR PyPI publié ici a été retiré (voir la mise à jour en haut de page). Les 12 FP relevés ce jour-là sont <em>tous</em> à un score entre 25 et 35 : flask (32), django (35), tornado (35), bottle (30), pandas (25), matplotlib (25), plotly (25), bokeh (25), pymongo (35), coverage (32), fabric (35), websockets (35). C'est exactement la signature du bug « cap PyPI à 35 » documenté dans Known Issues depuis v2.10.95 : le riskScore Python plafonne à 35 même quand le globalRiskScore est à 100. Lever ce cap (Track E) ferait simultanément tomber le FPR PyPI à ≈ 0 % <em>et</em> débloquerait la détection PyPI MALWARE à des seuils plus hauts. C'est la prochaine release.</p>
 
 
       <h2>Ce que j'apprends de cette session</h2>
@@ -206,7 +210,7 @@ req.end();</code></pre>
 
       <p><strong>Le ground truth est lui-même un produit qui doit évoluer.</strong> 67 incidents historiques (event-stream, ua-parser-js, coa…) c'est valuable comme test de non-régression. Mais sans extension régulière vers les patterns récents, la couverture règle-par-règle dérive vers zéro. Track A (récupération réelle) + Track B (reconstruction depuis review) sont des process à automatiser : chaque package flaggé en monitor devrait être candidat GT après confirmation humaine.</p>
 
-      <p><strong>Une métrique non-mesurable est plus dangereuse qu'une métrique défavorable.</strong> Le 6,10 % FPR PyPI précédent était plus rassurant que le 9,68 % actuel — sauf qu'il était calculé sur le tiers de packages qui réussissait un download buggé. Mieux vaut un chiffre élevé sur un échantillon honnête qu'un chiffre flatteur sur un échantillon biaisé.</p>
+      <p><strong>Une métrique non-mesurable est plus dangereuse qu'une métrique défavorable.</strong> Le 6,10 % de FPR PyPI précédent était rassurant, mais plus d'un tiers des packages n'avait pas pu être téléchargé. Mieux vaut un chiffre élevé sur un échantillon honnête qu'un chiffre flatteur sur un échantillon biaisé.</p>
 
       <p><strong>Les samples « gap » ont une valeur méthodologique.</strong> GT-095 a été délibérément ajouté en sachant qu'il scorerait 3 — annoté <code>tpr_tier: tpr3</code> + <code>known_gap</code>. Une heure plus tard, Track D ferme la gap et le sample passe à 50. C'est l'inverse du workflow habituel (écrire la règle puis trouver un sample qui la test) : le sample documente <em>ce que le scanner ne sait pas faire</em>, et sert d'oracle quand on essaie de fermer la gap.</p>
 

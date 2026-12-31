@@ -10,10 +10,10 @@
   <meta property="og:type" content="article">
   <meta property="og:title" content="Quand le ML ne marche pas : pourquoi j'ai remplacé un classifier par des règles déterministes">
   <meta property="og:description" content="AUC 0.999 sur corpus pollué vs AUC 0.9917 sur 302 packages reviewés. Pourquoi XGBoost n'arrive pas à exploiter des features sparses sur petit corpus, et le pivot vers un post-filtre déterministe en v2.10.97.">
-  <meta property="og:image" content="../img/og-default.png">
+  <meta property="og:image" content="https://dnszlsk.github.io/muad-dib/img/og-default.png">
   <meta property="og:site_name" content="MUAD'DIB">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:image" content="../img/og-default.png">
+  <meta name="twitter:image" content="https://dnszlsk.github.io/muad-dib/img/og-default.png">
   <link rel="stylesheet" href="../style.css">
   <link rel="stylesheet" href="../vendor/github-dark.min.css">
   <script src="../vendor/highlight.min.js"></script>
@@ -47,15 +47,19 @@
 
     <div class="article-content">
 
-      <p>L'article du 5 avril annonçait FPR 11% à 2.85%, TPR 99.93%, AUC 0.999. Ces chiffres étaient faux. Pas inventés : mesurés sur un corpus de validation contenant 44 807 packages labellisés <code>clean</code> par le scanner lui-même, sans supervision externe. Le modèle apprenait à reproduire les décisions du scanner, pas à corriger ses faux positifs.</p>
+      <div class="update-notice">
+        <strong>Mise à jour du 31 décembre 2026 :</strong> j'écrivais ici que des règles avaient remplacé le classifier, et ce n'était vrai qu'à moitié. L'ancien modèle ne pouvait plus écarter un paquet, mais il pouvait encore déclencher une alerte. On l'a découvert fin décembre, et la production ne l'appelle plus depuis le 29. J'ai aussi retiré le mot « humain » à propos du contrôle par sondage, parce que je n'en ai pas de preuve. Enfin, l'introduction donnait 44 807 packages étiquetés par le scanner pour le modèle du 5 avril. Il en avait 41 962, et les 44 807 sont ceux du réentraînement raconté plus bas.
+      </div>
 
-      <p><strong>Note méthodologique :</strong> MUAD'DIB est un projet où je définis la direction technique, les décisions architecturales et le scope. Le code est écrit par Claude Code sous supervision. Les reviews de packages sont faites par des agents Claude Code en parallèle sur VPS avec spot-check humain. Je valide les patterns, je décide des pivots, je mesure les résultats. Cette retrospective raconte une session de travail du 18-19 avril où un classifier ML a été remplacé par un post-filtre déterministe.</p>
+      <p>L'article du 5 avril annonçait FPR 11% à 2.85%, TPR 99.93%, AUC 0.999. Ces chiffres étaient faux. Pas inventés : mesurés sur un corpus de 56 564 packages, dont 41 962 labellisés <code>clean</code> par le scanner lui-même, sans supervision externe. Le modèle apprenait à reproduire les décisions du scanner, pas à corriger ses faux positifs.</p>
+
+      <p><strong>Note méthodologique :</strong> MUAD'DIB est un projet où je définis la direction technique, les décisions architecturales et le scope. Le code est écrit par Claude Code sous supervision. Les reviews de packages sont faites par des agents Claude Code en parallèle sur VPS, avec un contrôle par sondage. Je valide les patterns, je décide des pivots, je mesure les résultats. Cette retrospective raconte une session de travail du 18-19 avril où un classifier ML a été remplacé par un post-filtre déterministe.</p>
 
       <h2>Le diagnostic de contamination</h2>
 
       <p>Le FPR production du scanner restait élevé après les fixes de v2.10.74 (P1-P4 FP cluster fixes basés sur l'audit forensique de 53 953 alertes). Les clusters faciles avaient été capturés. Les FP qui restaient en zone CRITICAL généraient des webhooks Discord P1 qui noyaient les vraies alertes. Avant d'ajouter encore des heuristiques au scanner, il fallait comprendre quels patterns produisaient ces FP résiduels.</p>
 
-      <p>La semaine du 10 au 18 avril, le moniteur a flaggé 2 146 packages avec un score &ge; 70. La review a été lancée sur le VPS : plusieurs agents Claude Code en parallèle, chacun ouvre les tarballs, lit le code, classe malware ou FP. Spot-check humain sur 20 packages tirés au hasard (17/20 FP confirmés, 3 reclassés en faveur du verdict d'agent). Première passe sur 1 481 packages, puis review étendue jusqu'à 2 146.</p>
+      <p>La semaine du 10 au 18 avril, le moniteur a flaggé 2 146 packages avec un score &ge; 70. La review a été lancée sur le VPS : plusieurs agents Claude Code en parallèle, chacun ouvre les tarballs, lit le code, classe malware ou FP. Contrôle par sondage sur 20 packages tirés au hasard (17/20 FP confirmés, 3 reclassés en faveur du verdict d'agent). Première passe sur 1 481 packages, puis review étendue jusqu'à 2 146.</p>
 
       <p>8 clusters de faux positifs ressortent :</p>
 
@@ -232,7 +236,7 @@
 
       <p>Le ML shadow tourne toujours sur le moniteur, mais le retrain n'est pas activé. Le post-filtre F1-F7 est en prod depuis v2.10.97. F8 sera réactivée après élargissement de <code>EGRESS_TYPES</code> (ajouter <code>dangerous_exec</code>, <code>lifecycle_dangerous_exec</code>, <code>node_inline_exec</code>, <code>child_process</code>).</p>
 
-      <p>Le retrain ML est reporté à quand le corpus reviewé atteindra 2 000+ labels. Rythme : 150-200 packages par session d'agents sur le VPS, plus le spot-check humain. 5 à 10 sessions pour atteindre la masse critique.</p>
+      <p>Le retrain ML est reporté à quand le corpus reviewé atteindra 2 000+ labels. Rythme : 150-200 packages par session d'agents sur le VPS, plus le contrôle par sondage. 5 à 10 sessions pour atteindre la masse critique.</p>
 
     </div>
   </article>

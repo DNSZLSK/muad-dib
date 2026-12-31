@@ -10,10 +10,10 @@
   <meta property="og:type" content="article">
   <meta property="og:title" content="Du rule-based au ML : un classifier XGBoost pour trier les faux positifs">
   <meta property="og:description" content="Comment on a implémenté un classifier XGBoost en JavaScript pur pour réduire le bruit des faux positifs dans la zone grise T1.">
-  <meta property="og:image" content="../img/og-default.png">
+  <meta property="og:image" content="https://dnszlsk.github.io/muad-dib/img/og-default.png">
   <meta property="og:site_name" content="MUAD'DIB">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:image" content="../img/og-default.png">
+  <meta name="twitter:image" content="https://dnszlsk.github.io/muad-dib/img/og-default.png">
   <link rel="stylesheet" href="../style.css">
   <link rel="stylesheet" href="../vendor/github-dark.min.css">
   <script src="../vendor/highlight.min.js"></script>
@@ -47,7 +47,8 @@
     <div class="article-content">
 
       <div class="update-notice">
-        <strong>Mise à jour du 19 avril 2026 :</strong> les chiffres annoncés dans cet article étaient basés sur un corpus pollué par des labels automatiques (44 807 records labellisés <code>clean</code> par le scanner, sans review humaine). La vraie performance mesurée sur un corpus de 302 labels humains est AUC 0.9917, pas 0.999. Voir <a href="quand-le-ml-ne-marche-pas.html">Quand le ML ne marche pas</a> pour la retrospective complète et le pivot vers un post-filtre déterministe en v2.10.97.
+        <strong>Mise à jour du 19 avril 2026 :</strong> les chiffres annoncés dans cet article étaient basés sur un corpus pollué par des labels automatiques (des records labellisés <code>clean</code> par le scanner, sans review humaine). Voir <a href="quand-le-ml-ne-marche-pas.html">Quand le ML ne marche pas</a> pour la retrospective complète et le pivot vers un post-filtre déterministe en v2.10.97.
+        <br><strong>Correction du 31 décembre 2026 :</strong> la note d'avril était fausse elle aussi. J'y donnais une « vraie performance » (AUC 0.9917) mesurée sur « 302 labels humains », alors que ces 302 packages ont été relus par des agents Claude Code, avec un contrôle par sondage sur 20 d'entre eux. Et comme le test ne portait que sur 60 packages, on ne peut rien en conclure. La note d'avril citait aussi 44 807 records étiquetés par le scanner, mais c'est le chiffre du réentraînement raconté le 19 avril, pas celui de ce modèle.
       </div>
 
       <p>Le moniteur MUAD'DIB scanne chaque nouveau package npm en temps réel. Le problème : sur ~10 000-12 000 packages/jour, environ 1400 tombent en zone T1 (score 20-34) et déclenchent une alerte. La plupart sont des faux positifs. Le FPR prod est à 27.3%. Le pipeline rule-based a atteint son plafond.</p>

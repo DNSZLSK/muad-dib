@@ -46,7 +46,7 @@ Packages **crypto-themed** (leurre ciblant les devs crypto). 6 noms, 14 versions
 - **In-archive MUAD'DIB : 7 des 8 noms** confirmés — les 6 de la fenêtre (`abi-encode`, `arb-kit`, `base58-utils`, `eth-dev`, `layer2-sdk`, `solana-key-utils`) **+ `eth-wallet-helpers@1.0.0`** trouvé au cross-check (archivé le **2026-07-13**, veille de la fenêtre — hors scope de la chasse initiale).
 - **`crypto-validate-lib` = MISS D'INGESTION** (8ᵉ nom Xygeni). npm confirme son existence et son takedown (unpublished 2026-07-14T17:23:47) mais **aucune trace dans `archive/` sur aucun jour** → jamais fetché par le monitor. Blind-spot d'ingestion (takedown-avant-fetch ou jamais mis en queue), **pas un échec de détection**. Non reviewable (pas de tarball).
 - **Aikido / Socket / OSM** : pas de write-up spécifique PhantomSync trouvé (Aikido occupé sur AsyncAPI-compromise 07-14, debug/chalk). OSM a des variants `chai-*` (`chai-use-test`) mais pas phantom-syncd.
-- **Découverte indépendante** : MUAD'DIB a retrouvé la campagne le 17 par méthode différente (heuristiques + règles-rares + deep-review manuelle package-par-package), là où le cluster FP « AI-agent » la masquait.
+- **Découverte indépendante** : MUAD'DIB a retrouvé la campagne le 17 par méthode différente (heuristiques + règles-rares + deep-review package-par-package par le modèle), là où le cluster FP « AI-agent » la masquait.
 
 **Recommandation :** seeder les IOC phantom-syncd (clés Pinata, `~/.cache-db/.node-sync/`, `WinNodeSync`, marqueur `topo durmiente`) dans `iocs-compact.json` pour catch automatique des variants futurs. Investiguer pourquoi `crypto-validate-lib` n'a pas été ingéré (fenêtre OSM API vs takedown 07-14 17:23).
 
