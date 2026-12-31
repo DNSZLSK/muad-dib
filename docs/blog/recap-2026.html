@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Un an de MUAD'DIB - MUAD'DIB</title>
+  <meta name="description" content="Mon année à travailler sur un scanner de paquets piégés : ce que j'ai appris, ce que j'ai trouvé en fin d'année par rapport au début, et ce que j'apprends encore.">
+
+  <!-- Open Graph -->
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="Un an de MUAD'DIB">
+  <meta property="og:description" content="Mon année à travailler sur un scanner de paquets piégés : ce que j'ai appris, ce que j'ai trouvé en fin d'année par rapport au début, et ce que j'apprends encore.">
+  <meta property="og:image" content="https://dnszlsk.github.io/muad-dib/img/og-default.png">
+  <meta property="og:url" content="https://dnszlsk.github.io/muad-dib/blog/recap-2026.html">
+  <meta property="og:site_name" content="MUAD'DIB">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="https://dnszlsk.github.io/muad-dib/img/og-default.png">
+  <link rel="stylesheet" href="../style.css">
+  <link rel="stylesheet" href="../vendor/github-dark.min.css">
+  <script src="../vendor/highlight.min.js"></script>
+  <script>hljs.highlightAll();</script>
+</head>
+<body>
+
+<nav>
+  <a href="../" class="site-name">muad-dib</a>
+  <a href="../">accueil</a>
+  <a href="./">blog</a>
+  <a href="https://github.com/DNSZLSK/muad-dib" target="_blank" rel="noopener">github</a>
+  <a href="https://www.npmjs.com/package/muaddib-scanner" target="_blank" rel="noopener">npm</a>
+</nav>
+
+<main>
+  <a href="./" class="back-link">&larr; Blog</a>
+
+  <article>
+    <div class="article-meta">
+      <h1>Un an de MUAD'DIB</h1>
+      <span class="date">2026-12-31</span>
+      <div class="tags">
+        <span class="tag">récap</span>
+        <span class="tag">npm</span>
+        <span class="tag">pypi</span>
+        <span class="tag">méthodologie</span>
+      </div>
+    </div>
+
+    <div class="article-content">
+
+      <h2>Mon année</h2>
+
+      <p>Voici mon année à travailler sur MUAD'DIB, un scanner qui cherche les paquets piégés sur npm et PyPI. Je vais raconter ce que j'ai appris, ce que j'ai trouvé en fin d'année par rapport au début, et ce que j'apprends encore, parce que je compte continuer.</p>
+
+      <p>Tout est parti d'un post Reddit, en novembre 2025, qui racontait comment un ver appelé Shai-Hulud s'était propagé tout seul dans des centaines de paquets npm en volant les accès des développeurs. Je me suis demandé si je pouvais créer un outil pour détecter ça, gratuit et open source, que n'importe quel développeur pourrait installer en une commande. L'idée a pris forme fin décembre, et comme le ver portait le nom de celui de Dune, j'ai donné à mon outil celui du personnage qui le dompte. C'est Claude Code qui écrit le code, et c'est moi qui décide et qui valide. Le premier commit date du 1er janvier 2026, et la première version était sur npm le lendemain.</p>
+
+      <p>Une semaine plus tard, MUAD'DIB connaissait environ 930 paquets malveillants et son code était vérifié par 42 tests. Il cherchait aussi quelques signes suspects dans le code des paquets, mais je voyais surtout un outil qui comparait des noms à une liste, et le 8 janvier j'ai écrit : « plus on avance et plus je me dis que c'est un programme qui fait semblant d'être efficace ».</p>
+
+      <p>Quand je l'ai lancé sur le code de React, il m'a sorti 126 alertes. React n'est évidemment pas un malware, mais mon scanner prenait pour une attaque des choses tout à fait normales, comme un paquet qui compile un fichier au moment de l'installation. J'ai passé trois jours à affiner ses listes d'exceptions, et à la fin il ne restait plus qu'une alerte, sur un script d'installation qu'il avait raison de signaler.</p>
+
+      <h2>Ce que j'ai appris</h2>
+
+      <p>J'ai d'abord appris à me méfier d'un chiffre trop beau. En février, j'ai voulu savoir combien de fois MUAD'DIB se trompait sur des paquets populaires, et la mesure a donné 0 % de fausses alertes. J'en étais satisfait, jusqu'au jour où on a relu le code de cette mesure. Pour chaque paquet, il créait un dossier avec deux petits fichiers de description, sans le code du paquet. MUAD'DIB ne signalait rien parce qu'on ne lui avait pas donné le vrai code à lire. On a réécrit la mesure pour qu'elle télécharge les vrais paquets, et cette fois il s'est trompé sur <a href="le-vrai-fpr.html">38 % d'entre eux</a>. C'était embarrassant, mais on voyait enfin quelles règles se déclenchaient à tort, et on a pu commencer à les corriger.</p>
+
+      <p>Le mois suivant, j'ai appris que trop d'alertes, ça revient à ne pas en avoir du tout. MUAD'DIB surveillait alors les nouveaux paquets npm en continu et m'en envoyait environ 600 par jour, toutes présentées de la même façon. Personne ne peut trier tout ça. Au bout de cinq semaines, je n'avais encore confirmé aucun malware, et j'ai écrit « c'est Muad'bruit au lieu de Muad'Dib ». On a fini par classer les alertes par priorité, pour que les plus sérieuses ressortent au milieu des autres.</p>
+
+      <p>Je n'arrivais toujours pas à trier, alors j'ai repris une idée abandonnée au tout début : entraîner une IA. Le modèle devait apprendre à écarter les fausses alertes à ma place, et j'ai publié <a href="ml-audit-fondamental.html">un article qui annonçait 98 % de précision</a>, puis <a href="retrain-auto-labeler.html">un autre avec un second modèle</a> et des résultats encore plus flatteurs. En avril, on a compris que ce second modèle avait appris sur des dizaines de milliers de paquets que MUAD'DIB avait lui-même classés comme propres. Quand MUAD'DIB s'était trompé, l'erreur faisait partie de la leçon, et le modèle pouvait la répéter. J'ai publié <a href="quand-le-ml-ne-marche-pas.html">un article pour corriger les précédents</a> et j'ai remplacé le modèle par des règles. Il en restait pourtant un morceau, capable de déclencher des alertes, et je l'ai fait couper fin décembre.</p>
+
+      <p>J'ai aussi appris, bien plus tard, que « rien trouvé » peut vouloir dire « rien lu ». Pour voir ce que fait un paquet, MUAD'DIB peut le lancer dans une sandbox, un environnement isolé pour limiter les dégâts, et j'avais <a href="gvisor-sandbox-invisible.html">écrit sur ce blog qu'elle capturait tout</a>. En août, il a raté l'attaque sur keyv, et quand je l'ai rejouée en novembre pour comprendre, on a fini par regarder de près ce que la sandbox enregistrait. Le programme chargé de lire ses traces attendait un format qui n'était pas le bon, donc il n'y trouvait rien, et un paquet pouvait passer pour propre. Depuis la version 2.12.5, la sandbox répond « non concluant » quand elle n'a pas de rapport lisible.</p>
+
+      <p>En décembre, on a eu une surprise du même genre avec PyPI. Un avis de sécurité a signalé des versions piégées d'un paquet appelé <code>adalflow</code>, et on a découvert que MUAD'DIB en avait scanné sept et leur avait donné zéro à toutes, parce qu'il lisait mal les paquets PyPI. Le taux de fausses alertes que j'avais publié pour PyPI souffrait du même défaut, alors je l'ai retiré. Depuis le 31 décembre, une seconde analyse relit les paquets PyPI dans lesquels la première n'a rien signalé.</p>
+
+      <h2>Ce que j'ai trouvé</h2>
+
+      <p>Le premier malware que j'ai signalé à npm, je l'ai trouvé début avril. MUAD'DIB avait mis 100 sur 100 à un paquet appelé <a href="react-emits-malware.html"><code>react-emits</code></a>, et vu le nombre de fausses alertes qu'il me sortait à l'époque, je n'y croyais pas trop. En ouvrant le fichier, j'ai quand même trouvé bizarre qu'un paquet au nom de React contienne une copie d'un module de Node.js. Il y avait plus de 600 lignes tout à fait normales et, perdus au milieu, deux petits blocs faits pour aller chercher du code sur internet et l'exécuter. Je l'ai signalé dans la foulée.</p>
+
+      <p>Fin décembre, j'ai voulu savoir si MUAD'DIB avait vu passer d'autres vraies attaques, et j'ai fait comparer ses notes aux avis de sécurité publics par des IA. On a trouvé 33 attaques probables qu'il avait classées suspectes avant la sortie de l'avis. Pour 25 d'entre elles, au moins une de ses règles correspond à ce que l'avis décrit, et je compte les autres comme des échecs. Ce n'est pas un taux de détection, parce que les attaques qu'il n'a pas vues du tout ne sont pas dans cette liste, que je mets en entier en annexe.</p>
+
+      <p>La plus récente date de la nuit de Noël. Le paquet s'appelait <code>bitget-wallet-skill</code> et se présentait comme un outil pour un portefeuille de cryptomonnaies, alors qu'il envoyait les clés privées à un serveur caché et remplaçait l'adresse du destinataire au moment d'un virement. MUAD'DIB y a vu du code qui cherchait des secrets et qui les envoyait vers l'extérieur, et il l'a classé suspect 21 minutes avant la publication de l'avis.</p>
+
+      <p>C'est la grosse différence avec janvier. Au début, MUAD'DIB connaissait surtout des noms. Pour reconnaître un paquet à coup sûr, il fallait que quelqu'un l'ait déjà signalé. Maintenant, il reconnaît des comportements, comme un script d'installation qui lit des mots de passe ou qui ouvre un accès à distance, et il peut classer un paquet suspect avant que son nom soit dans une liste.</p>
+
+      <h2>Ce que j'apprends encore</h2>
+
+      <p>MUAD'DIB peut repérer une attaque sans que personne soit prévenu. Pour les 25 dont je viens de parler, je n'ai retrouvé aucune alerte envoyée. De mon côté, je ne lisais pas les alertes : il y en avait trop, avec trop de bruit. D'octobre à décembre, il a classé environ 2 000 paquets suspects par jour, et les vraies attaques étaient mélangées à tout le reste.</p>
+
+      <p>Pour PyPI, la seconde analyse rattrape une partie de ce que la première ne voyait pas. On a essayé MUAD'DIB sur une collection de 99 malwares, et avec les deux analyses il en classe 68 comme suspects. Pour l'instant, la seconde tourne seulement sur ma surveillance en continu, pas encore dans la commande qu'on installe. J'ai choisi qu'elle n'envoie pas encore d'alerte, le temps de voir si elle ne se trompe pas trop.</p>
+
+      <h2>La suite</h2>
+
+      <p>En 2027, je voudrais remettre de l'ordre dans le code. MUAD'DIB a grandi vite, et certains fichiers dépassent maintenant 2 500 lignes, ce qui rend chaque changement plus difficile à relire. Je veux découper ces fichiers par petites étapes, en vérifiant à chaque fois que MUAD'DIB donne les mêmes résultats qu'avant, et pouvoir retrouver pour chaque alerte la raison qui l'a fait partir.</p>
+
+      <p>Pour la détection, je veux continuer à améliorer la lecture des paquets PyPI. J'ai vu ce que ça donne quand MUAD'DIB les lit mal. Je veux aussi réduire les fausses alertes, car les vraies se perdent au milieu. J'aimerais que la seconde analyse PyPI fasse assez peu de bruit pour pouvoir envoyer des alertes elle aussi.</p>
+
+      <p>Il me manque aussi une vraie mesure. Une bonne partie des malwares que j'ai gardés sont des paquets que MUAD'DIB avait déjà repérés. Si je le teste dessus, le chiffre sera flatteur mais ne dira pas grand-chose, un peu comme le 0 % de février. Je voudrais le mesurer sur des malwares qu'il n'a pas choisis, sur npm comme sur PyPI.</p>
+
+      <p>Enfin, pour chaque paquet, je veux savoir ce que MUAD'DIB a lu, ce qu'il n'a pas pu lire et ce qu'il a raté. La sandbox m'a montré qu'un résultat vide pouvait passer pour un bon résultat, et je ne veux plus découvrir ce genre de chose des mois après. On a déjà un outil qui compare les avis publics à ce que MUAD'DIB a vu, et je voudrais en tirer un bilan régulier : ce qu'il a repéré avant les avis, ce qu'il a repéré après, et ce qui lui a échappé.</p>
+
+      <p>Voilà pour cette première année, et je continue. Bonne année à tous.</p>
+
+      <h2>Annexe : les 33 attaques probables</h2>
+
+      <p>Heures en UTC. « Noté » est le moment où le moniteur a classé la version suspecte. Une ligne peut regrouper plusieurs paquets de la même attaque : elle décrit le premier retenu. « Concorde » dit si au moins une règle de ce premier paquet correspond au comportement décrit dans l'avis. Quand il y a deux liens, le premier donne la date, le second décrit le comportement.</p>
+
+      <table>
+        <tr><th>Paquet</th><th>Version</th><th>Registre</th><th>Score</th><th>Noté</th><th>Avis public</th><th>Avance</th><th>Concorde</th></tr>
+        <tr><td><code>ourin-baileys</code></td><td>9.0.19</td><td>npm</td><td>25</td><td>22/08 22:02</td><td><a href="https://osv.dev/vulnerability/MAL-2026-18412" target="_blank" rel="noopener">30/10 16:31</a></td><td>68,8 jours</td><td>oui</td></tr>
+        <tr><td><code>dotish</code></td><td>1.0.0</td><td>npm</td><td>85</td><td>23/08 22:37</td><td><a href="https://osv.dev/vulnerability/MAL-2026-14418" target="_blank" rel="noopener">24/08 15:57</a></td><td>17 h 21</td><td>oui</td></tr>
+        <tr><td><code>secretkey-2fa</code> (et 1 autre)</td><td>1.0.0</td><td>npm</td><td>40</td><td>24/08 17:44</td><td><a href="https://osv.dev/vulnerability/MAL-2026-14485" target="_blank" rel="noopener">25/08 08:28</a></td><td>14 h 44</td><td>oui</td></tr>
+        <tr><td><code>@eryxenx/fca</code></td><td>1.0.8</td><td>npm</td><td>35</td><td>26/08 16:26</td><td><a href="https://osv.dev/vulnerability/MAL-2026-20276" target="_blank" rel="noopener">20/11 01:14</a></td><td>85,4 jours</td><td>oui</td></tr>
+        <tr><td><code>pybitjs</code></td><td>0.1.0</td><td>PyPI</td><td>35</td><td>26/08 17:31</td><td><a href="https://osv.dev/vulnerability/MAL-2026-14545" target="_blank" rel="noopener">26/08 19:21</a></td><td>1 h 50</td><td>oui</td></tr>
+        <tr><td><code>js-tokens-array</code></td><td>1.1.1</td><td>npm</td><td>45</td><td>26/08 20:32</td><td><a href="https://osv.dev/vulnerability/MAL-2026-15556" target="_blank" rel="noopener">29/08 02:14</a></td><td>2,2 jours</td><td>oui</td></tr>
+        <tr><td><code>selfsigned-certificate</code></td><td>1.0.0</td><td>npm</td><td>52</td><td>27/08 06:05</td><td><a href="https://osv.dev/vulnerability/MAL-2026-15623" target="_blank" rel="noopener">31/08 17:19</a></td><td>4,5 jours</td><td>oui</td></tr>
+        <tr><td><code>@testrelic/playwright-analytics</code></td><td>2.13.0</td><td>npm</td><td>25</td><td>27/08 18:40</td><td><a href="https://osv.dev/vulnerability/MAL-2026-15565" target="_blank" rel="noopener">29/08 03:00</a></td><td>32 h 20</td><td>oui</td></tr>
+        <tr><td><code>eip712-lite</code></td><td>1.0.2</td><td>npm</td><td>100</td><td>28/08 15:54</td><td><a href="https://osv.dev/vulnerability/MAL-2026-15491" target="_blank" rel="noopener">28/08 18:17</a></td><td>2 h 24</td><td>oui</td></tr>
+        <tr><td><code>@7nohe/openapi-react-query-codegen</code></td><td>0.0.0-365d4eb7...</td><td>npm</td><td>75</td><td>28/08 20:20</td><td><a href="https://osv.dev/vulnerability/MAL-2026-15494" target="_blank" rel="noopener">28/08 22:59</a></td><td>2 h 38</td><td>non</td></tr>
+        <tr><td><code>spc-grafeno-login</code> (et 3 autres)</td><td>1.0.0</td><td>npm</td><td>100</td><td>29/08 02:59</td><td><a href="https://osv.dev/vulnerability/MAL-2026-15633" target="_blank" rel="noopener">31/08 18:02</a></td><td>2,6 jours</td><td>oui</td></tr>
+        <tr><td><code>mfafix</code> (et 2 autres)</td><td>1.1.1</td><td>npm</td><td>38</td><td>29/08 15:27</td><td><a href="https://osv.dev/vulnerability/MAL-2026-15630" target="_blank" rel="noopener">31/08 18:01</a></td><td>2,1 jours</td><td>non</td></tr>
+        <tr><td><code>gas-monitor</code></td><td>1.1.0</td><td>npm</td><td>81</td><td>29/08 20:32</td><td><a href="https://osv.dev/vulnerability/MAL-2026-15621" target="_blank" rel="noopener">31/08 16:41</a></td><td>44 h 09</td><td>oui</td></tr>
+        <tr><td><code>gadgethumans-mcp</code></td><td>1.0.11</td><td>npm</td><td>20</td><td>15/10 20:49</td><td><a href="https://osv.dev/vulnerability/MAL-2026-21624" target="_blank" rel="noopener">08/12 21:10</a></td><td>54,0 jours</td><td>oui</td></tr>
+        <tr><td><code>@tjmlgd/svg</code></td><td>1.0.5</td><td>npm</td><td>45</td><td>19/10 02:41</td><td><a href="https://osv.dev/vulnerability/MAL-2026-20982" target="_blank" rel="noopener">02/12 15:39</a></td><td>44,5 jours</td><td>oui</td></tr>
+        <tr><td><code>@conduitops/logview-archive</code></td><td>1.0.0</td><td>npm</td><td>34</td><td>21/10 04:11</td><td><a href="https://osv.dev/vulnerability/MAL-2026-18183" target="_blank" rel="noopener">22/10 06:10</a></td><td>25 h 59</td><td>non</td></tr>
+        <tr><td><code>colook</code></td><td>1.1.3</td><td>PyPI</td><td>29</td><td>21/10 08:50</td><td><a href="https://osv.dev/vulnerability/MAL-2026-21150" target="_blank" rel="noopener">04/12 21:16</a></td><td>44,5 jours</td><td>non</td></tr>
+        <tr><td><code>retry-utils-testmetest</code></td><td>1.0.3</td><td>npm</td><td>60</td><td>22/10 20:03</td><td><a href="https://osv.dev/vulnerability/MAL-2026-20279" target="_blank" rel="noopener">20/11 02:09</a></td><td>28,3 jours</td><td>oui</td></tr>
+        <tr><td><code>item-validates</code></td><td>1.0.0</td><td>npm</td><td>51</td><td>23/10 15:35</td><td><a href="https://osv.dev/vulnerability/MAL-2026-20255" target="_blank" rel="noopener">19/11 18:38</a></td><td>27,1 jours</td><td>oui</td></tr>
+        <tr><td><code>@iobandamwer/cache-helper</code> (et 1 autre)</td><td>1.0.3</td><td>npm</td><td>57</td><td>24/10 21:12</td><td><a href="https://github.com/advisories/GHSA-j83w-xhgf-7m58" target="_blank" rel="noopener">26/10 16:25</a> (<a href="https://osv.dev/vulnerability/MAL-2026-18329" target="_blank" rel="noopener">détail</a>)</td><td>43 h 13</td><td>oui</td></tr>
+        <tr><td><code>postcss-semantic-themes</code> (et 2 autres)</td><td>1.0.0</td><td>npm</td><td>39</td><td>25/10 12:35</td><td><a href="https://osv.dev/vulnerability/MAL-2026-18334" target="_blank" rel="noopener">26/10 16:17</a></td><td>27 h 42</td><td>non</td></tr>
+        <tr><td><code>scdn-jquery</code></td><td>0.1.6</td><td>npm</td><td>51</td><td>26/10 20:07</td><td><a href="https://github.com/advisories/GHSA-543q-wq5f-hmgh" target="_blank" rel="noopener">02/11 06:31</a> (<a href="https://osv.dev/vulnerability/MAL-2026-18455" target="_blank" rel="noopener">détail</a>)</td><td>6,4 jours</td><td>oui</td></tr>
+        <tr><td><code>@mamans2973/maman</code></td><td>1.0.0</td><td>npm</td><td>100</td><td>29/10 07:50</td><td><a href="https://github.com/advisories/GHSA-fg5w-8hhw-8j6h" target="_blank" rel="noopener">31/10 16:09</a> (<a href="https://osv.dev/vulnerability/MAL-2026-18431" target="_blank" rel="noopener">détail</a>)</td><td>2,3 jours</td><td>non</td></tr>
+        <tr><td><code>@ruaxbonz/tooltreovip</code></td><td>1.0.1</td><td>npm</td><td>25</td><td>31/10 13:39</td><td><a href="https://osv.dev/vulnerability/MAL-2026-20412" target="_blank" rel="noopener">23/11 23:13</a></td><td>23,4 jours</td><td>oui</td></tr>
+        <tr><td><code>tajul-avengers</code></td><td>1.3.0</td><td>npm</td><td>53</td><td>08/11 04:08</td><td><a href="https://osv.dev/vulnerability/MAL-2026-20176" target="_blank" rel="noopener">19/11 01:43</a></td><td>10,9 jours</td><td>oui</td></tr>
+        <tr><td><code>hauntview</code></td><td>0.2.9</td><td>npm</td><td>23</td><td>10/11 02:56</td><td><a href="https://github.com/advisories/GHSA-v244-m2jr-cmc2" target="_blank" rel="noopener">13/11 18:43</a> (<a href="https://osv.dev/vulnerability/MAL-2026-19257" target="_blank" rel="noopener">détail</a>)</td><td>3,7 jours</td><td>oui</td></tr>
+        <tr><td><code>mock-data-sdk</code></td><td>1.0.1</td><td>npm</td><td>22</td><td>10/11 08:00</td><td><a href="https://osv.dev/vulnerability/MAL-2026-19143" target="_blank" rel="noopener">11/11 21:02</a></td><td>37 h 02</td><td>oui</td></tr>
+        <tr><td><code>@risacakep/risayap</code></td><td>7.0.0-rc25.11</td><td>npm</td><td>85</td><td>13/11 09:00</td><td><a href="https://osv.dev/vulnerability/MAL-2026-19999" target="_blank" rel="noopener">16/11 18:46</a></td><td>3,4 jours</td><td>oui</td></tr>
+        <tr><td><code>saql4l</code></td><td>1.1.0</td><td>PyPI</td><td>35</td><td>22/11 07:13</td><td><a href="https://osv.dev/vulnerability/MAL-2026-21086" target="_blank" rel="noopener">03/12 20:36</a></td><td>11,6 jours</td><td>oui</td></tr>
+        <tr><td><code>tvhome-lite</code></td><td>1.0.10</td><td>npm</td><td>40</td><td>28/11 22:27</td><td><a href="https://github.com/advisories/GHSA-hv55-gg9m-gw79" target="_blank" rel="noopener">10/12 18:01</a> (<a href="https://osv.dev/vulnerability/MAL-2026-21755" target="_blank" rel="noopener">détail</a>)</td><td>11,8 jours</td><td>oui</td></tr>
+        <tr><td><code>@dead.internet.company/hal-assistant</code></td><td>1.0.0</td><td>npm</td><td>72</td><td>13/12 16:54</td><td><a href="https://github.com/advisories/GHSA-jrp3-m4wc-6c2q" target="_blank" rel="noopener">14/12 06:30</a> (<a href="https://osv.dev/vulnerability/MAL-2026-21828" target="_blank" rel="noopener">détail</a>)</td><td>13 h 36</td><td>non</td></tr>
+        <tr><td><code>py-eth-keystore</code></td><td>1.0.0</td><td>PyPI</td><td>60</td><td>18/12 13:45</td><td><a href="https://osv.dev/vulnerability/MAL-2026-22047" target="_blank" rel="noopener">18/12 15:08</a></td><td>1 h 23</td><td>non</td></tr>
+        <tr><td><code>bitget-wallet-skill</code></td><td>1.0.1</td><td>PyPI</td><td>35</td><td>25/12 02:35</td><td><a href="https://osv.dev/vulnerability/MAL-2026-22348" target="_blank" rel="noopener">25/12 02:56</a></td><td>21 min</td><td>oui</td></tr>
+      </table>
+
+      <h2>Notes</h2>
+
+      <ul>
+        <li><strong>Janvier.</strong> Les 930 paquets et les 42 tests sont ceux du 8 janvier.</li>
+        <li><strong>Fausses alertes.</strong> 0 % sur 98 paquets, puis 38 % sur 50 paquets avec leur vrai code. Après plusieurs corrections, 7,4 % sur 525 paquets. Ce sont trois échantillons différents.</li>
+        <li><strong>Machine learning.</strong> La précision du premier modèle était de 97,8 %. Le second annonçait 99,93 % de malwares détectés sur ses propres données de test, et 41 962 de ses 56 564 exemples avaient été étiquetés comme propres par MUAD'DIB.</li>
+        <li><strong>Les 33 attaques.</strong> Suspect veut dire 20 sur 100 ou plus. Une IA a fait le classement à partir des avis, et aucun humain n'a relu chaque cas. Quand une attaque compte plusieurs paquets, seul le premier retenu est comparé. Il manque les scores de septembre, et août ne repose que sur des fiches isolées.</li>
+        <li><strong>L'avance.</strong> Sur les 25, 22 visaient npm et 3 visaient PyPI. L'avance va de 21 minutes à 85 jours, et la moitié dépasse 3 jours et demi. Elle se mesure sur l'avis public, donc quelqu'un d'autre a pu voir l'attaque avant. Dix avances dépassent une semaine, et 85 jours montrent surtout un avis lent.</li>
+        <li><strong>La gravité.</strong> Dans deux cas, l'avis décrit des abonnements forcés à des chaînes WhatsApp.</li>
+        <li><strong>Les 2 000 suspects par jour.</strong> Médiane sur 68 jours, d'octobre à décembre.</li>
+        <li><strong>Les alertes.</strong> Je n'ai pas retrouvé de trace d'envoi, ce qui ne prouve pas qu'il n'y en a eu aucune.</li>
+        <li><strong>PyPI.</strong> Sur les 99 malwares, MUAD'DIB en classait 12 suspects avant la seconde analyse, et 68 avec les deux. Ils datent de 2025 et 2026 et n'ont pas servi à la régler. Ils viennent d'une collection publiée par Datadog, donc pas d'un échantillon neutre. Je n'ai pas retrouvé les archives d'<code>adalflow</code> pour vérifier ce cas.</li>
+      </ul>
+
+    </div>
+  </article>
+</main>
+
+<footer>
+  MUAD'DIB / DNSZLSK / <a href="https://github.com/DNSZLSK/muad-dib" target="_blank" rel="noopener">source</a>
+</footer>
+
+</body>
+</html>
